@@ -102,7 +102,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   - `"mix"`: Crisp bilingual Chinese + English tech explanation (`text_lang: "zh"`).
   - `"zh"`: Grounded pure-Chinese deep narrative voice — optional for macro chapter openings or closing takeaways.
   - `"en"`: Pure English narration (`text_lang: "en"`) for global Product Hunt / X / YouTube English videos.
-- **1:1 Verbatim Subtitle Law**: `display_text` must contain the **exact same words** spoken in `tts_text`! Only convert spoken digits/symbols into Arabic numerals/symbols (`tts_text: "首周流水不到一千美金。"` -> `display_text: "首周流水不到 $1,000"`). Never put unspoken summary words in `display_text` (put summary titles in `scene.data` card fields instead!). `build_video.py` enforces this automatically via `Subtitle Sync Violation` lint error.
+- **1:1 Verbatim Subtitle Law & English Brand Phonetic Respelling**: `display_text` must contain the **exact same Chinese words** spoken in `tts_text`! Convert spoken digits/symbols into Arabic numerals/symbols (`tts_text: "首周流水不到一千美金。"` -> `display_text: "首周流水不到 $1,000"`). For coined overseas SaaS/product brand names with non-standard spelling (e.g., `Beehiiv`, `LnkFlow`, `Ahrefs`, `iZYREC`), keep the official brand casing in `display_text` and write foolproof phonetic English words in `tts_text` (`"Beehive"`, `"Link Flow"`, `"H refs"`, `"easy rec"`). Never put unspoken summary words in `display_text` (`build_video.py` enforces CJK sync automatically).
 
 ---
 
