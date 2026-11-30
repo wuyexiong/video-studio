@@ -1,6 +1,8 @@
 import copy
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -326,6 +328,181 @@ class TestBuildVideoUnit(unittest.TestCase):
         )
         self.assertIn("--hardware-acceleration=if-possible", cmd_4k_hw)
         self.assertNotIn("--crf=17", cmd_4k_hw)
+
+        cmd_bundled = bv.build_remotion_render_cmd(
+            remotion_bin=Path("/bin/remotion"),
+            comp_id="Studio16x9",
+            chap_mp4=Path("/tmp/ch02.mp4"),
+            export_pub_root=Path("/tmp/pub"),
+            props_file=Path("/tmp/props2.json"),
+            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            entry_point="/tmp/prebuilt_bundle",
+            use_prebuilt_bundle=True,
+        )
+        self.assertEqual(cmd_bundled[2], "/tmp/prebuilt_bundle")
+        self.assertNotIn("--public-dir=/tmp/pub", cmd_bundled)
+        self.assertIn("--quiet", cmd_bundled)
+        self.assertIn("--log=error", cmd_bundled)
+
+        # Whisper numeric/percent equivalence: '62%' matches spoken '百分之六十二' (11 units total)
+        self.assertEqual(bv._count_asr_spoken_units("像Beehive节省达62%"), 11)
+        self.assertEqual(bv._count_asr_spoken_units("像 Beehive 节省达百分之六十二。"), 11)
+
+    def test_compact_clause_shorthand_and_dry_preview(self) -> None:
+        compact_proj = copy.deepcopy(self.sample_proj)
+        compact_proj["chapters"][0]["scenes"][0]["clauses"] = [
+            "挂三个终端跑 Claude Code，",
+            {"text": "最烦来回切窗口点 Allow？", "pause_after_ms": 420},
+            {"display_text": "像 Beehiiv 分成高达 60%", "tts_text": "像 Beehive 分成高达百分之六十。"},
+        ]
+        self.assertEqual(bv.lint_project(compact_proj, strict_sync=True), [])
+        clauses_norm = compact_proj["chapters"][0]["scenes"][0]["clauses"]
+        self.assertEqual(clauses_norm[0]["tts_text"], "挂三个终端跑 Claude Code，")
+        self.assertEqual(clauses_norm[0]["display_text"], "挂三个终端跑 Claude Code")
+        self.assertEqual(clauses_norm[1]["display_text"], "最烦来回切窗口点 Allow？")
+        self.assertEqual(clauses_norm[1]["pause_after_ms"], 420)
+        self.assertEqual(clauses_norm[2]["display_text"], "像 Beehiiv 分成高达 60%")
+        self.assertEqual(clauses_norm[2]["tts_text"], "像 Beehive 分成高达百分之六十。")
+
+        dry_chaps = bv.build_chapters_dry_preview_mode(compact_proj, speed_default=1.08, fps=30)
+        self.assertEqual(len(dry_chaps[0]["captions"]), 3)
+        self.assertEqual(dry_chaps[0]["captions"][0]["displayText"], "挂三个终端跑 Claude Code")
+
+    def test_describe_primitives_and_token_budget_hygiene(self) -> None:
+        desc = bv.describe_primitives("focus_hud_demo, arc_gauge_audit")
+        self.assertIn("`focus_hud_demo`", desc)
+        self.assertIn("`arc_gauge_audit`", desc)
+        self.assertIn("blur_handoff", desc)
+        self.assertIn("threshold_tripwire", desc)
+        self.assertNotIn("`dual_track_pipeline_race`", desc)
+
+        with self.assertRaises(ValueError):
+            bv.describe_primitives("non_existent_primitive")
+
+        # Verify all 40 primitives exist in both index and catalog, and token budgets stay compact
+        schema_index_path = bv.SKILL_ROOT / "references" / "primitives-and-schema.md"
+        catalog_path = bv.SKILL_ROOT / "references" / "primitives-catalog.md"
+        skill_md_path = bv.SKILL_ROOT / "SKILL.md"
+        self.assertLess(schema_index_path.stat().st_size, 20000)
+        index_txt = schema_index_path.read_text(encoding="utf-8")
+        catalog_txt = catalog_path.read_text(encoding="utf-8")
+        for p in bv.VALID_PRIMITIVES:
+            self.assertIn(f"`{p}`", index_txt)
+            self.assertIn(f"`{p}`", catalog_txt)
+
+        skill_txt = skill_md_path.read_text(encoding="utf-8")
+        frontmatter = skill_txt.split("---", 2)[1]
+        self.assertLess(len(frontmatter), 650)
+        self.assertNotIn("Cellar/rapid-mlx/", skill_txt)
+
+        arch_txt = (bv.SKILL_ROOT / "references" / "archetypes-and-longform.md").read_text(encoding="utf-8")
+        self.assertNotIn("Dual Voice-Anchor Modulation", arch_txt)
+        self.assertIn('"chat"', arch_txt)
+
+        qa_cmd = bv.build_qa_sheet_ffmpeg_cmd(Path("/tmp/out.mp4"), Path("/tmp/qa.jpg"), 120.0)
+        self.assertEqual(qa_cmd.count("-ss"), 6)
+        self.assertIn("xstack=inputs=6:layout=0_0|960_0|0_540|960_540|0_1080|960_1080", " ".join(qa_cmd))
+
+    def test_cli_subprocess_integration_and_real_qa_sheet_generation(self) -> None:
+        script_path = str(bv.SKILL_ROOT / "scripts" / "build_video.py")
+        py_bin = sys.executable
+
+        # 1. Subprocess CLI: --describe-primitives
+        res_desc = subprocess.run(
+            [py_bin, script_path, "--describe-primitives", "chapter_card,skill_editor_spotlight"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("`chapter_card`", res_desc.stdout)
+        self.assertIn("`skill_editor_spotlight`", res_desc.stdout)
+        self.assertIn("lint_cleanup", res_desc.stdout)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            proj_file = td_path / "compact_e2e.json"
+            out_dir = td_path / "out"
+            proj_data = {
+                "slug": "compact_e2e",
+                "title": "极简分句集成验收",
+                "archetype": "teardown",
+                "default_preset": "chat",
+                "chapters": [
+                    {
+                        "title": "第一章",
+                        "scenes": [
+                            {
+                                "id": "c1_s1",
+                                "primitive": "chapter_card",
+                                "clauses": [
+                                    "挂三个终端跑 Claude Code，",
+                                    {"text": "最烦来回切窗口点 Allow？"},
+                                ],
+                                "data": {
+                                    "eyebrow": "CHAPTER 01",
+                                    "headline": "零双写冗余",
+                                    "subheadline": "保持平缓科普声线",
+                                    "pills": ["省 Token", "零冲突"],
+                                },
+                            },
+                            {
+                                "id": "c1_s2",
+                                "primitive": "dot_matrix_stat",
+                                "clauses": [
+                                    {"display_text": "像 Beehiiv 分成达 60%", "tts_text": "像 Beehive 分成达百分之六十。"}
+                                ],
+                                "data": {
+                                    "totalDots": 100,
+                                    "highlightDots": 60,
+                                    "statValue": "60%",
+                                    "statLabel": "佣金比例",
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+            proj_file.write_text(json.dumps(proj_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 2. Subprocess CLI: --lint-only --strict-sync
+            res_lint = subprocess.run(
+                [py_bin, script_path, "--project", str(proj_file), "--out-dir", str(out_dir), "--lint-only", "--strict-sync"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Lint passed!", res_lint.stdout)
+
+            # 3. Subprocess CLI: --dry-preview --no-studio stages full bundle cleanly
+            res_dry = subprocess.run(
+                [py_bin, script_path, "--project", str(proj_file), "--out-dir", str(out_dir), "--dry-preview", "--no-studio"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("DRY-PREVIEW", res_dry.stdout)
+            bundle_json = out_dir / ".vstudio_cache" / "studio_public" / "preview_compact_e2e" / "preview_bundle.json"
+            self.assertTrue(bundle_json.is_file())
+            bundle_obj = json.loads(bundle_json.read_text(encoding="utf-8"))
+            caps = bundle_obj["chapters"][0]["captions"]
+            self.assertEqual([c["displayText"] for c in caps], ["挂三个终端跑 Claude Code", "最烦来回切窗口点 Allow？", "像 Beehiiv 分成达 60%"])
+
+            # 4. Real FFmpeg execution: generate_qa_contact_sheet produces valid 1920x1620 2x3 JPEG
+            if Path(bv.FFMPEG).is_file():
+                synth_mp4 = td_path / "synth_src.mp4"
+                qa_jpg = td_path / "synth_qa_sheet.jpg"
+                subprocess.run(
+                    [
+                        bv.FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "color=c=#262626:s=1920x1080:r=10:d=3.0",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(synth_mp4),
+                    ],
+                    check=True,
+                )
+                out_qa = bv.generate_qa_contact_sheet(synth_mp4, qa_jpg, 3.0)
+                self.assertEqual(out_qa, qa_jpg)
+                self.assertTrue(qa_jpg.is_file())
+                self.assertGreater(qa_jpg.stat().st_size, 5000)
 
 
 if __name__ == "__main__":

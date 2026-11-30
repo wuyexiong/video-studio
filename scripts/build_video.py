@@ -268,6 +268,149 @@ def count_cjk(s: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", str(s or "")))
 
 
+def derive_display_text_from_tts(raw_text: str) -> str:
+    """
+    Derive clean broadcast on-screen subtitle text from spoken clause text:
+    Strips trailing comma / period / semicolon / enumeration marks ('，,。；;、')
+    while keeping expressive trailing '？?！!…' and closing quotes/brackets intact.
+    """
+    s = str(raw_text or "").strip()
+    if not s:
+        return ""
+    return re.sub(r"[，,。；;、]+$", "", s).strip() or s
+
+
+def normalize_clause_entry(cl: str | dict) -> dict:
+    """
+    Normalize compact clause shorthand into canonical {'tts_text': ..., 'display_text': ...}:
+    - Plain string: "挂三个终端跑 Claude Code，"
+      -> {"tts_text": "挂三个终端跑 Claude Code，", "display_text": "挂三个终端跑 Claude Code"}
+    - Single-field dict: {"text": "挂三个终端跑 Claude Code，", "voice": "female_01"}
+      -> {"tts_text": "...", "display_text": "...", "voice": "female_01"}
+    - Partial dict with only 'tts_text' or only 'display_text'
+    - Explicit {'tts_text': ..., 'display_text': ...} (e.g. brand phonetic respelling): preserved verbatim!
+    """
+    if isinstance(cl, str):
+        tts = cl.strip()
+        return {
+            "tts_text": tts,
+            "display_text": derive_display_text_from_tts(tts),
+        }
+    if not isinstance(cl, dict):
+        raise ValueError(f"Clause entry must be a string or dict, got {type(cl).__name__}: {cl!r}")
+    out = dict(cl)
+    has_disp = bool(str(out.get("display_text") or "").strip())
+    has_tts = bool(str(out.get("tts_text") or "").strip())
+    has_text = bool(str(out.get("text") or "").strip())
+    if not has_disp and not has_tts and has_text:
+        raw_t = str(out["text"]).strip()
+        out["tts_text"] = raw_t
+        out["display_text"] = derive_display_text_from_tts(raw_t)
+    elif has_tts and not has_disp:
+        out["tts_text"] = str(out["tts_text"]).strip()
+        out["display_text"] = derive_display_text_from_tts(out["tts_text"])
+    elif has_disp and not has_tts:
+        out["display_text"] = str(out["display_text"]).strip()
+        out["tts_text"] = out["display_text"]
+    else:
+        out["display_text"] = str(out.get("display_text") or "").strip()
+        out["tts_text"] = str(out.get("tts_text") or "").strip()
+    return out
+
+
+def normalize_project_clauses(proj: dict) -> dict:
+    """Normalize all scene clauses across chapters in-place into canonical dicts."""
+    if not isinstance(proj, dict):
+        return proj
+    for ch in proj.get("chapters", []) or []:
+        if not isinstance(ch, dict):
+            continue
+        for sc in ch.get("scenes", []) or []:
+            if not isinstance(sc, dict) or not isinstance(sc.get("clauses"), list):
+                continue
+            sc["clauses"] = [normalize_clause_entry(cl) for cl in sc["clauses"]]
+    return proj
+
+
+def describe_primitives(query_csv: str, catalog_path: Path | None = None) -> str:
+    """
+    Extract exact markdown & JSON schema blocks for only the requested primitives from
+    references/primitives-catalog.md (falling back to primitives-and-schema.md), plus any
+    matching Extended Sub-Modes note so agents never need to load all 40 primitive schemas at once.
+    """
+    tokens = [t.strip() for t in re.split(r"[,\s]+", str(query_csv or "")) if t.strip()]
+    if not tokens:
+        raise ValueError("Pass comma-separated primitive names (e.g. 'chapter_card,flow_3node') or 'all'.")
+
+    ref_dir = SKILL_ROOT / "references"
+    src_file = catalog_path or (ref_dir / "primitives-catalog.md")
+    if not src_file.is_file():
+        src_file = ref_dir / "primitives-and-schema.md"
+    raw_md = src_file.read_text(encoding="utf-8")
+
+    # Parse `### ... \`<primitive_name>\` ...` blocks
+    blocks: dict[str, str] = {}
+    ext_notes: dict[str, str] = {}
+    cur_prim: str | None = None
+    cur_lines: list[str] = []
+    in_ext = False
+
+    def _flush() -> None:
+        nonlocal cur_prim, cur_lines
+        if cur_prim and cur_lines:
+            blocks[cur_prim] = "\n".join(cur_lines).strip()
+        cur_prim = None
+        cur_lines = []
+
+    for line in raw_md.splitlines():
+        if line.startswith("## ") or line.startswith("---"):
+            _flush()
+            in_ext = False
+            continue
+        if line.startswith("### Extended Sub-Modes"):
+            _flush()
+            in_ext = True
+            continue
+        m_hdr = re.match(r"^###\s+.*?`([a-z0-9_]+)`", line)
+        if m_hdr:
+            _flush()
+            in_ext = False
+            p_name = m_hdr.group(1)
+            if p_name in VALID_PRIMITIVES:
+                cur_prim = p_name
+                cur_lines = [line]
+            continue
+        if in_ext:
+            m_ext = re.match(r"^-\s+\*\*`([a-z0-9_]+)`\*\*:\s*(.+)$", line.strip())
+            if m_ext:
+                ext_notes[m_ext.group(1)] = m_ext.group(2).strip()
+            continue
+        if cur_prim is not None:
+            cur_lines.append(line)
+    _flush()
+
+    if len(tokens) == 1 and tokens[0].lower() == "all":
+        requested = [p for p in blocks.keys()]
+    else:
+        unknown = [t for t in tokens if t not in VALID_PRIMITIVES]
+        if unknown:
+            raise ValueError(f"Unknown primitive(s): {unknown}. Valid primitives: {sorted(VALID_PRIMITIVES)}")
+        seen: set[str] = set()
+        requested = []
+        for t in tokens:
+            if t not in seen:
+                seen.add(t)
+                requested.append(t)
+
+    out_sections: list[str] = []
+    for p in requested:
+        sec = blocks.get(p, f"### `{p}`\n(No catalog entry found)")
+        if p in ext_notes:
+            sec = f"{sec}\n\n> **Extended Sub-Modes (`{p}`)**: {ext_notes[p]}"
+        out_sections.append(sec)
+    return "\n\n".join(out_sections)
+
+
 # True letter-by-letter initialisms that SHOULD be spelled out as individual letters (e.g. IDE -> I D E, API -> A P I)
 _LETTER_ACRONYMS = {
     "AI", "AGI", "API", "SDK", "CLI", "GUI", "IDE", "MCP", "LLM", "VLM", "GPT", "BPE",
@@ -662,6 +805,7 @@ def audit_bilingual_prosody(sc_id: str, tts_text: str, disp_text: str) -> list[s
 
 def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | None = None) -> list[str]:
     warnings = []
+    normalize_project_clauses(proj)
     chapters = proj.get("chapters", [])
     if not chapters:
         raise ValueError("Project JSON must contain non-empty 'chapters' array.")
@@ -1012,6 +1156,46 @@ def _verify_english_tokens_in_asr(expected_text: str, heard_text: str) -> tuple[
     return len(missing) == 0, missing
 
 
+def _num_str_to_zh_approx(num_str: str) -> str:
+    """Convert Arabic number string (e.g. '62', '3.2', '1000') to spoken Chinese syllables for fair ASR unit comparison."""
+    digs = "零一二三四五六七八九"
+    if "." in num_str:
+        a, b = num_str.split(".", 1)
+        return _num_str_to_zh_approx(a) + "点" + "".join(digs[int(ch)] for ch in b if ch.isdigit())
+    if not num_str.isdigit():
+        return num_str
+    v = int(num_str)
+    if v < 10:
+        return digs[v]
+    if v < 100:
+        tens, ones = divmod(v, 10)
+        t_part = "十" if tens == 1 else f"{digs[tens]}十"
+        return t_part + (digs[ones] if ones else "")
+    if v < 1000:
+        h, rem = divmod(v, 100)
+        if rem == 0:
+            return f"{digs[h]}百"
+        if rem < 10:
+            return f"{digs[h]}百零{digs[rem]}"
+        return f"{digs[h]}百{_num_str_to_zh_approx(str(rem))}"
+    if v < 10000:
+        th, rem = divmod(v, 1000)
+        if rem == 0:
+            return f"{digs[th]}千"
+        if rem < 100:
+            return f"{digs[th]}千零{_num_str_to_zh_approx(str(rem))}"
+        return f"{digs[th]}千{_num_str_to_zh_approx(str(rem))}"
+    return "".join(digs[int(ch)] for ch in num_str)
+
+
+def _count_asr_spoken_units(s: str) -> int:
+    """Count spoken syllables fairly when Whisper formats '百分之六十二' as '62%' or '一千美元' as '$1,000'."""
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*%", lambda m: f"百分之{_num_str_to_zh_approx(m.group(1))}", str(s or ""))
+    t = normalize_tts_text(t, lang="zh")
+    t = re.sub(r"(?<![A-Za-z])\d+(?:\.\d+)?(?![A-Za-z])", lambda m: _num_str_to_zh_approx(m.group(0)), t)
+    return count_units(t)
+
+
 def is_healthy_clause_audio(
     wav_arr: np.ndarray,
     sr: int,
@@ -1048,13 +1232,17 @@ def is_healthy_clause_audio(
             sf.write(str(tmp_chk), wav_arr, sr, subtype="PCM_16")
             asr_res = asr_engine.transcribe(str(tmp_chk))
             heard_str = asr_res.text or ""
-            heard_units = count_units(heard_str)
-            if n_units >= 5 and heard_units < max(3, int(round(n_units * 0.78))):
-                return False, f"asr_word_drop(heard={heard_units}/{n_units}: {heard_str!r})"
+            exp_spoken_u = max(n_units, _count_asr_spoken_units(expected_text))
+            heard_spoken_u = max(count_units(heard_str), _count_asr_spoken_units(heard_str))
+            asr_reasons: list[str] = []
+            if exp_spoken_u >= 5 and heard_spoken_u < max(3, int(round(exp_spoken_u * 0.78))):
+                asr_reasons.append(f"asr_word_drop(heard={heard_spoken_u}/{exp_spoken_u}: {heard_str!r})")
             if has_en:
                 en_ok, missed_en = _verify_english_tokens_in_asr(expected_text, heard_str)
                 if not en_ok:
-                    return False, f"en_mispronounced(missed={missed_en}, heard={heard_str.strip()!r})"
+                    asr_reasons.append(f"en_mispronounced(missed={missed_en}, heard={heard_str.strip()!r})")
+            if asr_reasons:
+                return False, "+".join(asr_reasons)
         except Exception:
             pass
         finally:
@@ -1190,6 +1378,7 @@ def _plan_scene_clause_groups(
       while keeping trailing comma contours intact, preventing multi-switch AR attention drift, boundary word clipping,
       and enabling per-clause token-level English Whisper verification + multi-seed retry!
     """
+    clauses_in = [normalize_clause_entry(c) for c in clauses_in]
     out: list[tuple[list[int], list[str], str, str | None]] = []
     n = len(clauses_in)
     idx_c = 0
@@ -1399,15 +1588,14 @@ def synth_and_align_clause(
 
         ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts)
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
-        reason_pen = (
-            0.0
-            if ok
-            else (
-                5.0
-                if ("word_drop" in reason or "collapse" in reason or "truncation" in reason)
-                else (3.5 if "en_mispronounced" in reason else 1.0)
-            )
-        )
+        reason_pen = 0.0
+        if not ok:
+            if "word_drop" in reason or "collapse" in reason or "truncation" in reason:
+                reason_pen += 5.0
+            if "en_mispronounced" in reason:
+                reason_pen += 3.5
+            if reason_pen == 0.0:
+                reason_pen = 1.0
         penalty = worst_gap + reason_pen
         if best_candidate is None or penalty < best_candidate[0]:
             best_candidate = (penalty, clipped.copy(), [dict(c) for c in chars])
@@ -1704,6 +1892,7 @@ def build_chapters_clone_mode(
     fps: int = 30,
     voice_override: str | None = None,
 ) -> list[dict]:
+    normalize_project_clauses(proj)
     reg = load_voice_registry()
     default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", "hahaxiong")
     tts_rt = _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
@@ -2000,6 +2189,7 @@ def build_chapters_passthrough_mode(
     full_audio, _ = sf.read(str(clean_full), dtype="float32")
     total_audio_sec = len(full_audio) / float(sr)
 
+    normalize_project_clauses(proj)
     # Flatten all clauses to align against the full recording
     flat_clauses = []
     for ch_i, ch in enumerate(proj["chapters"]):
@@ -2147,6 +2337,35 @@ def export_srt(chapters: list[dict], out_srt: Path) -> None:
     out_srt.write_text("\n".join(lines), encoding="utf-8")
 
 
+def build_qa_sheet_ffmpeg_cmd(video_path: Path, out_jpg: Path, total_dur_sec: float) -> list[str]:
+    """
+    Build a fast O(1) keyframe-seeking FFmpeg command that samples 6 evenly spaced timestamps
+    (8%, 24%, 41%, 58%, 75%, 92%) into a single 1920x1620 (2x3 grid of 960x540 16:9 tiles) JPEG
+    so post-render visual QA takes 1 image read (~1.1k Vision tokens) instead of 6 separate 1080p reads.
+    """
+    dur = max(0.6, float(total_dur_sec))
+    ratios = (0.08, 0.24, 0.41, 0.58, 0.75, 0.92)
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
+    for r in ratios:
+        ts = max(0.0, min(dur - 0.15, dur * r))
+        cmd.extend(["-ss", f"{ts:.3f}", "-i", str(video_path)])
+    scale_parts = [f"[{i}:v]scale=960:540:flags=lanczos[v{i}]" for i in range(6)]
+    inputs_join = "".join(f"[v{i}]" for i in range(6))
+    layout = "0_0|960_0|0_540|960_540|0_1080|960_1080"
+    f_complex = ";".join(scale_parts) + f";{inputs_join}xstack=inputs=6:layout={layout}[out]"
+    cmd.extend(["-filter_complex", f_complex, "-map", "[out]", "-frames:v", "1", "-q:v", "3", str(out_jpg)])
+    return cmd
+
+
+def generate_qa_contact_sheet(video_path: Path, out_jpg: Path, total_dur_sec: float) -> Path | None:
+    try:
+        subprocess.run(build_qa_sheet_ffmpeg_cmd(video_path, out_jpg, total_dur_sec), check=True)
+        return out_jpg if out_jpg.is_file() else None
+    except Exception as exc:
+        print(f"[QA Sheet Warn] Could not generate QA contact sheet: {exc}")
+        return None
+
+
 def compute_voice_waveform_frames(wav_path: str, fps: int = 30, n_bars: int = 16) -> list[list[float]]:
     """Compute per-frame multi-band vocal waveform bars (0.0..1.0) synchronized to actual voice pitch & RMS."""
     audio, sr = sf.read(wav_path, dtype="float32")
@@ -2260,6 +2479,7 @@ def build_chapters_dry_preview_mode(
     Gate 1 (--dry-preview): Instant (<1s) zero-TTS, zero-GPU silent layout & pacing preview.
     Estimates spoken clause durations at ~345 CPM scaled by speed_factor plus exact 3-tier semantic pauses.
     """
+    normalize_project_clauses(proj)
     chapters_in = proj.get("chapters", [])
     default_voice = (proj.get("default_voice") or proj.get("voice") or "hahaxiong").strip()
     chapters_out = []
@@ -2958,6 +3178,8 @@ def build_remotion_render_cmd(
     hardware_encoding: bool = False,
     concurrency: str | None = None,
     verbose_render: bool = False,
+    entry_point: str = "src/index.ts",
+    use_prebuilt_bundle: bool = False,
 ) -> list[str]:
     """
     Build Remotion chapter render CLI arguments.
@@ -2967,17 +3189,20 @@ def build_remotion_render_cmd(
     cmd = [
         str(remotion_bin),
         "render",
-        "src/index.ts",
+        entry_point,
         comp_id,
         str(chap_mp4),
-        f"--public-dir={export_pub_root}",
+    ]
+    if not use_prebuilt_bundle:
+        cmd.append(f"--public-dir={export_pub_root}")
+    cmd.extend([
         f"--props={props_file}",
         f"--browser-executable={chrome_path}",
         "--codec=h264",
         "--pixel-format=yuv420p",
-    ]
+    ])
     if not verbose_render:
-        cmd.append("--log=error")
+        cmd.extend(["--quiet", "--log=error"])
     if render_scale == 2:
         cmd.append("--scale=2")
     if hardware_encoding:
@@ -3001,6 +3226,8 @@ def main():
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
+    parser.add_argument("--crf", type=int, default=17, help="libx264 Constant Rate Factor quality (default: 17; keeps 4K60 sharp & compact at ~80-110MB)")
+    parser.add_argument("--hardware-encoding", action="store_true", help="Opt-in to VideoToolbox hardware encoding instead of default compact libx264 CRF")
     parser.add_argument("--concurrency", type=str, default=None, help="Remotion render concurrency (e.g. '12' or '75%%')")
     parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
     parser.add_argument("--lint-only", action="store_true")
@@ -3011,11 +3238,18 @@ def main():
     parser.add_argument("--preview-port", type=int, default=None, help="Optional preferred port for Remotion Studio; auto-assigns an isolated port starting from 3310 if omitted or occupied by another project")
     parser.add_argument("--foreground-studio", action="store_true", help="Run Remotion Studio in foreground blocking mode instead of detached background daemon")
     parser.add_argument("--list-studios", action="store_true", help="List all active Remotion Studio preview servers across ports 3310..3359 and exit")
+    parser.add_argument("--describe-primitives", type=str, default=None, help="Print exact JSON schema & sub-mode notes for comma-separated primitives (e.g. 'chapter_card,flow_3node') and exit")
     parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
     parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
     parser.add_argument("--no-open", action="store_true", help="Start Remotion Studio server without auto-opening a browser window")
+    parser.add_argument("--verbose-render", action="store_true", help="Show verbose per-frame Remotion render logs instead of clean --log=error output")
+    parser.add_argument("--no-qa-sheet", action="store_true", help="Skip generating the post-export 2x3 QA contact sheet image")
     parser.add_argument("--force-render", action="store_true")
     args = parser.parse_args()
+
+    if args.describe_primitives:
+        print(describe_primitives(args.describe_primitives))
+        return
 
     if args.list_studios:
         studios = list_active_studios()
@@ -3163,8 +3397,10 @@ def main():
     stable_job_rel = f"job_{slug}"
     job_rel = f"job_{slug}_{os.getpid()}"
     export_pub_root = cache_dir / f"export_public_{os.getpid()}"
+    export_bundle_dir = cache_dir / f"export_bundle_{os.getpid()}"
     job_pub_dir = export_pub_root / job_rel
     runtime_src_hash = compute_runtime_source_hash()
+    remotion_quiet_flags = ["--log=info"] if args.verbose_render else ["--quiet", "--log=error"]
 
     total_ch = len(chapters)
     comp_id = "Studio16x9"
@@ -3172,6 +3408,7 @@ def main():
 
     try:
         job_pub_dir.mkdir(parents=True, exist_ok=True)
+        chapter_jobs: list[dict] = []
 
         for ch in chapters:
             c_num = ch["chapterIndex"]
@@ -3213,16 +3450,49 @@ def main():
             props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
             stable_props_for_hash = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
             scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
+            enc_sig = "|hw" if args.hardware_encoding else ("" if int(args.crf) == 17 else f"|crf={int(args.crf)}")
             render_key = sha256_str(
-                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash + scale_sig
+                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash + scale_sig + enc_sig
             )
             spec_tag = "16x9" if (render_scale == 1 and fps == 30) else f"{resolution}_{fps}fps"
             chap_mp4 = cache_dir / f"render_{slug}_{spec_tag}_ch{c_num:02d}_{render_key}.mp4"
             props_file = cache_dir / f"props_{slug}_{spec_tag}_ch{c_num:02d}.json"
             props_file.write_text(props_json, encoding="utf-8")
-
             asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
-            if args.force_render or not chap_mp4.exists() or asset_updated:
+            needs_render = bool(args.force_render or not chap_mp4.exists() or asset_updated)
+            chapter_jobs.append(
+                {
+                    "c_num": c_num,
+                    "ch": ch,
+                    "spec_tag": spec_tag,
+                    "chap_mp4": chap_mp4,
+                    "props_file": props_file,
+                    "needs_render": needs_render,
+                }
+            )
+
+        num_to_render = sum(1 for item in chapter_jobs if item["needs_render"])
+        render_entry = "src/index.ts"
+        use_prebuilt_bundle = False
+        if num_to_render >= 2:
+            print(f"[Bundle] Compiling shared Remotion bundle once for {num_to_render} chapters...")
+            subprocess.run([
+                str(REMOTION_BIN), "bundle", "src/index.ts",
+                f"--public-dir={export_pub_root}",
+                f"--out-dir={export_bundle_dir}",
+                *remotion_quiet_flags,
+            ], cwd=str(RUNTIME_DIR), check=True)
+            render_entry = str(export_bundle_dir)
+            use_prebuilt_bundle = True
+
+        for job in chapter_jobs:
+            c_num = job["c_num"]
+            ch = job["ch"]
+            spec_tag = job["spec_tag"]
+            chap_mp4 = job["chap_mp4"]
+            props_file = job["props_file"]
+
+            if job["needs_render"]:
                 res_desc = "3840x2160 4K" if render_scale == 2 else "1920x1080"
                 print(f"[Render {res_desc} @ {fps}fps] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
                 render_cmd = build_remotion_render_cmd(
@@ -3237,6 +3507,8 @@ def main():
                     hardware_encoding=args.hardware_encoding,
                     concurrency=args.concurrency,
                     verbose_render=args.verbose_render,
+                    entry_point=render_entry,
+                    use_prebuilt_bundle=use_prebuilt_bundle,
                 )
                 subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
             else:
@@ -3270,10 +3542,16 @@ def main():
                 "-movflags", "+faststart", str(final_mp4)
             ], check=True)
 
-        print(f"==> Finished {out_suffix} Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
+        total_dur_sec = float(chapters[0]["globalTotalDurationSec"])
+        print(f"==> Finished {out_suffix} Master Video ({total_dur_sec}s): {final_mp4}")
+        if not args.no_qa_sheet:
+            qa_sheet_path = out_dir / f"{slug}_qa_sheet.jpg"
+            if generate_qa_contact_sheet(final_mp4, qa_sheet_path, total_dur_sec):
+                print(f"==> QA Contact Sheet (6-frame 2x3 grid): {qa_sheet_path}")
     finally:
-        # Clean temporary per-process export public root
+        # Clean temporary per-process export public root & bundle dir
         shutil.rmtree(export_pub_root, ignore_errors=True)
+        shutil.rmtree(export_bundle_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
