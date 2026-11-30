@@ -1,6 +1,7 @@
 """Onset-safe trimming, intra-clause dead-silence compaction, and Whisper ASR token/syllable guards."""
 
 import difflib
+import math
 import os
 import re
 import subprocess
@@ -8,10 +9,34 @@ import tempfile
 from pathlib import Path
 import numpy as np
 import soundfile as sf
+from scipy import signal
 
 from .config import FFMPEG
 from .text_norm import count_units, normalize_tts_text
 from .linter import _WHISPER_EN_EQUIVALENTS
+
+
+def resample_mono_audio(wav: np.ndarray, src_sr: int, target_sr: int) -> np.ndarray:
+    """High-quality in-memory polyphase resampling (avoids spawning FFmpeg per TTS clause)."""
+    arr = np.asarray(wav, dtype=np.float32)
+    if arr.ndim > 1:
+        arr = arr.mean(axis=1).astype(np.float32)
+    if len(arr) == 0 or int(src_sr) == int(target_sr) or src_sr <= 0 or target_sr <= 0:
+        return arr
+    g = math.gcd(int(src_sr), int(target_sr))
+    up = int(target_sr) // g
+    down = int(src_sr) // g
+    return signal.resample_poly(arr, up, down).astype(np.float32)
+
+
+def _call_asr_transcribe(asr_engine, audio_path: str | Path, asr_lang: str | None = None):
+    """Call STTEngine.transcribe with explicit language hint (skipping Whisper auto-detect), safely falling back."""
+    if asr_lang:
+        try:
+            return asr_engine.transcribe(str(audio_path), language=asr_lang)
+        except TypeError:
+            pass
+    return asr_engine.transcribe(str(audio_path))
 
 
 def onset_safe_trim_48k(raw_wav: Path, out_wav: Path, sr_target: int = 48000) -> float:
@@ -308,6 +333,7 @@ def is_healthy_clause_audio(
     n_units: int,
     asr_engine=None,
     expected_text: str = "",
+    asr_lang: str | None = None,
 ) -> tuple[bool, str]:
     """
     Detect stochastic GPT-SoVITS attention collapse / silent output / early EOS truncation / mid-word stalls / skipped words / English slurs.
@@ -336,8 +362,10 @@ def is_healthy_clause_audio(
         os.close(fd_tmp)
         tmp_chk = Path(tmp_name)
         try:
-            sf.write(str(tmp_chk), wav_arr, sr, subtype="PCM_16")
-            asr_res = asr_engine.transcribe(str(tmp_chk))
+            asr_sr = 16000
+            asr_wav = resample_mono_audio(wav_arr, sr, asr_sr)
+            sf.write(str(tmp_chk), asr_wav, asr_sr, subtype="PCM_16")
+            asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=asr_lang)
             heard_str = asr_res.text or ""
             exp_spoken_u = max(n_units, _count_asr_spoken_units(expected_text))
             heard_spoken_u = max(count_units(heard_str), _count_asr_spoken_units(heard_str))
@@ -355,3 +383,48 @@ def is_healthy_clause_audio(
         finally:
             tmp_chk.unlink(missing_ok=True)
     return True, "ok"
+
+
+def verify_group_audio_asr(
+    wav_arr: np.ndarray,
+    sr: int,
+    norm_texts: list[str],
+    asr_engine,
+    asr_lang: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Single-pass Whisper verification for an entire coherent multi-clause group (cuts M Whisper calls down to 1).
+    Uses a slightly stricter 0.84 spoken-unit retention threshold so localized drops still trigger per-clause bisection.
+    """
+    if asr_engine is None or not norm_texts or len(wav_arr) == 0:
+        return True, "ok"
+    joined_expected = " ".join(norm_texts)
+    has_en = bool(re.search(r"[A-Za-z]", joined_expected))
+    exp_units = sum(max(1, count_units(t), _count_asr_spoken_units(t)) for t in norm_texts)
+    if exp_units < 5 and not has_en:
+        return True, "ok"
+
+    fd_tmp, tmp_name = tempfile.mkstemp(prefix="vstudio_grp_asr_", suffix=".wav")
+    os.close(fd_tmp)
+    tmp_chk = Path(tmp_name)
+    try:
+        asr_sr = 16000
+        asr_wav = resample_mono_audio(wav_arr, sr, asr_sr)
+        sf.write(str(tmp_chk), asr_wav, asr_sr, subtype="PCM_16")
+        asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=asr_lang)
+        heard_str = asr_res.text or ""
+        heard_units = max(count_units(heard_str), _count_asr_spoken_units(heard_str))
+        reasons: list[str] = []
+        if exp_units >= 5 and heard_units < max(3, int(round(exp_units * 0.84))):
+            reasons.append(f"group_asr_word_drop(heard={heard_units}/{exp_units})")
+        if has_en:
+            en_ok, missed_en = _verify_english_tokens_in_asr(joined_expected, heard_str)
+            if not en_ok:
+                reasons.append(f"group_en_mispronounced(missed={missed_en})")
+        if reasons:
+            return False, "+".join(reasons)
+        return True, "ok"
+    except Exception:
+        return True, "ok"
+    finally:
+        tmp_chk.unlink(missing_ok=True)

@@ -32,6 +32,7 @@ def build_chapters_clone_mode(
     speed_default: float,
     fps: int = 30,
     voice_override: str | None = None,
+    on_chapter_done=None,
 ) -> list[dict]:
     normalize_project_clauses(proj)
     reg = load_voice_registry()
@@ -238,7 +239,7 @@ def build_chapters_clone_mode(
             scenes_payload[-1]["end"] = ch_dur
             scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
 
-        chapters_out.append({
+        ch_obj = {
             "chapterIndex": ch_idx + 1,
             "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
             "chapterStartOffsetSec": ch_start_offset,
@@ -246,7 +247,10 @@ def build_chapters_clone_mode(
             "audioAbsPath": str(ch_wav),
             "scenes": scenes_payload,
             "captions": captions_payload,
-        })
+        }
+        chapters_out.append(ch_obj)
+        if on_chapter_done is not None:
+            on_chapter_done(ch_obj)
         total_samples_acc += real_info.frames
 
     global_total_sec = round(total_samples_acc / float(sr), 3)

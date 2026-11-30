@@ -1,9 +1,11 @@
 """3-tier semantic pauses, smart hybrid clause grouping, cut0 coherent AR synthesis, and forced alignment."""
 
+import io
 import json
 import os
 import re
 import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +17,72 @@ from scipy import signal
 from .config import FFMPEG, NO_PROXY_OPENER, TTS_API_URL, sha256_str
 from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset, tts_server_lock
 from .text_norm import count_units, normalize_clause_entry, normalize_tts_text
-from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio
+from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio, resample_mono_audio, verify_group_audio_asr
+
+
+def decode_and_resample_tts_wav(
+    raw_bytes: bytes,
+    target_sr: int = 48000,
+    align_sr: int = 16000,
+    cache_dir: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Decode TTS WAV bytes in-memory and resample via polyphase filtering to (target_sr, align_sr).
+    Avoids spawning an FFmpeg subprocess + 2 temp disk writes on every TTS clause, falling back to
+    FFmpeg only if a custom TTS backend returns a non-soundfile format.
+    """
+    wav_src: np.ndarray | None = None
+    src_sr = target_sr
+    try:
+        wav_src, src_sr = sf.read(io.BytesIO(raw_bytes), dtype="float32")
+    except Exception:
+        wav_src = None
+
+    if wav_src is None:
+        base_dir = str(cache_dir) if cache_dir else None
+        fd_in, in_name = tempfile.mkstemp(prefix="vstudio_raw_", suffix=".bin", dir=base_dir)
+        fd_out, out_name = tempfile.mkstemp(prefix="vstudio_pcm_", suffix=".wav", dir=base_dir)
+        os.close(fd_in)
+        os.close(fd_out)
+        in_p, out_p = Path(in_name), Path(out_name)
+        try:
+            in_p.write_bytes(raw_bytes)
+            subprocess.run(
+                [
+                    FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(in_p), "-ac", "1", "-ar", str(target_sr), "-c:a", "pcm_s16le", str(out_p),
+                ],
+                check=True,
+            )
+            wav_src, src_sr = sf.read(str(out_p), dtype="float32")
+        finally:
+            in_p.unlink(missing_ok=True)
+            out_p.unlink(missing_ok=True)
+
+    arr = np.asarray(wav_src, dtype=np.float32)
+    if arr.ndim > 1:
+        arr = arr.mean(axis=1).astype(np.float32)
+    if len(arr) == 0:
+        return np.zeros(int(0.1 * target_sr), dtype=np.float32), np.zeros(int(0.1 * align_sr), dtype=np.float32)
+    arr = arr - float(np.mean(arr))
+    wav_target = resample_mono_audio(arr, src_sr, target_sr)
+    wav_align = resample_mono_audio(arr, src_sr, align_sr)
+    return wav_target, wav_align
+
+
+def _select_next_retry_config(
+    pending_configs: list[dict],
+    mix_cfg: dict | None,
+    last_fail_reason: str,
+) -> tuple[dict | None, dict | None]:
+    """Fast-track bilingual 'en_mispronounced' failures directly onto the 'mix' preset on the next attempt."""
+    if last_fail_reason and "en_mispronounced" in last_fail_reason and mix_cfg is not None:
+        return mix_cfg, None
+    if pending_configs:
+        return pending_configs.pop(0), mix_cfg
+    if mix_cfg is not None:
+        return mix_cfg, None
+    return None, None
 
 
 PODCAST_MASTER_AF = (
@@ -239,24 +306,30 @@ def synth_and_align_clause(
 
     eos_punct = "." if eff_preset == "en" else "。"
     punct_text = clean_tts.rstrip("，,；; ") + ("" if clean_tts.rstrip().endswith(("。", "！", "？", ".", "!", "?")) else eos_punct)
-    retry_configs = [
+    pending_configs = [
         {"preset": eff_preset, "temp": 0.72, "top_p": 0.86, "top_k": 14, "split": "cut0", "parallel": False, "text": clean_tts},
         {"preset": eff_preset, "temp": 0.68, "top_p": 0.84, "top_k": 12, "split": "cut0", "parallel": False, "text": punct_text},
         {"preset": eff_preset, "temp": 0.76, "top_p": 0.88, "top_k": 16, "split": "cut0", "parallel": False, "text": punct_text},
         {"preset": eff_preset, "temp": 0.64, "top_p": 0.82, "top_k": 12, "split": "cut5", "parallel": False, "text": punct_text},
     ]
-    # Layer 4 Fallback: if a bilingual CJK+English clause still slurs English under pure-Mandarin 'chat' ref,
-    # automatically try bilingual 'mix' reference prompt on that single clause before accepting best-of-N!
+    # Layer 4 Fallback: if a bilingual CJK+English clause slurs English under pure-Mandarin 'chat' ref,
+    # immediately promote bilingual 'mix' reference prompt on the very next attempt (avoiding 3 wasted chat retries)!
+    mix_cfg: dict | None = None
     if resolved_lang_init == "zh" and eff_preset != "mix" and "mix" in (vcfg.get("presets") or {}) and re.search(r"[A-Za-z]", clean_tts):
-        retry_configs.append(
-            {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": punct_text}
-        )
+        mix_cfg = {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": punct_text}
 
     clipped = np.zeros(int(0.5 * sr), dtype=np.float32)
     chars = []
     best_candidate: tuple[float, np.ndarray, list[dict]] | None = None
+    attempt_idx = 0
+    last_fail_reason = ""
+    succeeded = False
 
-    for attempt_idx, cfg in enumerate(retry_configs, 1):
+    while True:
+        cfg, mix_cfg = _select_next_retry_config(pending_configs, mix_cfg, last_fail_reason)
+        if cfg is None:
+            break
+        attempt_idx += 1
         _, _, cur_preset, ref_wav, ref_txt, ref_lang = resolve_voice_preset(vid, cfg["preset"], reg)
         if not os.path.isfile(ref_wav):
             raise FileNotFoundError(
@@ -283,8 +356,7 @@ def synth_and_align_clause(
             "media_type": "wav",
             "streaming_mode": False,
         }
-        raw_tmp = cache_dir / f"raw_{key}.wav"
-        pcm48_tmp = cache_dir / f"pcm48_{key}.wav"
+        align16_tmp = cache_dir / f"align16_{key}_{attempt_idx}.wav"
         try:
             req = urllib.request.Request(
                 f"{TTS_API_URL}/tts",
@@ -295,22 +367,15 @@ def synth_and_align_clause(
             with tts_server_lock():
                 ensure_voice_weights_on_server(vid, vcfg)
                 with NO_PROXY_OPENER.open(req, timeout=180) as resp:
-                    raw_tmp.write_bytes(resp.read())
+                    raw_bytes = resp.read()
 
-            subprocess.run([
-                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
-            ], check=True)
-            raw_tmp.unlink(missing_ok=True)
-
-            wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
-            wav = wav - float(np.mean(wav)) if len(wav) else np.zeros(int(0.1 * sr), dtype=np.float32)
+            wav, wav_16k = decode_and_resample_tts_wav(raw_bytes, target_sr=sr, align_sr=16000, cache_dir=cache_dir)
+            sf.write(str(align16_tmp), wav_16k, 16000, subtype="PCM_16")
 
             align_lang = "English" if cur_preset == "en" else "Chinese"
-            res = aligner_obj.align(pcm48_tmp, clean_tts, language=align_lang)
+            res = aligner_obj.align(align16_tmp, clean_tts, language=align_lang)
         finally:
-            raw_tmp.unlink(missing_ok=True)
-            pcm48_tmp.unlink(missing_ok=True)
+            align16_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []
 
         win = max(1, int(0.005 * sr))
@@ -358,7 +423,9 @@ def synth_and_align_clause(
             clipped = wav.copy()
             chars = []
 
-        ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts)
+        ok, reason = is_healthy_clause_audio(
+            clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts, asr_lang=resolved_lang
+        )
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
         reason_pen = 0.0
         if not ok:
@@ -372,14 +439,16 @@ def synth_and_align_clause(
         if best_candidate is None or penalty < best_candidate[0]:
             best_candidate = (penalty, clipped.copy(), [dict(c) for c in chars])
         if ok:
+            succeeded = True
             if attempt_idx > 1:
                 print(f"[VoiceClone Guard] Retry #{attempt_idx} succeeded for: {clean_tts} (dur={len(clipped)/sr:.2f}s)")
             break
+        last_fail_reason = reason
         print(f"[VoiceClone Guard] Attempt #{attempt_idx} unhealthy ({reason}) for '{clean_tts}' -> retrying...")
-    else:
-        if best_candidate is not None:
-            clipped, chars = best_candidate[1], best_candidate[2]
-            print(f"[VoiceClone Guard] Selected best-of-N candidate (penalty={best_candidate[0]:.2f}) for '{clean_tts}'")
+
+    if not succeeded and best_candidate is not None:
+        clipped, chars = best_candidate[1], best_candidate[2]
+        print(f"[VoiceClone Guard] Selected best-of-N candidate (penalty={best_candidate[0]:.2f}) for '{clean_tts}'")
 
     clipped = normalize_clause_rms(clipped, target_rms=0.085)
     sf.write(str(wav_cache), clipped, sr, subtype="PCM_16")
@@ -471,8 +540,7 @@ def synth_and_align_group(
         "media_type": "wav",
         "streaming_mode": False,
     }
-    raw_tmp = cache_dir / f"raw_grp_{g_key}.wav"
-    pcm48_tmp = cache_dir / f"pcm48_grp_{g_key}.wav"
+    align16_tmp = cache_dir / f"align16_grp_{g_key}.wav"
     try:
         req = urllib.request.Request(
             f"{TTS_API_URL}/tts",
@@ -483,21 +551,16 @@ def synth_and_align_group(
         with tts_server_lock():
             ensure_voice_weights_on_server(vid, vcfg)
             with NO_PROXY_OPENER.open(req, timeout=180) as resp:
-                raw_tmp.write_bytes(resp.read())
-        subprocess.run([
-            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
-        ], check=True)
-        raw_tmp.unlink(missing_ok=True)
-        wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
+                raw_bytes = resp.read()
+        wav, wav_16k = decode_and_resample_tts_wav(raw_bytes, target_sr=sr, align_sr=16000, cache_dir=cache_dir)
         if len(wav) < int(0.6 * sr):
-            pcm48_tmp.unlink(missing_ok=True)
             return None
-        wav = normalize_clause_rms(wav - float(np.mean(wav)), target_rms=0.085)
+        wav = normalize_clause_rms(wav, target_rms=0.085)
+        sf.write(str(align16_tmp), wav_16k, 16000, subtype="PCM_16")
 
         align_lang = "English" if eff_preset == "en" else "Chinese"
-        res = aligner_obj.align(pcm48_tmp, joined, language=align_lang)
-        pcm48_tmp.unlink(missing_ok=True)
+        res = aligner_obj.align(align16_tmp, joined, language=align_lang)
+        align16_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []
         if len(raw_segs) < len(norm_list) * 2:
             return None
@@ -556,6 +619,7 @@ def synth_and_align_group(
         boundaries.append(min(total_sec, max(float(buckets[-1][-1]["end"]), ac_off_g) + 0.095))
 
         staged_outputs = []
+        bad_indices: set[int] = set()
         for k, b_segs in enumerate(buckets):
             c0 = boundaries[k]
             c1 = max(c0 + 0.25, boundaries[k + 1])
@@ -580,25 +644,58 @@ def synth_and_align_group(
             sub_wav, sub_chars = compact_intra_clause_silences(sub_wav, sr, sub_chars, ref_text=norm_list[k])
             sub_dur = round(len(sub_wav) / float(sr), 3)
             n_u = max(1, count_units(norm_list[k]))
-            ok, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k])
-            if not ok:
-                return None
+            # Pass 1: Fast acoustic + aligner health check per clause (zero Whisper calls yet!)
+            ok_ac, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=None, expected_text=norm_list[k])
+            if not ok_ac:
+                bad_indices.add(k)
             staged_outputs.append((k, sub_wav, sub_dur, sub_chars))
 
-        results = []
-        meta_items = []
+        # Pass 2: Single whole-group Whisper ASR verification (cuts M Whisper calls -> 1!)
+        # Only bisect per-clause if the group-level check flags a word drop or slur.
+        if asr_obj is not None and len(bad_indices) < len(norm_list):
+            grp_asr_ok, grp_asr_reason = verify_group_audio_asr(
+                wav_16k, 16000, norm_list, asr_obj, asr_lang=resolved_lang
+            )
+            if not grp_asr_ok:
+                found_specific = False
+                for k, sub_wav, _sub_dur, sub_chars in staged_outputs:
+                    if k in bad_indices:
+                        continue
+                    n_u = max(1, count_units(norm_list[k]))
+                    ok_k, _ = is_healthy_clause_audio(
+                        sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k], asr_lang=resolved_lang
+                    )
+                    if not ok_k:
+                        bad_indices.add(k)
+                        found_specific = True
+                if not found_specific and not bad_indices:
+                    print(f"[GroupProsody Fallback] Group ASR flagged ({grp_asr_reason}) -> falling back to single-clause.")
+                    return None
+
+        if len(bad_indices) >= len(norm_list):
+            return None
+
+        results: list[tuple[Path, float, list, str, str]] = []
+        meta_items: list[dict] = []
         for k, sub_wav, sub_dur, sub_chars in staged_outputs:
-            wav_name = f"group_{g_key}_{k:02d}.wav"
-            wp = cache_dir / wav_name
-            sf.write(str(wp), sub_wav, sr, subtype="PCM_16")
-            results.append((wp, sub_dur, sub_chars, vid, eff_preset))
-            meta_items.append({"wav_name": wav_name, "duration": sub_dur, "chars": sub_chars})
+            if k in bad_indices:
+                # Partial-salvage: keep healthy coherent group slices and re-synthesize ONLY the failing clause!
+                wp, c_dur, c_chars, c_vid, c_preset = synth_and_align_clause(
+                    raw_texts[k], eff_preset, speed, cache_dir, aligner, voice=vid, reg=reg, asr_engine=asr_engine
+                )
+                results.append((wp, c_dur, c_chars, c_vid, c_preset))
+                meta_items.append({"wav_name": wp.name, "duration": c_dur, "chars": c_chars})
+            else:
+                wav_name = f"group_{g_key}_{k:02d}.wav"
+                wp = cache_dir / wav_name
+                sf.write(str(wp), sub_wav, sr, subtype="PCM_16")
+                results.append((wp, sub_dur, sub_chars, vid, eff_preset))
+                meta_items.append({"wav_name": wav_name, "duration": sub_dur, "chars": sub_chars})
 
         g_meta_path.write_text(json.dumps({"items": meta_items}, ensure_ascii=False), encoding="utf-8")
         return results
     except Exception as exc:
-        raw_tmp.unlink(missing_ok=True)
-        pcm48_tmp.unlink(missing_ok=True)
+        align16_tmp.unlink(missing_ok=True)
         print(f"[GroupProsody Fallback] Group synthesis fell back to single-clause ({exc})")
         return None
 
@@ -648,10 +745,13 @@ class _LazyTTSRuntime:
                 try:
                     from rapid_mlx.audio.stt import STTEngine
 
-                    eng = STTEngine("mlx-community/whisper-large-v3-turbo")
+                    try:
+                        eng = STTEngine("mlx-community/whisper-large-v3-turbo", enable_vad_pretrim=False)
+                    except TypeError:
+                        eng = STTEngine("mlx-community/whisper-large-v3-turbo")
                     eng.load()
                     self._asr_guard = eng
-                    print("[ASR Guard] Loaded local whisper-large-v3-turbo for zero-word-drop verification.")
+                    print("[ASR Guard] Loaded local whisper-large-v3-turbo (VAD pretrim off) for zero-word-drop verification.")
                 except Exception as exc:
                     print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
                     self._asr_guard = None

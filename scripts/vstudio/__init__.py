@@ -62,6 +62,7 @@ from .schema_validator import (
 )
 from .audio_guards import (
     onset_safe_trim_48k,
+    resample_mono_audio,
     _has_punct_between_tokens,
     compact_intra_clause_silences,
     _max_silent_mid_gap,
@@ -69,10 +70,12 @@ from .audio_guards import (
     _num_str_to_zh_approx,
     _count_asr_spoken_units,
     is_healthy_clause_audio,
+    verify_group_audio_asr,
 )
 from .tts_synth import (
     PODCAST_MASTER_AF,
     KINETIC_SFX_PRIMITIVES,
+    decode_and_resample_tts_wav,
     compute_semantic_pause_ms,
     _bilingual_preset_guard,
     _join_group_clauses,
@@ -119,11 +122,22 @@ from .studio_daemon import (
     stop_project_studio,
     launch_or_refresh_studio,
 )
+from .capture_runner import (
+    CaptureScheduler,
+    resolve_capture_spec,
+    run_capture_if_needed,
+)
 from .exporter import (
+    DEFAULT_X264_PRESET,
+    VALID_X264_PRESETS,
+    assemble_job_bundle_dir,
     build_chapter_render_cache_key,
     build_remotion_render_cmd,
+    ensure_cached_remotion_bundle,
     main,
     quantize_chapter_flex_weights,
+    resolve_chapter_render_plan,
+    resolve_default_render_concurrency,
     stage_scene_media_files,
 )
 
@@ -179,6 +193,7 @@ __all__ = [
     "validate_scene_data_schema",
     "ensure_tts_server",
     "onset_safe_trim_48k",
+    "resample_mono_audio",
     "_has_punct_between_tokens",
     "compact_intra_clause_silences",
     "_max_silent_mid_gap",
@@ -186,8 +201,10 @@ __all__ = [
     "_num_str_to_zh_approx",
     "_count_asr_spoken_units",
     "is_healthy_clause_audio",
+    "verify_group_audio_asr",
     "PODCAST_MASTER_AF",
     "KINETIC_SFX_PRIMITIVES",
+    "decode_and_resample_tts_wav",
     "compute_semantic_pause_ms",
     "_bilingual_preset_guard",
     "_join_group_clauses",
@@ -229,6 +246,15 @@ __all__ = [
     "_kill_port_listeners",
     "stop_project_studio",
     "launch_or_refresh_studio",
+    "CaptureScheduler",
+    "resolve_capture_spec",
+    "run_capture_if_needed",
+    "DEFAULT_X264_PRESET",
+    "VALID_X264_PRESETS",
+    "assemble_job_bundle_dir",
+    "ensure_cached_remotion_bundle",
+    "resolve_chapter_render_plan",
+    "resolve_default_render_concurrency",
     "quantize_chapter_flex_weights",
     "build_chapter_render_cache_key",
     "stage_scene_media_files",
