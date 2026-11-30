@@ -51,6 +51,14 @@ class TestBuildVideoUnit(unittest.TestCase):
         with self.assertRaises(ValueError):
             bv.lint_project(desync_proj, strict_sync=True)
 
+        # English brand phonetic respelling in tts_text (Beehiiv -> Beehive, LnkFlow -> Link Flow) must pass strict_sync
+        respell_proj = copy.deepcopy(self.sample_proj)
+        respell_proj["chapters"][0]["scenes"][0]["clauses"][0] = {
+            "display_text": "像 Beehiiv 与 LnkFlow 分成达 60%",
+            "tts_text": "像 Beehive 与 Link Flow 分成达百分之六十，",
+        }
+        self.assertEqual(bv.lint_project(respell_proj, strict_sync=True), [])
+
     def test_normalize_tts_text(self) -> None:
         self.assertEqual(bv.normalize_tts_text("$1,000万", lang="zh"), "1000 万美元")
         self.assertEqual(bv.normalize_tts_text("使用SwipeWipe和yt-dlp。", lang="zh"), "使用 Swipe Wipe 和 yt dlp。")
