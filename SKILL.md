@@ -27,7 +27,8 @@ Turn any research artifact, product teardown HTML, YouTube transcript, GitHub re
 1. **System Safety Redlines**:
    - NEVER modify or uninstall `/opt/homebrew/bin/python3`.
    - NEVER delete, rename, or overwrite weights or reference prompts inside `/Users/hahaxiong/Toos/VoiceClone/`.
-   - Always invoke Python audio/alignment scripts via `/opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python` (requires `BypassSandbox: true` for Apple Metal GPU access and localhost `9880` TTS).
+   - Skill root is `/Users/hahaxiong/development/opensource/video-studio`. Gemini and Cursor only mount this directory by symlink. Always run scripts from this real path.
+   - Always invoke Python audio/alignment scripts via `/opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python`. The run needs full local permissions: Apple Metal GPU, localhost `9880` TTS, and launching the system Chrome.
    - Always invoke Chrome via `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` (never download duplicate Chromium or Playwright FFmpeg binaries).
 2. **5 Visual, Copy & Vocal Anti-Patterns (Strictly Banned)**:
    - **NO `#0f172a` cyber-blue neon glassmorphism cards**: Canvas is locked to neutral warm charcoal `#262626` (`≥72%` whitespace) + `#323232` `1px` `#3D3D3D` hairline cards + `≤4%` `#FE8A00` warm amber accent + `#090909` borderless subtitle capsule (`show_waveform: true`, `subtitle_font_size: 56`).
@@ -62,19 +63,19 @@ Key authoring rules for **3~15 Minute Long Videos**:
 - Lint your JSON before rendering:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
-    /Users/hahaxiong/.gemini/config/skills/video-studio/scripts/build_video.py \
+    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
     --lint-only
   ```
 
 ### Step 3: Run Master Build Engine (Audio + Alignment + Capture + Render + Stitch)
-Run [build_video.py](./scripts/build_video.py) (`BypassSandbox: true` required for Metal GPU `Qwen3-ForcedAligner`, localhost `9880` VoiceClone API, and Chrome headless renderer):
+Run [build_video.py](./scripts/build_video.py) with full local permissions (Metal GPU for `Qwen3-ForcedAligner`, localhost `9880` VoiceClone API, and the system Chrome renderer):
 
 - **Mode A — Multi-Voice Cloned Voice (Default `hahaxiong`, or `--voice female_01` via `/Users/hahaxiong/Toos/VoiceClone/voices/registry.json` on `127.0.0.1:9880`)**:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
-    /Users/hahaxiong/.gemini/config/skills/video-studio/scripts/build_video.py \
+    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
     --voice hahaxiong
@@ -82,7 +83,7 @@ Run [build_video.py](./scripts/build_video.py) (`BypassSandbox: true` required f
 - **Mode B — Raw Human Voice Recording Passthrough (`.wav/.m4a`)**:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
-    /Users/hahaxiong/.gemini/config/skills/video-studio/scripts/build_video.py \
+    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
     --voice-file ./my_raw_recording.m4a
@@ -93,5 +94,5 @@ Run [build_video.py](./scripts/build_video.py) (`BypassSandbox: true` required f
 ### Step 4: Post-Render Audio-Visual QA Verification
 Before delivering files to the user:
 1. Verify output streams, duration, and EBU R128 loudness (`~ -16.5 LUFS`) with `/opt/homebrew/bin/ffprobe`.
-2. Extract 4~6 sample frames across chapters with `/opt/homebrew/bin/ffmpeg` and visually inspect them with `read_file` to confirm zero text overflow, clean `≥72%` whitespace, and proper `16:9` (`1920×1080`) safe-zone alignment.
+2. Extract 4~6 sample frames across chapters with `/opt/homebrew/bin/ffmpeg` and visually inspect those image files to confirm zero text overflow, clean `≥72%` whitespace, and proper `16:9` (`1920×1080`) safe-zone alignment.
 3. Deliver clickable `file://` links to `<slug>_16x9.mp4` and `<slug>.srt`.
