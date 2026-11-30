@@ -94,17 +94,29 @@ class TestBuildVideoUnit(unittest.TestCase):
                 "female_01": {"default_preset": "mix", "presets": {"mix": {}}},
             },
         }
-        clauses_5 = [
+        pure_zh_5 = [
+            {"display_text": "大模型明明塞得下百万字上下文，"},
+            {"display_text": "为什么聊到一半还是会突然失忆？"},
+            {"display_text": "很多人以为是模型变笨了。"},
+            {"display_text": "但扒开底层的注意力矩阵就会发现，"},
+            {"display_text": "真正吃空算力的罪魁祸首其实是键值缓存。"},
+        ]
+        groups_zh = bv._plan_scene_clause_groups(pure_zh_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        self.assertEqual(len(groups_zh), 1)
+        self.assertEqual(groups_zh[0][0], [0, 1, 2, 3, 4])
+        self.assertEqual(groups_zh[0][3], "chat")
+
+        # Smart Hybrid Clause Grouping: bilingual CJK+English clauses isolate while pure-Chinese neighbors stay grouped
+        hybrid_5 = [
             {"display_text": "大模型明明塞得下百万字 Context，"},
             {"display_text": "为什么聊到一半还是会突然失忆？"},
             {"display_text": "很多人以为是模型变笨了。"},
             {"display_text": "但扒开底层的注意力矩阵就会发现，"},
             {"display_text": "真正吃空算力的罪魁祸首其实是 KV Cache。"},
         ]
-        groups = bv._plan_scene_clause_groups(clauses_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
-        self.assertEqual(len(groups), 1)
-        self.assertEqual(groups[0][0], [0, 1, 2, 3, 4])
-        self.assertEqual(groups[0][3], "chat")
+        groups_hyb = bv._plan_scene_clause_groups(hybrid_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        self.assertEqual([g[0] for g in groups_hyb], [[0], [1, 2, 3], [4]])
+        self.assertTrue(all(g[3] == "chat" for g in groups_hyb))
 
         mixed_voice_clauses = [
             {"display_text": "第一句主讲，"},
@@ -266,6 +278,23 @@ class TestBuildVideoUnit(unittest.TestCase):
                 inspector=lambda p: port_states.get(p, {"status": "free", "port": p}),
             )
             self.assertEqual((p_reuse, running_reuse, conflict_reuse), (3311, True, None))
+
+    def test_bilingual_asr_guard_and_coarticulation_audit(self) -> None:
+        ok1, miss1 = bv._verify_english_tokens_in_asr("帮 AI 跑完 Claude Code 和 API，", "帮 ai 跑完 cloud code 和 a p i")
+        self.assertTrue(ok1)
+        self.assertEqual(miss1, [])
+
+        ok_slur, miss_slur = bv._verify_english_tokens_in_asr("给 AI 配一套 Agent", "dipay 一套一整")
+        self.assertFalse(ok_slur)
+        self.assertIn("AI", miss_slur)
+        self.assertIn("Agent", miss_slur)
+
+        ok_x, miss_x = bv._verify_english_tokens_in_asr("在 X 上爆火", "在 exam 爆火")
+        self.assertFalse(ok_x)
+        self.assertEqual(miss_x, ["X"])
+
+        coart_warns = bv.audit_bilingual_prosody("ch1_s1", "给 AI 配一套，跟 Claude 一起在 X 上发帖", "给 AI 配一套，跟 Claude 一起在 X 上发帖")
+        self.assertEqual(len([w for w in coart_warns if "[Coarticulation Risk]" in w]), 3)
 
 
 if __name__ == "__main__":

@@ -16,10 +16,12 @@ Key Architecture for 15s Shorts up to 15-Minute Deep-Dive Videos:
 """
 
 import argparse
+import difflib
 import fcntl
 import hashlib
 import json
 import os
+import pickle
 import re
 import shutil
 import signal as py_signal
@@ -540,6 +542,123 @@ NUMBER_CHARS = set(
     "零一二三四五六七八九十百千万亿两点半负正百分之美元金块角分倍年月周天日时秒毫约超近多左右上下第号级版代人民币英镑欧元日元港币刀万亿千百十个位"
 )
 
+_KNOWN_EN_VOCAB_CACHE: set[str] | None = None
+
+_WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
+    "claude": ("claude", "cloud", "claw", "claud"),
+    "anthropic": ("anthropic", "antropic", "entropic"),
+    "google": ("google", "谷歌"),
+    "apple": ("apple", "苹果"),
+    "saas": ("saas", "sas"),
+    "paas": ("paas", "pas"),
+    "iaas": ("iaas", "ias"),
+    "nextjs": ("nextjs", "next"),
+    "nodejs": ("nodejs", "node"),
+    "vuejs": ("vuejs", "vue"),
+}
+
+
+def _get_known_english_vocab() -> set[str]:
+    """Lazily load CMUdict + engdict-hot.rep + namedict + built-in tech vocab for OOV pronunciation linting."""
+    global _KNOWN_EN_VOCAB_CACHE
+    if _KNOWN_EN_VOCAB_CACHE is not None:
+        return _KNOWN_EN_VOCAB_CACHE
+
+    gsv_text_dir = VOICE_CLONE_ROOT / "GPT_SoVITS" / "text"
+    pkl_p = gsv_text_dir / "engdict_cache.pickle"
+    loaded_cmudict = False
+    vocab: set[str] = set()
+    if pkl_p.is_file():
+        try:
+            with open(pkl_p, "rb") as pf:
+                data = pickle.load(pf)
+            if isinstance(data, dict) and data:
+                vocab.update(str(k).lower() for k in data.keys())
+                loaded_cmudict = True
+        except Exception:
+            pass
+    if not loaded_cmudict:
+        _KNOWN_EN_VOCAB_CACHE = set()
+        return _KNOWN_EN_VOCAB_CACHE
+
+    vocab.update(w.lower() for w in _LETTER_ACRONYMS)
+    vocab.update(_HOT_WHOLE_WORDS)
+    vocab.update(w.lower() for w in _PRESERVE_EXACT_CASE)
+    hot_p = gsv_text_dir / "engdict-hot.rep"
+    if hot_p.is_file():
+        try:
+            for line in hot_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.strip().split()
+                if parts:
+                    vocab.add(parts[0].lower())
+        except Exception:
+            pass
+
+    _KNOWN_EN_VOCAB_CACHE = vocab
+    return vocab
+
+
+def _is_known_english_word(word: str, vocab: set[str]) -> bool:
+    w = word.lower()
+    if not vocab:
+        return True
+    if w in vocab or (len(word) <= 4 and word.isupper()):
+        return True
+    if re.match(r"^\d+(?:st|nd|rd|th)$", w):
+        return True
+    for suf in ("s", "es", "ed", "ing", "er", "ers", "ly", "tion"):
+        if len(w) > len(suf) + 2 and w.endswith(suf):
+            stem = w[: -len(suf)]
+            if stem in vocab or (stem + "e") in vocab:
+                return True
+            if len(stem) >= 3 and stem[-1] == stem[-2] and stem[:-1] in vocab:
+                return True
+    return False
+
+
+def audit_bilingual_prosody(sc_id: str, tts_text: str, disp_text: str) -> list[str]:
+    """
+    Pre-flight source guard for English OOV words & high-risk CJK-English coarticulation boundaries:
+    1. Flags out-of-dictionary foreign names / coined SaaS brands in tts_text before synthesis starts.
+    2. Flags CJK-English boundary collisions proven to cause GPT-SoVITS phoneme slurs.
+    """
+    warns: list[str] = []
+    raw = (tts_text or "").strip()
+    if not raw or not re.search(r"[A-Za-z]", raw):
+        return warns
+
+    vocab = _get_known_english_vocab()
+    norm = normalize_tts_text(raw, lang="zh")
+    for tok in re.findall(r"[A-Za-z]{3,}", norm):
+        if not _is_known_english_word(tok, vocab):
+            warns.append(
+                f"[OOV English Pronunciation] Scene '{sc_id}' tts_text has out-of-dict word {tok!r} ({raw!r}). "
+                f"Write syllable-spaced phonetic English in tts_text (keeping {tok!r} in display_text) or add to engdict-hot.rep."
+            )
+
+    # Proven CJK <-> English coarticulation clash checks
+    if re.search(r"(?:^|[，,：:；;])\s*[给被]\s*AI(?![A-Za-z])|[给被]\s*AI\s*[配得]", raw, flags=re.IGNORECASE):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): '-ei' character before 'AI' risks slurring into 'DiPay/被I'; "
+            f"prefer '帮/让/用/靠 AI' or insert a comma."
+        )
+    if re.search(r"[连跟按看但]\s*(?:Claude|Cloud|Cursor|Chrome|Prisma|Stripe|Framer|Playwright)\b", raw, flags=re.IGNORECASE):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): alveolar nasal '-n' directly before consonant cluster risks dropping initial cluster; "
+            f"prefer open-vowel bridge (e.g. '这支 Claude' / '这套 Cursor')."
+        )
+    if re.search(r"(?<![A-Za-z])[XS]\s*[上是时事]", raw):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): 'X/S + 上/是/时' risks sibilant assimilation (e.g. 'Exam'); "
+            f"prefer 'X 平台 / X 社区'."
+        )
+    if re.match(r"^(?:Claude|Addy)\s*[\u4e00-\u9fff]", raw):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): bare utterance-initial '{raw.split()[0]}' before CJK risks onset drop; "
+            f"add a CJK lead-in word or use 'Anthropic'."
+        )
+    return warns
+
 
 def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | None = None) -> list[str]:
     warnings = []
@@ -614,6 +733,7 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
                     if strict_sync:
                         raise ValueError(msg)
                     warnings.append(msg)
+                warnings.extend(audit_bilingual_prosody(str(sc.get("id")), tts, disp))
     return warnings
 
 
@@ -830,6 +950,68 @@ def _max_silent_mid_gap(wav_arr: np.ndarray, sr: int, chars: list[dict], expecte
     return worst_gap, worst_tok
 
 
+def _verify_english_tokens_in_asr(expected_text: str, heard_text: str) -> tuple[bool, list[str]]:
+    """
+    Verify that English words in expected_text were genuinely articulated and recognized by Whisper ASR
+    (preventing 'Claude' -> '他', '给 AI 配' -> 'DiPay', 'Agent' -> '一整', '在 X 上' -> 'Exam' from slipping past unit-count checks).
+    """
+    if not expected_text or not re.search(r"[A-Za-z]", expected_text):
+        return True, []
+
+    # Skip intentional multi-syllable phonetic respelling runs (3+ consecutive short 1-4 char non-acronym syllables, e.g. 'Add dee Oz mah ni')
+    masked_expected = re.sub(
+        r"(?<![A-Za-z])(?:[A-Z]?[a-z]{1,3}\s+){2,}[A-Z]?[a-z]{1,3}(?![A-Za-z])",
+        " ",
+        expected_text,
+    )
+    raw_en_tokens = re.findall(r"[A-Za-z]+", masked_expected)
+    if not raw_en_tokens:
+        return True, []
+
+    heard_low = (heard_text or "").lower()
+    heard_words = re.findall(r"[a-z0-9]+", heard_low)
+    heard_joined = "".join(heard_words)
+    bigram_words = [heard_words[i] + heard_words[i + 1] for i in range(len(heard_words) - 1)]
+
+    missing: list[str] = []
+    for tok in raw_en_tokens:
+        tl = tok.lower()
+        if tl in {"st", "nd", "rd", "th", "dot"}:
+            continue
+        # 1. Special exact/prefix guard for 'AI' (allow 'ai'/'aii'/'ait', reject 'dipay'/'i'/empty)
+        if tl == "ai":
+            if any((w in {"ai", "aii", "ais"} or (w.startswith("ai") and len(w) <= 4)) for w in heard_words):
+                continue
+            missing.append(tok)
+            continue
+        # 2. Single-letter tokens like 'X' (must appear as standalone 1-2 char token, rejecting 'exam')
+        if len(tl) == 1:
+            if any((w == tl or (w.startswith(tl) and len(w) <= 2)) for w in heard_words):
+                continue
+            missing.append(tok)
+            continue
+        # 3. Known bilingual Whisper homophones / Chinese equivalents
+        aliases = _WHISPER_EN_EQUIVALENTS.get(tl, (tl,))
+        if any((al in heard_low or al in heard_joined) for al in aliases):
+            continue
+        # 4. Short 2-3 letter acronyms (API, SDK, CLI, MCP, PR, UI)
+        if len(tl) <= 3:
+            if tl in heard_joined:
+                continue
+            missing.append(tok)
+            continue
+        # 5. Multi-letter English words: fuzzy match against ASR tokens & bigrams to tolerate minor Whisper spelling variance
+        best_sim = max(
+            (difflib.SequenceMatcher(None, tl, cand).ratio() for cand in (heard_words + bigram_words)),
+            default=0.0,
+        )
+        if best_sim >= 0.72:
+            continue
+        missing.append(tok)
+
+    return len(missing) == 0, missing
+
+
 def is_healthy_clause_audio(
     wav_arr: np.ndarray,
     sr: int,
@@ -839,7 +1021,7 @@ def is_healthy_clause_audio(
     expected_text: str = "",
 ) -> tuple[bool, str]:
     """
-    Detect stochastic GPT-SoVITS attention collapse / silent output / early EOS truncation / mid-word stalls / skipped words.
+    Detect stochastic GPT-SoVITS attention collapse / silent output / early EOS truncation / mid-word stalls / skipped words / English slurs.
     """
     if len(wav_arr) == 0:
         return False, "empty_waveform"
@@ -859,14 +1041,20 @@ def is_healthy_clause_audio(
         if worst_gap > 0.24:
             return False, f"mid_clause_stall(gap={worst_gap:.2f}s after {worst_tok!r})"
 
-    if asr_engine is not None and expected_text and n_units >= 5:
+    has_en = bool(expected_text and re.search(r"[A-Za-z]", expected_text))
+    if asr_engine is not None and expected_text and (n_units >= 5 or has_en):
         tmp_chk = Path(f"/tmp/vstudio_asr_chk_{os.getpid()}.wav")
         try:
             sf.write(str(tmp_chk), wav_arr, sr, subtype="PCM_16")
             asr_res = asr_engine.transcribe(str(tmp_chk))
-            heard_units = count_units(asr_res.text or "")
-            if heard_units < max(3, int(round(n_units * 0.78))):
-                return False, f"asr_word_drop(heard={heard_units}/{n_units}: {asr_res.text!r})"
+            heard_str = asr_res.text or ""
+            heard_units = count_units(heard_str)
+            if n_units >= 5 and heard_units < max(3, int(round(n_units * 0.78))):
+                return False, f"asr_word_drop(heard={heard_units}/{n_units}: {heard_str!r})"
+            if has_en:
+                en_ok, missed_en = _verify_english_tokens_in_asr(expected_text, heard_str)
+                if not en_ok:
+                    return False, f"en_mispronounced(missed={missed_en}, heard={heard_str.strip()!r})"
         except Exception:
             pass
         finally:
@@ -977,6 +1165,13 @@ def _join_group_clauses(norm_list: list[str], resolved_lang: str = "zh") -> str:
     return joined
 
 
+def _clause_has_bilingual_en(text: str, resolved_p: str | None) -> bool:
+    """True when a Chinese-base clause contains English words that benefit from isolated AR attention & token-level ASR guard."""
+    if (resolved_p or "") == "en":
+        return False
+    return bool(re.search(r"[A-Za-z]", normalize_tts_text(text, lang="zh")))
+
+
 def _plan_scene_clause_groups(
     clauses_in: list[dict],
     sc_voice: str,
@@ -988,9 +1183,12 @@ def _plan_scene_clause_groups(
     max_group_units: int = 88,
 ) -> list[tuple[list[int], list[str], str, str | None]]:
     """
-    Group contiguous clauses sharing (voice, effective_preset) into coherent scene-level AR passes
-    (across commas, questions, and periods up to max_group_clauses / max_group_units) so adjacent
-    sentences share one smooth vocal trajectory without abrupt onset pitch jumps.
+    Smart Hybrid Clause Grouping:
+    - Pure-Chinese contiguous clauses sharing (voice, effective_preset) group into coherent scene-level AR passes
+      (up to max_group_clauses / max_group_units) for smooth podcast prosody.
+    - Bilingual CJK+English clauses automatically isolate into single-clause passes (`synth_and_align_clause`)
+      while keeping trailing comma contours intact, preventing multi-switch AR attention drift, boundary word clipping,
+      and enabling per-clause token-level English Whisper verification + multi-seed retry!
     """
     out: list[tuple[list[int], list[str], str, str | None]] = []
     n = len(clauses_in)
@@ -1004,7 +1202,7 @@ def _plan_scene_clause_groups(
         p0 = _bilingual_preset_guard(raw_p0, t0, vcfg0)
         u0 = count_units(t0)
 
-        if not enable_group_tts or idx_c + 1 >= n or u0 > max_group_units:
+        if not enable_group_tts or idx_c + 1 >= n or u0 > max_group_units or _clause_has_bilingual_en(t0, p0):
             out.append(([idx_c], [t0], v0, p0))
             idx_c += 1
             continue
@@ -1021,7 +1219,7 @@ def _plan_scene_clause_groups(
             raw_pj = clj.get("preset") or preset or vcfgj.get("default_preset") or "chat"
             pj = _bilingual_preset_guard(raw_pj, tj, vcfgj)
             uj = count_units(tj)
-            if vj != v0 or pj != p0 or (grp_units + uj) > max_group_units:
+            if vj != v0 or pj != p0 or (grp_units + uj) > max_group_units or _clause_has_bilingual_en(tj, pj):
                 break
             grp_indices.append(j)
             grp_texts.append(tj)
@@ -1091,6 +1289,12 @@ def synth_and_align_clause(
         {"preset": eff_preset, "temp": 0.76, "top_p": 0.88, "top_k": 16, "split": "cut0", "parallel": False, "text": punct_text},
         {"preset": eff_preset, "temp": 0.64, "top_p": 0.82, "top_k": 12, "split": "cut5", "parallel": False, "text": punct_text},
     ]
+    # Layer 4 Fallback: if a bilingual CJK+English clause still slurs English under pure-Mandarin 'chat' ref,
+    # automatically try bilingual 'mix' reference prompt on that single clause before accepting best-of-N!
+    if resolved_lang_init == "zh" and eff_preset != "mix" and "mix" in (vcfg.get("presets") or {}) and re.search(r"[A-Za-z]", clean_tts):
+        retry_configs.append(
+            {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": punct_text}
+        )
 
     clipped = np.zeros(int(0.5 * sr), dtype=np.float32)
     chars = []
@@ -1195,7 +1399,16 @@ def synth_and_align_clause(
 
         ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts)
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
-        penalty = worst_gap + (0.0 if ok else (5.0 if "word_drop" in reason or "collapse" in reason or "truncation" in reason else 1.0))
+        reason_pen = (
+            0.0
+            if ok
+            else (
+                5.0
+                if ("word_drop" in reason or "collapse" in reason or "truncation" in reason)
+                else (3.5 if "en_mispronounced" in reason else 1.0)
+            )
+        )
+        penalty = worst_gap + reason_pen
         if best_candidate is None or penalty < best_candidate[0]:
             best_candidate = (penalty, clipped.copy(), [dict(c) for c in chars])
         if ok:
