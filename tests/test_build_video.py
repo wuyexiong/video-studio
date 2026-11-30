@@ -504,6 +504,72 @@ class TestBuildVideoUnit(unittest.TestCase):
                 self.assertTrue(qa_jpg.is_file())
                 self.assertGreater(qa_jpg.stat().st_size, 5000)
 
+                # 5. Real FFmpeg execution: passthrough silenceremove + PODCAST_MASTER_AF filter compatibility
+                pass_wav = td_path / "pass_clean.wav"
+                subprocess.run(
+                    [
+                        bv.FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "sine=frequency=220:duration=1.2",
+                        "-af", (
+                            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB:start_silence=0.08:"
+                            "stop_periods=-1:stop_duration=0.55:stop_threshold=-40dB:stop_silence=0.28,"
+                            + bv.PODCAST_MASTER_AF
+                        ),
+                        "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(pass_wav),
+                    ],
+                    check=True,
+                )
+                self.assertTrue(pass_wav.is_file())
+
+    def test_modular_refactor_symbol_and_size_invariants(self) -> None:
+        import vstudio
+
+        required_symbols = [
+            "SKILL_ROOT", "RUNTIME_DIR", "CAPTURE_SCRIPT", "REMOTION_BIN", "CHROME_PATH", "FFMPEG",
+            "VOICE_CLONE_ROOT", "VOICE_REGISTRY_PATH", "PROMPT_DIR", "VOICE_PRESETS",
+            "_ACTIVE_SERVER_WEIGHTS", "resolve_voice_aux_refs", "load_voice_registry",
+            "resolve_voice_entry", "resolve_voice_preset", "ensure_voice_weights_on_server",
+            "normalize_clause_rms", "VALID_PRIMITIVES", "EMOJI_RE", "count_units", "count_cjk",
+            "derive_display_text_from_tts", "normalize_clause_entry", "normalize_project_clauses",
+            "describe_primitives", "_LETTER_ACRONYMS", "_HOT_WHOLE_WORDS", "_PRESERVE_EXACT_CASE",
+            "_fmt_num_str", "normalize_tts_text", "audit_scene_canvas_copy", "sha256_str",
+            "compute_runtime_source_hash", "NUMBER_CHARS", "_KNOWN_EN_VOCAB_CACHE",
+            "_WHISPER_EN_EQUIVALENTS", "_get_known_english_vocab", "_is_known_english_word",
+            "audit_bilingual_prosody", "lint_project", "ensure_tts_server", "onset_safe_trim_48k",
+            "_has_punct_between_tokens", "compact_intra_clause_silences", "_max_silent_mid_gap",
+            "_verify_english_tokens_in_asr", "_num_str_to_zh_approx", "_count_asr_spoken_units",
+            "is_healthy_clause_audio", "PODCAST_MASTER_AF", "KINETIC_SFX_PRIMITIVES",
+            "compute_semantic_pause_ms", "_bilingual_preset_guard", "_join_group_clauses",
+            "_clause_has_bilingual_en", "_plan_scene_clause_groups", "synth_and_align_clause",
+            "synth_and_align_group", "make_warm_sfx", "_LazyTTSRuntime", "build_chapters_clone_mode",
+            "_ffmpeg_concat_escape", "_partition_aligned_segments", "build_chapters_passthrough_mode",
+            "export_srt", "build_qa_sheet_ffmpeg_cmd", "generate_qa_contact_sheet",
+            "compute_voice_waveform_frames", "compute_synthetic_waveform_frames",
+            "build_chapters_dry_preview_mode", "PREVIEW_BASE_PORT", "PREVIEW_MAX_SCAN",
+            "PREVIEW_LOCK_PATH", "PREVIEW_REGISTRY_PATH", "_REMOTION_INPUT_PROPS_RE",
+            "_NO_PROXY_OPENER", "is_port_listening", "atomic_write_json", "parse_remotion_studio_html",
+            "inspect_studio_port", "_port_matches_project", "resolve_preview_key",
+            "_load_preview_registry", "_save_preview_registry", "choose_studio_port_from_states",
+            "list_active_studios", "print_chapter_timeline_summary", "resolve_project_public_root",
+            "stage_preview_bundle", "_kill_port_listeners", "stop_project_studio",
+            "launch_or_refresh_studio", "build_remotion_render_cmd", "main",
+        ]
+        for sym in required_symbols:
+            self.assertTrue(hasattr(bv, sym), f"Missing symbol on build_video facade: {sym}")
+            self.assertTrue(hasattr(vstudio, sym), f"Missing symbol on vstudio package: {sym}")
+
+        # Enforce anti-monolith line caps across Python & Remotion TSX modules
+        facade_lines = len((bv.SKILL_ROOT / "scripts" / "build_video.py").read_text("utf-8").splitlines())
+        self.assertLess(facade_lines, 300)
+        for py_mod in sorted((bv.SKILL_ROOT / "scripts" / "vstudio").glob("*.py")):
+            self.assertLess(len(py_mod.read_text("utf-8").splitlines()), 850, f"{py_mod.name} exceeded 850 lines")
+
+        studio_video_tsx = bv.SKILL_ROOT / "runtime" / "src" / "StudioVideo.tsx"
+        self.assertLess(len(studio_video_tsx.read_text("utf-8").splitlines()), 500)
+        self.assertFalse((bv.SKILL_ROOT / "runtime" / "src" / "CicdGeneralizedPrimitives.tsx").exists())
+        for ts_mod in sorted((bv.SKILL_ROOT / "runtime" / "src").rglob("*.ts*")):
+            self.assertLess(len(ts_mod.read_text("utf-8").splitlines()), 1650, f"{ts_mod.name} exceeded 1650 lines")
+
 
 if __name__ == "__main__":
     unittest.main()

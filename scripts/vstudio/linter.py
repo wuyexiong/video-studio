@@ -1,0 +1,348 @@
+"""On-demand primitive catalog lookup, 6-8-12 canvas copy diet, OOV/coarticulation audit, and storyboard linter."""
+
+import json
+import pickle
+import re
+from pathlib import Path
+
+from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT
+from .voice_registry import load_voice_registry, resolve_voice_entry
+from .text_norm import _HOT_WHOLE_WORDS, _LETTER_ACRONYMS, _PRESERVE_EXACT_CASE, count_cjk, count_units, normalize_project_clauses, normalize_tts_text
+
+
+def describe_primitives(query_csv: str, catalog_path: Path | None = None) -> str:
+    """
+    Extract exact markdown & JSON schema blocks for only the requested primitives from
+    references/primitives-catalog.md (falling back to primitives-and-schema.md), plus any
+    matching Extended Sub-Modes note so agents never need to load all 40 primitive schemas at once.
+    """
+    tokens = [t.strip() for t in re.split(r"[,\s]+", str(query_csv or "")) if t.strip()]
+    if not tokens:
+        raise ValueError("Pass comma-separated primitive names (e.g. 'chapter_card,flow_3node') or 'all'.")
+
+    ref_dir = SKILL_ROOT / "references"
+    src_file = catalog_path or (ref_dir / "primitives-catalog.md")
+    if not src_file.is_file():
+        src_file = ref_dir / "primitives-and-schema.md"
+    raw_md = src_file.read_text(encoding="utf-8")
+
+    # Parse `### ... \`<primitive_name>\` ...` blocks
+    blocks: dict[str, str] = {}
+    ext_notes: dict[str, str] = {}
+    cur_prim: str | None = None
+    cur_lines: list[str] = []
+    in_ext = False
+
+    def _flush() -> None:
+        nonlocal cur_prim, cur_lines
+        if cur_prim and cur_lines:
+            blocks[cur_prim] = "\n".join(cur_lines).strip()
+        cur_prim = None
+        cur_lines = []
+
+    for line in raw_md.splitlines():
+        if line.startswith("## ") or line.startswith("---"):
+            _flush()
+            in_ext = False
+            continue
+        if line.startswith("### Extended Sub-Modes"):
+            _flush()
+            in_ext = True
+            continue
+        m_hdr = re.match(r"^###\s+.*?`([a-z0-9_]+)`", line)
+        if m_hdr:
+            _flush()
+            in_ext = False
+            p_name = m_hdr.group(1)
+            if p_name in VALID_PRIMITIVES:
+                cur_prim = p_name
+                cur_lines = [line]
+            continue
+        if in_ext:
+            m_ext = re.match(r"^-\s+\*\*`([a-z0-9_]+)`\*\*:\s*(.+)$", line.strip())
+            if m_ext:
+                ext_notes[m_ext.group(1)] = m_ext.group(2).strip()
+            continue
+        if cur_prim is not None:
+            cur_lines.append(line)
+    _flush()
+
+    if len(tokens) == 1 and tokens[0].lower() == "all":
+        requested = [p for p in blocks.keys()]
+    else:
+        unknown = [t for t in tokens if t not in VALID_PRIMITIVES]
+        if unknown:
+            raise ValueError(f"Unknown primitive(s): {unknown}. Valid primitives: {sorted(VALID_PRIMITIVES)}")
+        seen: set[str] = set()
+        requested = []
+        for t in tokens:
+            if t not in seen:
+                seen.add(t)
+                requested.append(t)
+
+    out_sections: list[str] = []
+    for p in requested:
+        sec = blocks.get(p, f"### `{p}`\n(No catalog entry found)")
+        if p in ext_notes:
+            sec = f"{sec}\n\n> **Extended Sub-Modes (`{p}`)**: {ext_notes[p]}"
+        out_sections.append(sec)
+    return "\n\n".join(out_sections)
+
+
+def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
+    """
+    Enforce the '6-8-12 Minimal Visual Copy Diet' on Remotion scene.data:
+    - Badges / Pills / Rooms / Stepper items: <= 7 CJK chars (target <= 6)
+    - Card Titles / Headers: <= 9 CJK chars (target <= 8)
+    - Subtitles / Details / Notes: <= 14 CJK chars (target <= 12)
+    - Total visible CJK chars per scene canvas (excluding code/evidence quotes): <= 45 CJK chars
+    """
+    warns: list[str] = []
+    if not isinstance(sc_data, dict):
+        return warns
+
+    PILL_KEYS = {"badge", "leftPill", "rightPill", "topPillTag", "clickedLabel", "primaryAction", "secondaryAction"}
+    PILL_LIST_KEYS = {"pills", "badges", "syncPills", "rooms", "spokes", "leafNodes"}
+    TITLE_KEYS = {"title", "header", "leftTitle", "rightTitle", "arch1Title", "arch2Title", "baseTitle", "hubTitle", "centerTitle", "role"}
+    DETAIL_KEYS = {"subtitle", "detail", "note", "leftSub", "rightSub", "leftDetail", "rightDetail", "arch1Desc", "arch2Desc", "bottomCaption", "failBanner", "footerWarning"}
+    SKIP_TOTAL_PRIMS = {"evidence_clip", "terminal_code_live", "skill_editor_spotlight"}
+    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle"}
+
+    total_cjk = 0
+
+    def _walk(obj, path: str = "data"):
+        nonlocal total_cjk
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in IGNORE_KEYS:
+                    continue
+                sub_p = f"{path}.{k}"
+                if isinstance(v, str):
+                    n_cjk = count_cjk(v)
+                    if k != "code":
+                        total_cjk += n_cjk
+                    if k in PILL_KEYS and n_cjk > 7:
+                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>7): {v!r}")
+                    elif k in TITLE_KEYS and n_cjk > 9:
+                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>9): {v!r}")
+                    elif k in DETAIL_KEYS and n_cjk > 14:
+                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>14): {v!r}")
+                elif isinstance(v, list) and k in PILL_LIST_KEYS:
+                    for idx_item, item in enumerate(v):
+                        s_val = item if isinstance(item, str) else (item.get("title", "") + item.get("sub", "") if isinstance(item, dict) else "")
+                        n_cjk = count_cjk(s_val)
+                        total_cjk += n_cjk
+                        if n_cjk > 8:
+                            warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p}[{idx_item}] has {n_cjk} CJK chars (>8): {s_val!r}")
+                else:
+                    _walk(v, sub_p)
+        elif isinstance(obj, list):
+            for idx_item, item in enumerate(obj):
+                if isinstance(item, str):
+                    total_cjk += count_cjk(item)
+                else:
+                    _walk(item, f"{path}[{idx_item}]")
+
+    _walk(sc_data)
+    if prim not in SKIP_TOTAL_PRIMS and total_cjk > 45:
+        warns.append(
+            f"[Canvas Overload] Scene '{sc_id}' ({prim}) packs {total_cjk} CJK chars on screen (>45 limit). Distill into short keywords!"
+        )
+    return warns
+
+
+_KNOWN_EN_VOCAB_CACHE: set[str] | None = None
+
+
+_WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
+    "claude": ("claude", "cloud", "claw", "claud"),
+    "anthropic": ("anthropic", "antropic", "entropic"),
+    "google": ("google", "谷歌"),
+    "apple": ("apple", "苹果"),
+    "saas": ("saas", "sas"),
+    "paas": ("paas", "pas"),
+    "iaas": ("iaas", "ias"),
+    "nextjs": ("nextjs", "next"),
+    "nodejs": ("nodejs", "node"),
+    "vuejs": ("vuejs", "vue"),
+}
+
+
+def _get_known_english_vocab() -> set[str]:
+    """Lazily load CMUdict + engdict-hot.rep + namedict + built-in tech vocab for OOV pronunciation linting."""
+    global _KNOWN_EN_VOCAB_CACHE
+    if _KNOWN_EN_VOCAB_CACHE is not None:
+        return _KNOWN_EN_VOCAB_CACHE
+
+    gsv_text_dir = VOICE_CLONE_ROOT / "GPT_SoVITS" / "text"
+    pkl_p = gsv_text_dir / "engdict_cache.pickle"
+    loaded_cmudict = False
+    vocab: set[str] = set()
+    if pkl_p.is_file():
+        try:
+            with open(pkl_p, "rb") as pf:
+                data = pickle.load(pf)
+            if isinstance(data, dict) and data:
+                vocab.update(str(k).lower() for k in data.keys())
+                loaded_cmudict = True
+        except Exception:
+            pass
+    if not loaded_cmudict:
+        _KNOWN_EN_VOCAB_CACHE = set()
+        return _KNOWN_EN_VOCAB_CACHE
+
+    vocab.update(w.lower() for w in _LETTER_ACRONYMS)
+    vocab.update(_HOT_WHOLE_WORDS)
+    vocab.update(w.lower() for w in _PRESERVE_EXACT_CASE)
+    hot_p = gsv_text_dir / "engdict-hot.rep"
+    if hot_p.is_file():
+        try:
+            for line in hot_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.strip().split()
+                if parts:
+                    vocab.add(parts[0].lower())
+        except Exception:
+            pass
+
+    _KNOWN_EN_VOCAB_CACHE = vocab
+    return vocab
+
+
+def _is_known_english_word(word: str, vocab: set[str]) -> bool:
+    w = word.lower()
+    if not vocab:
+        return True
+    if w in vocab or (len(word) <= 4 and word.isupper()):
+        return True
+    if re.match(r"^\d+(?:st|nd|rd|th)$", w):
+        return True
+    for suf in ("s", "es", "ed", "ing", "er", "ers", "ly", "tion"):
+        if len(w) > len(suf) + 2 and w.endswith(suf):
+            stem = w[: -len(suf)]
+            if stem in vocab or (stem + "e") in vocab:
+                return True
+            if len(stem) >= 3 and stem[-1] == stem[-2] and stem[:-1] in vocab:
+                return True
+    return False
+
+
+def audit_bilingual_prosody(sc_id: str, tts_text: str, disp_text: str) -> list[str]:
+    """
+    Pre-flight source guard for English OOV words & high-risk CJK-English coarticulation boundaries:
+    1. Flags out-of-dictionary foreign names / coined SaaS brands in tts_text before synthesis starts.
+    2. Flags CJK-English boundary collisions proven to cause GPT-SoVITS phoneme slurs.
+    """
+    warns: list[str] = []
+    raw = (tts_text or "").strip()
+    if not raw or not re.search(r"[A-Za-z]", raw):
+        return warns
+
+    vocab = _get_known_english_vocab()
+    norm = normalize_tts_text(raw, lang="zh")
+    for tok in re.findall(r"[A-Za-z]{3,}", norm):
+        if not _is_known_english_word(tok, vocab):
+            warns.append(
+                f"[OOV English Pronunciation] Scene '{sc_id}' tts_text has out-of-dict word {tok!r} ({raw!r}). "
+                f"Write syllable-spaced phonetic English in tts_text (keeping {tok!r} in display_text) or add to engdict-hot.rep."
+            )
+
+    # Proven CJK <-> English coarticulation clash checks
+    if re.search(r"(?:^|[，,：:；;])\s*[给被]\s*AI(?![A-Za-z])|[给被]\s*AI\s*[配得]", raw, flags=re.IGNORECASE):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): '-ei' character before 'AI' risks slurring into 'DiPay/被I'; "
+            f"prefer '帮/让/用/靠 AI' or insert a comma."
+        )
+    if re.search(r"[连跟按看但]\s*(?:Claude|Cloud|Cursor|Chrome|Prisma|Stripe|Framer|Playwright)\b", raw, flags=re.IGNORECASE):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): alveolar nasal '-n' directly before consonant cluster risks dropping initial cluster; "
+            f"prefer open-vowel bridge (e.g. '这支 Claude' / '这套 Cursor')."
+        )
+    if re.search(r"(?<![A-Za-z])[XS]\s*[上是时事]", raw):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): 'X/S + 上/是/时' risks sibilant assimilation (e.g. 'Exam'); "
+            f"prefer 'X 平台 / X 社区'."
+        )
+    if re.match(r"^(?:Claude|Addy)\s*[\u4e00-\u9fff]", raw):
+        warns.append(
+            f"[Coarticulation Risk] Scene '{sc_id}' ({raw!r}): bare utterance-initial '{raw.split()[0]}' before CJK risks onset drop; "
+            f"add a CJK lead-in word or use 'Anthropic'."
+        )
+    return warns
+
+
+def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | None = None) -> list[str]:
+    warnings = []
+    normalize_project_clauses(proj)
+    chapters = proj.get("chapters", [])
+    if not chapters:
+        raise ValueError("Project JSON must contain non-empty 'chapters' array.")
+
+    reg = load_voice_registry()
+    top_voice = voice_override or proj.get("default_voice") or proj.get("voice")
+    if top_voice:
+        vid, vcfg = resolve_voice_entry(top_voice, reg)
+        if not (VOICE_CLONE_ROOT / vcfg.get("gpt_weights", "")).is_file():
+            warnings.append(f"[Voice Pending] Default voice '{vid}' weights are not trained yet ({vcfg.get('gpt_weights')}).")
+
+    prev_prim = None
+    for c_idx, ch in enumerate(chapters, 1):
+        scenes = ch.get("scenes", [])
+        if not scenes:
+            raise ValueError(f"[Chapter {c_idx}] Must contain non-empty 'scenes' array.")
+        if len(scenes) > 12:
+            warnings.append(
+                f"[Chapter {c_idx}] Has {len(scenes)} scenes (>12). Split into 45-60s chapters for faster incremental rendering."
+            )
+        for sc in scenes:
+            if not sc.get("clauses"):
+                raise ValueError(f"Scene '{sc.get('id')}' in Chapter {c_idx} must contain non-empty 'clauses' array.")
+            if sc.get("voice"):
+                svid, svcfg = resolve_voice_entry(sc.get("voice"), reg)
+                if not (VOICE_CLONE_ROOT / svcfg.get("gpt_weights", "")).is_file():
+                    warnings.append(f"[Voice Pending] Scene '{sc.get('id')}' uses untrained voice '{svid}'.")
+            prim = sc.get("primitive")
+            if prim not in VALID_PRIMITIVES:
+                raise ValueError(f"Scene '{sc.get('id')}' uses unknown primitive '{prim}'. Valid: {sorted(VALID_PRIMITIVES)}")
+            sc_data = sc.get("data") or {}
+            sc_mode = sc_data.get("mode")
+            deprecated_modes = {
+                ("org_tree_radiate", "hierarchy_compare"): "hierarchy_compare mode was removed; use radial org_tree_radiate or convergent_hub_bus.",
+                ("pipeline_timeline_flow", "race_timeline"): "race_timeline mode was removed; use domino pipeline_timeline_flow or matrix_compare.",
+                ("metaphor_canvas", "no_door_house"): "no_door_house mode was removed; use deep_module_box or vignette_metaphor_stage.",
+            }
+            if (prim, sc_mode) in deprecated_modes:
+                raise ValueError(f"Scene '{sc.get('id')}' uses deleted sub-mode '{sc_mode}' on '{prim}': {deprecated_modes[(prim, sc_mode)]}")
+            data_str = json.dumps(sc_data, ensure_ascii=False)
+            if EMOJI_RE.search(data_str):
+                warnings.append(
+                    f"[No-Emoji Policy] Scene '{sc.get('id')}' ({prim}) contains emoji in scene.data. Prefer pure text + code-drawn vector icon keys (e.g. 'bot', 'lock', 'zap', 'scale', 'cog', 'trash', 'alert')."
+                )
+            if prim == prev_prim:
+                warnings.append(f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'. Consider alternating!")
+            prev_prim = prim
+            warnings.extend(audit_scene_canvas_copy(str(sc.get("id")), str(prim), sc_data))
+
+            for cl in sc.get("clauses", []):
+                disp = cl.get("display_text", "")
+                tts = cl.get("tts_text") or disp
+                u = count_units(disp)
+                if u > 21:
+                    warnings.append(f"[Caption Length] Scene '{sc.get('id')}' display_text has {u} units (>21): {disp}")
+                if re.search(r"(第\s*3\s*方|(?<!\d)1\s*(?:个|遍|起|人公司|套|次性))", disp):
+                    warnings.append(
+                        f"[Robotic Numeral] Scene '{sc.get('id')}' display_text uses Arabic digit in Chinese idiom ({disp!r}); prefer 第三方/一个/一遍/一人公司."
+                    )
+                # Verbatim Sync Guard: check unspoken CJK words in display_text
+                disp_cjk = set(re.findall(r"[\u4e00-\u9fff]", disp)) - NUMBER_CHARS
+                tts_cjk = set(re.findall(r"[\u4e00-\u9fff]", tts)) - NUMBER_CHARS
+                extra_cjk = disp_cjk - tts_cjk
+                if extra_cjk:
+                    msg = (
+                        f"[Subtitle Sync] Scene '{sc.get('id')}' display_text ({disp!r}) contains CJK chars "
+                        f"{sorted(extra_cjk)} not in tts_text ({tts!r})."
+                    )
+                    if strict_sync:
+                        raise ValueError(msg)
+                    warnings.append(msg)
+                warnings.extend(audit_bilingual_prosody(str(sc.get("id")), tts, disp))
+    return warnings

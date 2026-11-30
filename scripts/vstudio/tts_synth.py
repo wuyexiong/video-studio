@@ -1,0 +1,654 @@
+"""3-tier semantic pauses, smart hybrid clause grouping, cut0 coherent AR synthesis, and forced alignment."""
+
+import json
+import os
+import re
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+from scipy import signal
+
+from .config import FFMPEG, sha256_str
+from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset
+from .text_norm import count_units, normalize_clause_entry, normalize_tts_text
+from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio
+
+
+PODCAST_MASTER_AF = (
+    "highpass=f=75,"
+    "equalizer=f=175:t=q:w=1.1:g=1.3,"
+    "equalizer=f=6400:t=q:w=2.0:g=-2.2,"
+    "acompressor=threshold=-20dB:ratio=2.6:attack=12:release=140:makeup=1.8,"
+    "loudnorm=I=-16.5:TP=-1.0:LRA=3.5"
+)
+
+
+KINETIC_SFX_PRIMITIVES = {
+    "chapter_card",
+    "synergy_puzzle_pair",
+    "before_after_transformer",
+    "focus_hud_demo",
+    "spotlight_window_tour",
+}
+
+
+def compute_semantic_pause_ms(
+    tts_txt: str,
+    next_tts_txt: str | None,
+    is_scene_end: bool,
+    is_chapter_end: bool,
+    scene_pause_override: int | None = None,
+    chapter_tail_override: int | None = None,
+    multi_chapter: bool = True,
+) -> int:
+    """
+    Forensic 3-Tier Semantic Breath & Suspense Pause Engine:
+    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV:
+      * L1 Intra-thought continuation (comma / enjambment): ~150ms silence -> ~205ms true acoustic breath
+      * L2 Full statement / scene transition (period / exclamation): ~475ms silence -> ~530ms true reset
+      * L3 Rhetorical question or contrast pivot ('但'/'不過'/'最關鍵'): ~690-820ms silence -> ~750-875ms suspense!
+    """
+    s = tts_txt.strip()
+    jitter = (int(sha256_str(s)[:4], 16) % 31) - 15  # deterministic +-15ms human micro-variance
+
+    if is_chapter_end:
+        if chapter_tail_override is not None:
+            return int(chapter_tail_override)
+        return max(340, (620 if multi_chapter else 380) + jitter)
+
+    is_question = bool(
+        re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s)
+    )
+    next_is_contrast = bool(
+        next_tts_txt
+        and re.match(
+            r"^\s*(但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來])",
+            next_tts_txt,
+        )
+    )
+    ends_full_stop = s.endswith(("。", "！", "；", ".", "!", ";"))
+
+    if is_scene_end:
+        if scene_pause_override is not None:
+            return int(scene_pause_override)
+        if is_question:
+            return max(520, 760 + jitter)
+        if next_is_contrast:
+            return max(460, 620 + jitter)
+        return max(380, 485 + jitter)
+
+    # Intra-scene boundary between clauses
+    if is_question:
+        return max(520, 690 + jitter)
+    if ends_full_stop:
+        return max(380, 465 + jitter)
+    if next_is_contrast:
+        return max(240, 310 + jitter)
+    # Continuation comma / short breath
+    return max(120, 152 + (jitter // 2))
+
+
+def _bilingual_preset_guard(preset: str | None, text: str, vcfg: dict | None = None) -> str | None:
+    """When pure-Chinese 'zh' preset encounters ASCII terms, route to 'chat' (if configured) or 'mix'."""
+    p = (preset or "").strip()
+    if p == "zh" and re.search(r"[A-Za-z]", text):
+        presets = (vcfg or {}).get("presets", {})
+        return "chat" if "chat" in presets else "mix"
+    return p or None
+
+
+def _join_group_clauses(norm_list: list[str], resolved_lang: str = "zh") -> str:
+    """Join multi-clause scene text while preserving internal '？'/'。'/'！' contours for RoBERTa + AR GPT."""
+    sep = ", " if resolved_lang == "en" else "，"
+    eos = "." if resolved_lang == "en" else "。"
+    pieces: list[str] = []
+    for raw_s in norm_list:
+        s = raw_s.strip()
+        if not s:
+            continue
+        if s.endswith(("，", "。", "？", "！", "；", "：", ",", ".", "?", "!", ";", ":")):
+            pieces.append(s + (" " if resolved_lang == "en" else ""))
+        else:
+            pieces.append(s + sep)
+    joined = "".join(pieces).strip()
+    if not joined:
+        return eos
+    if not joined.endswith(("。", "！", "？", ".", "!", "?")):
+        joined = joined.rstrip("，,、；;：: ") + eos
+    return joined
+
+
+def _clause_has_bilingual_en(text: str, resolved_p: str | None) -> bool:
+    """True when a Chinese-base clause contains English words that benefit from isolated AR attention & token-level ASR guard."""
+    if (resolved_p or "") == "en":
+        return False
+    return bool(re.search(r"[A-Za-z]", normalize_tts_text(text, lang="zh")))
+
+
+def _plan_scene_clause_groups(
+    clauses_in: list[dict],
+    sc_voice: str,
+    preset: str | None,
+    reg: dict | None = None,
+    voice_override: str | None = None,
+    enable_group_tts: bool = True,
+    max_group_clauses: int = 5,
+    max_group_units: int = 88,
+) -> list[tuple[list[int], list[str], str, str | None]]:
+    """
+    Smart Hybrid Clause Grouping:
+    - Pure-Chinese contiguous clauses sharing (voice, effective_preset) group into coherent scene-level AR passes
+      (up to max_group_clauses / max_group_units) for smooth podcast prosody.
+    - Bilingual CJK+English clauses automatically isolate into single-clause passes (`synth_and_align_clause`)
+      while keeping trailing comma contours intact, preventing multi-switch AR attention drift, boundary word clipping,
+      and enabling per-clause token-level English Whisper verification + multi-seed retry!
+    """
+    clauses_in = [normalize_clause_entry(c) for c in clauses_in]
+    out: list[tuple[list[int], list[str], str, str | None]] = []
+    n = len(clauses_in)
+    idx_c = 0
+    while idx_c < n:
+        cl0 = clauses_in[idx_c]
+        v0 = voice_override or cl0.get("voice") or sc_voice
+        _, vcfg0 = resolve_voice_entry(v0, reg)
+        t0 = (cl0.get("tts_text") or cl0["display_text"]).strip()
+        raw_p0 = cl0.get("preset") or preset or vcfg0.get("default_preset") or "chat"
+        p0 = _bilingual_preset_guard(raw_p0, t0, vcfg0)
+        u0 = count_units(t0)
+
+        if not enable_group_tts or idx_c + 1 >= n or u0 > max_group_units or _clause_has_bilingual_en(t0, p0):
+            out.append(([idx_c], [t0], v0, p0))
+            idx_c += 1
+            continue
+
+        grp_indices = [idx_c]
+        grp_texts = [t0]
+        grp_units = u0
+        j = idx_c + 1
+        while j < n and len(grp_indices) < max_group_clauses:
+            clj = clauses_in[j]
+            vj = voice_override or clj.get("voice") or sc_voice
+            _, vcfgj = resolve_voice_entry(vj, reg)
+            tj = (clj.get("tts_text") or clj["display_text"]).strip()
+            raw_pj = clj.get("preset") or preset or vcfgj.get("default_preset") or "chat"
+            pj = _bilingual_preset_guard(raw_pj, tj, vcfgj)
+            uj = count_units(tj)
+            if vj != v0 or pj != p0 or (grp_units + uj) > max_group_units or _clause_has_bilingual_en(tj, pj):
+                break
+            grp_indices.append(j)
+            grp_texts.append(tj)
+            grp_units += uj
+            j += 1
+            # On very long 6-8 clause scenes, prefer splitting cleanly right after a full sentence once >= 52 units
+            if grp_units >= 52 and (n - j) >= 2 and tj.endswith(("。", "！", "？", ".", "!", "?")):
+                break
+
+        out.append((grp_indices, grp_texts, v0, p0))
+        idx_c = grp_indices[-1] + 1
+    return out
+
+
+def synth_and_align_clause(
+    tts_text: str,
+    preset: str | None,
+    speed: float,
+    cache_dir: Path,
+    aligner,
+    voice: str | None = None,
+    reg: dict | None = None,
+    asr_engine=None,
+) -> tuple[Path, float, list, str, str]:
+    """
+    Aligner-Guided + Acoustic-Bounded Exact Trim & Timestamping (v8 Seeded + Tail-Safe + ASR Guard):
+    """
+    _, vcfg_pre = resolve_voice_entry(voice, reg)
+    req_preset = _bilingual_preset_guard(preset, tts_text, vcfg_pre)
+    vid, vcfg, eff_preset, ref_wav_init, _, _ = resolve_voice_preset(voice, req_preset, reg)
+    resolved_lang_init = "en" if eff_preset == "en" else "zh"
+    clean_tts = normalize_tts_text(tts_text, lang=resolved_lang_init)
+    aux_refs = resolve_voice_aux_refs(vcfg)
+    aux_sig = ",".join(Path(p).name for p in aux_refs)
+    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav_init).name}|{aux_sig}"
+    key = sha256_str(f"v8_seeded_clause|{weight_sig}|{eff_preset}|{speed:.3f}|{clean_tts}")
+    wav_cache = cache_dir / f"clause_{key}.wav"
+    json_cache = cache_dir / f"clause_{key}.json"
+    n_units = max(1, count_units(clean_tts))
+    sr = 48000
+
+    if wav_cache.exists() and json_cache.exists():
+        try:
+            meta = json.loads(json_cache.read_text(encoding="utf-8"))
+            cached_wav, cached_sr = sf.read(str(wav_cache), dtype="float32")
+            ok, reason = is_healthy_clause_audio(cached_wav, cached_sr, meta.get("chars", []), n_units, expected_text=clean_tts)
+            if ok:
+                return wav_cache, float(meta["duration"]), meta["chars"], vid, eff_preset
+            print(f"[VoiceClone Guard] Purging unhealthy cached clause ({reason}): {clean_tts}")
+        except Exception:
+            pass
+        wav_cache.unlink(missing_ok=True)
+        json_cache.unlink(missing_ok=True)
+
+    if hasattr(aligner, "ensure_ready"):
+        aligner.ensure_ready()
+    aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
+    asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
+
+    ensure_voice_weights_on_server(vid, vcfg)
+
+    eos_punct = "." if eff_preset == "en" else "。"
+    punct_text = clean_tts.rstrip("，,；; ") + ("" if clean_tts.rstrip().endswith(("。", "！", "？", ".", "!", "?")) else eos_punct)
+    retry_configs = [
+        {"preset": eff_preset, "temp": 0.72, "top_p": 0.86, "top_k": 14, "split": "cut0", "parallel": False, "text": clean_tts},
+        {"preset": eff_preset, "temp": 0.68, "top_p": 0.84, "top_k": 12, "split": "cut0", "parallel": False, "text": punct_text},
+        {"preset": eff_preset, "temp": 0.76, "top_p": 0.88, "top_k": 16, "split": "cut0", "parallel": False, "text": punct_text},
+        {"preset": eff_preset, "temp": 0.64, "top_p": 0.82, "top_k": 12, "split": "cut5", "parallel": False, "text": punct_text},
+    ]
+    # Layer 4 Fallback: if a bilingual CJK+English clause still slurs English under pure-Mandarin 'chat' ref,
+    # automatically try bilingual 'mix' reference prompt on that single clause before accepting best-of-N!
+    if resolved_lang_init == "zh" and eff_preset != "mix" and "mix" in (vcfg.get("presets") or {}) and re.search(r"[A-Za-z]", clean_tts):
+        retry_configs.append(
+            {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": punct_text}
+        )
+
+    clipped = np.zeros(int(0.5 * sr), dtype=np.float32)
+    chars = []
+    best_candidate: tuple[float, np.ndarray, list[dict]] | None = None
+
+    for attempt_idx, cfg in enumerate(retry_configs, 1):
+        _, _, cur_preset, ref_wav, ref_txt, ref_lang = resolve_voice_preset(vid, cfg["preset"], reg)
+        if not os.path.isfile(ref_wav):
+            raise FileNotFoundError(
+                f"Reference audio for voice '{vid}' preset '{cur_preset}' does not exist: {ref_wav}"
+            )
+        resolved_lang = "en" if cur_preset == "en" else "zh"
+        payload = {
+            "text": cfg["text"],
+            "text_lang": resolved_lang,
+            "ref_audio_path": ref_wav,
+            "aux_ref_audio_paths": aux_refs,
+            "prompt_text": ref_txt,
+            "prompt_lang": ref_lang,
+            "top_k": cfg["top_k"],
+            "top_p": cfg["top_p"],
+            "temperature": cfg["temp"],
+            "text_split_method": cfg["split"],
+            "batch_size": 1,
+            "speed_factor": speed,
+            "fragment_interval": 0.07,
+            "seed": 42 + attempt_idx - 1,
+            "parallel_infer": cfg["parallel"],
+            "repetition_penalty": 1.35,
+            "media_type": "wav",
+            "streaming_mode": False,
+        }
+        raw_tmp = cache_dir / f"raw_{key}.wav"
+        pcm48_tmp = cache_dir / f"pcm48_{key}.wav"
+        req = urllib.request.Request(
+            "http://127.0.0.1:9880/tts",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            raw_tmp.write_bytes(resp.read())
+
+        subprocess.run([
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
+        ], check=True)
+        raw_tmp.unlink(missing_ok=True)
+
+        wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
+        wav = wav - float(np.mean(wav)) if len(wav) else np.zeros(int(0.1 * sr), dtype=np.float32)
+
+        align_lang = "English" if cur_preset == "en" else "Chinese"
+        res = aligner_obj.align(pcm48_tmp, clean_tts, language=align_lang)
+        pcm48_tmp.unlink(missing_ok=True)
+        raw_segs = res.segments or []
+
+        win = max(1, int(0.005 * sr))
+        padded = np.pad(np.abs(wav), (0, (-len(wav)) % win))
+        # -53 dBFS (0.0022) preserves soft falling-tone sentence-ending vowels/nasals (e.g. '穿', '计', '阅')
+        active_wins = np.where(padded.reshape(-1, win).max(axis=1) > 0.0022)[0]
+        ac_on_sec = float(active_wins[0] * win) / sr if len(active_wins) > 0 else 0.0
+        ac_off_sec = float(min(len(wav), (active_wins[-1] + 1) * win)) / sr if len(active_wins) > 0 else (len(wav) / float(sr))
+
+        if raw_segs:
+            first_st = float(raw_segs[0]["start"])
+            last_ed = float(raw_segs[-1]["end"])
+            eff_start = min(first_st, ac_on_sec) if len(active_wins) > 0 else first_st
+            eff_end = max(last_ed, ac_off_sec) if len(active_wins) > 0 else last_ed
+            cut_start_sec = max(0.0, eff_start - 0.055)
+            cut_end_sec = min(len(wav) / float(sr), eff_end + 0.095)
+            i0 = int(round(cut_start_sec * sr))
+            i1 = max(i0 + 1, int(round(cut_end_sec * sr)))
+            clipped = wav[i0:i1].copy()
+            extra_pre_sec = 0.0
+            if (eff_start - cut_start_sec) < 0.045:
+                extra_pre_sec = 0.045 - (eff_start - cut_start_sec)
+                clipped = np.concatenate([np.zeros(int(round(extra_pre_sec * sr)), dtype=np.float32), clipped])
+
+            fade_in_n = min(int(0.008 * sr), len(clipped) // 8)
+            fade_out_n = min(int(0.016 * sr), len(clipped) // 6)
+            if fade_in_n > 1:
+                clipped[:fade_in_n] *= 0.5 * (1.0 - np.cos(np.pi * np.arange(fade_in_n, dtype=np.float32) / fade_in_n))
+            if fade_out_n > 1:
+                clipped[-fade_out_n:] *= (0.5 * (1.0 - np.cos(np.pi * np.arange(fade_out_n, dtype=np.float32) / fade_out_n)))[::-1]
+
+            clip_dur = round(len(clipped) / float(sr), 3)
+            chars = [
+                {
+                    "text": s["text"],
+                    "start": round(max(0.0, min(clip_dur, float(s["start"]) - cut_start_sec + extra_pre_sec)), 3),
+                    "end": round(max(0.0, min(clip_dur, float(s["end"]) - cut_start_sec + extra_pre_sec)), 3),
+                }
+                for s in raw_segs
+            ]
+            if chars and chars[-1]["end"] < clip_dur - 0.22:
+                chars[-1]["end"] = round(max(chars[-1]["start"] + 0.08, clip_dur - 0.06), 3)
+            clipped, chars = compact_intra_clause_silences(clipped, sr, chars, ref_text=clean_tts)
+        else:
+            clipped = wav.copy()
+            chars = []
+
+        ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts)
+        worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
+        reason_pen = 0.0
+        if not ok:
+            if "word_drop" in reason or "collapse" in reason or "truncation" in reason:
+                reason_pen += 5.0
+            if "en_mispronounced" in reason:
+                reason_pen += 3.5
+            if reason_pen == 0.0:
+                reason_pen = 1.0
+        penalty = worst_gap + reason_pen
+        if best_candidate is None or penalty < best_candidate[0]:
+            best_candidate = (penalty, clipped.copy(), [dict(c) for c in chars])
+        if ok:
+            if attempt_idx > 1:
+                print(f"[VoiceClone Guard] Retry #{attempt_idx} succeeded for: {clean_tts} (dur={len(clipped)/sr:.2f}s)")
+            break
+        print(f"[VoiceClone Guard] Attempt #{attempt_idx} unhealthy ({reason}) for '{clean_tts}' -> retrying...")
+    else:
+        if best_candidate is not None:
+            clipped, chars = best_candidate[1], best_candidate[2]
+            print(f"[VoiceClone Guard] Selected best-of-N candidate (penalty={best_candidate[0]:.2f}) for '{clean_tts}'")
+
+    clipped = normalize_clause_rms(clipped, target_rms=0.085)
+    sf.write(str(wav_cache), clipped, sr, subtype="PCM_16")
+    dur = round(len(clipped) / float(sr), 3)
+    json_cache.write_text(
+        json.dumps({"duration": dur, "chars": chars, "voice": vid, "preset": eff_preset}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return wav_cache, dur, chars, vid, eff_preset
+
+
+def synth_and_align_group(
+    raw_texts: list[str],
+    preset: str | None,
+    speed: float,
+    cache_dir: Path,
+    aligner,
+    voice: str | None = None,
+    reg: dict | None = None,
+    asr_engine=None,
+) -> list[tuple[Path, float, list, str, str]] | None:
+    """
+    Scene-Level Coherent Prosody Synthesis ('cut0' Single-Pass AR Trajectory):
+    Synthesizes 2-5 contiguous scene clauses (preserving '，', '？', '。' contours) in ONE seeded GPT-SoVITS
+    pass so RoBERTa + AR GPT keep a continuous, natural vocal trajectory across sentences without abrupt pitch
+    steps, then slices clean per-clause WAVs via Qwen3-ForcedAligner + 5ms minimum-RMS valley detection.
+    """
+    if len(raw_texts) < 2:
+        return None
+    _, vcfg_pre = resolve_voice_entry(voice, reg)
+    req_preset = _bilingual_preset_guard(preset, " ".join(raw_texts), vcfg_pre)
+    vid, vcfg, eff_preset, ref_wav, ref_txt, ref_lang = resolve_voice_preset(voice, req_preset, reg)
+    if not os.path.isfile(ref_wav):
+        return None
+    resolved_lang = "en" if eff_preset == "en" else "zh"
+    norm_list = [normalize_tts_text(t, lang=resolved_lang) for t in raw_texts]
+    stripped = [t.rstrip("，,、；; ") for t in norm_list]
+    joined = _join_group_clauses(norm_list, resolved_lang=resolved_lang)
+
+    aux_refs = resolve_voice_aux_refs(vcfg)
+    aux_sig = ",".join(Path(p).name for p in aux_refs)
+    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav).name}|{aux_sig}"
+    g_key = sha256_str(f"v8_coherent_scene_group|{weight_sig}|{eff_preset}|{speed:.3f}|{'||'.join(norm_list)}")
+    g_meta_path = cache_dir / f"group_{g_key}.json"
+    sr = 48000
+
+    if g_meta_path.exists():
+        try:
+            g_meta = json.loads(g_meta_path.read_text(encoding="utf-8"))
+            out_cached = []
+            for idx, item in enumerate(g_meta["items"]):
+                wp = cache_dir / item["wav_name"]
+                if not wp.exists():
+                    out_cached = []
+                    break
+                cw, csr = sf.read(str(wp), dtype="float32")
+                ok_g, _ = is_healthy_clause_audio(cw, csr, item["chars"], max(1, count_units(norm_list[idx])), expected_text=norm_list[idx])
+                if not ok_g:
+                    out_cached = []
+                    break
+                out_cached.append((wp, float(item["duration"]), item["chars"], vid, eff_preset))
+            if len(out_cached) == len(raw_texts):
+                return out_cached
+        except Exception:
+            pass
+
+    if hasattr(aligner, "ensure_ready"):
+        aligner.ensure_ready()
+    aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
+    asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
+
+    ensure_voice_weights_on_server(vid, vcfg)
+    payload = {
+        "text": joined,
+        "text_lang": resolved_lang,
+        "ref_audio_path": ref_wav,
+        "aux_ref_audio_paths": aux_refs,
+        "prompt_text": ref_txt,
+        "prompt_lang": ref_lang,
+        "top_k": 14,
+        "top_p": 0.86,
+        "temperature": 0.68,
+        "text_split_method": "cut0",
+        "batch_size": 1,
+        "speed_factor": speed,
+        "fragment_interval": 0.07,
+        "seed": 42,
+        "parallel_infer": False,
+        "repetition_penalty": 1.35,
+        "media_type": "wav",
+        "streaming_mode": False,
+    }
+    raw_tmp = cache_dir / f"raw_grp_{g_key}.wav"
+    pcm48_tmp = cache_dir / f"pcm48_grp_{g_key}.wav"
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:9880/tts",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            raw_tmp.write_bytes(resp.read())
+        subprocess.run([
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
+        ], check=True)
+        raw_tmp.unlink(missing_ok=True)
+        wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
+        if len(wav) < int(0.6 * sr):
+            pcm48_tmp.unlink(missing_ok=True)
+            return None
+        wav = normalize_clause_rms(wav - float(np.mean(wav)), target_rms=0.085)
+
+        align_lang = "English" if eff_preset == "en" else "Chinese"
+        res = aligner_obj.align(pcm48_tmp, joined, language=align_lang)
+        pcm48_tmp.unlink(missing_ok=True)
+        raw_segs = res.segments or []
+        if len(raw_segs) < len(norm_list) * 2:
+            return None
+
+        # Partition aligned segments across norm_list proportionally by spoken char count
+        target_counts = [max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", s))) for s in stripped]
+        seg_weights = [max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", str(sg.get("text", ""))))) for sg in raw_segs]
+        if abs(sum(seg_weights) - sum(target_counts)) > max(4, int(0.25 * sum(target_counts))):
+            return None
+
+        buckets: list[list[dict]] = []
+        seg_idx = 0
+        for b_i, want in enumerate(target_counts):
+            if b_i == len(target_counts) - 1:
+                buckets.append(raw_segs[seg_idx:])
+                break
+            acc = 0
+            b_segs = []
+            while seg_idx < len(raw_segs) - (len(target_counts) - 1 - b_i):
+                b_segs.append(raw_segs[seg_idx])
+                acc += seg_weights[seg_idx]
+                seg_idx += 1
+                if acc >= want:
+                    break
+            if not b_segs:
+                return None
+            buckets.append(b_segs)
+
+        if any(len(b) == 0 for b in buckets):
+            return None
+
+        # Locate clean 5ms minimum-RMS valleys between adjacent clauses + protect final acoustic tail (-53 dBFS)
+        total_sec = len(wav) / float(sr)
+        win_5ms = max(1, int(0.005 * sr))
+        padded_g = np.pad(np.abs(wav), (0, (-len(wav)) % win_5ms))
+        active_g = np.where(padded_g.reshape(-1, win_5ms).max(axis=1) > 0.0022)[0]
+        ac_on_g = float(active_g[0] * win_5ms) / sr if len(active_g) > 0 else 0.0
+        ac_off_g = float(min(len(wav), (active_g[-1] + 1) * win_5ms)) / sr if len(active_g) > 0 else total_sec
+
+        boundaries = [max(0.0, min(float(buckets[0][0]["start"]), ac_on_g) - 0.050)]
+        for k in range(len(buckets) - 1):
+            prev_ed = float(buckets[k][-1]["end"])
+            next_st = float(buckets[k + 1][0]["start"])
+            lo_s = max(0.0, prev_ed - 0.012)
+            hi_s = min(total_sec, max(prev_ed + 0.025, next_st + 0.012))
+            i_lo = int(lo_s * sr)
+            i_hi = max(i_lo + win_5ms, int(hi_s * sr))
+            region = wav[i_lo:i_hi]
+            n_w = len(region) // win_5ms
+            if n_w < 1:
+                best_s = max(0.0, min(total_sec, 0.5 * (prev_ed + next_st)))
+            else:
+                rms_w = np.sqrt(np.mean(region[:n_w * win_5ms].reshape(n_w, win_5ms) ** 2, axis=1) + 1e-12)
+                best_s = lo_s + (int(np.argmin(rms_w)) + 0.5) * 0.005
+            boundaries.append(best_s)
+        boundaries.append(min(total_sec, max(float(buckets[-1][-1]["end"]), ac_off_g) + 0.095))
+
+        staged_outputs = []
+        for k, b_segs in enumerate(buckets):
+            c0 = boundaries[k]
+            c1 = max(c0 + 0.25, boundaries[k + 1])
+            s0 = int(round(c0 * sr))
+            s1 = min(len(wav), max(s0 + 1, int(round(c1 * sr))))
+            sub_wav = wav[s0:s1].copy()
+            fade_in_n = min(int(0.006 * sr), len(sub_wav) // 8)
+            fade_out_n = min(int(0.014 * sr), len(sub_wav) // 6) if k == len(buckets) - 1 else min(int(0.006 * sr), len(sub_wav) // 8)
+            if fade_in_n > 1:
+                sub_wav[:fade_in_n] *= 0.5 * (1.0 - np.cos(np.pi * np.arange(fade_in_n, dtype=np.float32) / fade_in_n))
+            if fade_out_n > 1:
+                sub_wav[-fade_out_n:] *= (0.5 * (1.0 - np.cos(np.pi * np.arange(fade_out_n, dtype=np.float32) / fade_out_n)))[::-1]
+            sub_dur = round(len(sub_wav) / float(sr), 3)
+            sub_chars = [
+                {
+                    "text": sg["text"],
+                    "start": round(max(0.0, min(sub_dur, float(sg["start"]) - c0)), 3),
+                    "end": round(max(0.0, min(sub_dur, float(sg["end"]) - c0)), 3),
+                }
+                for sg in b_segs
+            ]
+            sub_wav, sub_chars = compact_intra_clause_silences(sub_wav, sr, sub_chars, ref_text=norm_list[k])
+            sub_dur = round(len(sub_wav) / float(sr), 3)
+            n_u = max(1, count_units(norm_list[k]))
+            ok, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k])
+            if not ok:
+                return None
+            staged_outputs.append((k, sub_wav, sub_dur, sub_chars))
+
+        results = []
+        meta_items = []
+        for k, sub_wav, sub_dur, sub_chars in staged_outputs:
+            wav_name = f"group_{g_key}_{k:02d}.wav"
+            wp = cache_dir / wav_name
+            sf.write(str(wp), sub_wav, sr, subtype="PCM_16")
+            results.append((wp, sub_dur, sub_chars, vid, eff_preset))
+            meta_items.append({"wav_name": wav_name, "duration": sub_dur, "chars": sub_chars})
+
+        g_meta_path.write_text(json.dumps({"items": meta_items}, ensure_ascii=False), encoding="utf-8")
+        return results
+    except Exception as exc:
+        raw_tmp.unlink(missing_ok=True)
+        pcm48_tmp.unlink(missing_ok=True)
+        print(f"[GroupProsody Fallback] Group synthesis fell back to single-clause ({exc})")
+        return None
+
+
+def make_warm_sfx(kind: str, sr: int = 48000) -> np.ndarray:
+    if kind == "warm_pop":
+        dur = 0.050
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        freq = np.linspace(290, 135, len(t))
+        env = np.exp(-t * 72.0) * np.sin(np.pi * np.minimum(1.0, t / 0.006) * 0.5)
+        return (np.sin(2 * np.pi * np.cumsum(freq) / sr) * env * 0.032).astype(np.float32)
+    else:
+        dur = 0.12
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        noise = np.random.default_rng(42).normal(0, 1, len(t))
+        sos = signal.butter(3, [220, 980], btype="bandpass", fs=sr, output="sos")
+        return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.8) * 0.016).astype(np.float32)
+
+
+class _LazyTTSRuntime:
+    """Defer TTS server check, ForcedAligner, and Whisper ASR loading until an actual cache miss occurs."""
+
+    def __init__(self, enable_asr_guard: bool = True):
+        self.enable_asr_guard = enable_asr_guard
+        self._tts_ready = False
+        self._aligner = None
+        self._asr_loaded = False
+        self._asr_guard = None
+
+    def ensure_ready(self) -> None:
+        if not self._tts_ready:
+            ensure_tts_server()
+            self._tts_ready = True
+
+    def get_aligner(self):
+        if self._aligner is None:
+            from rapid_mlx.audio.stt import STTEngine
+
+            self._aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
+            self._aligner.load()
+        return self._aligner
+
+    def get_asr_guard(self):
+        if not self._asr_loaded:
+            self._asr_loaded = True
+            if self.enable_asr_guard:
+                try:
+                    from rapid_mlx.audio.stt import STTEngine
+
+                    eng = STTEngine("mlx-community/whisper-large-v3-turbo")
+                    eng.load()
+                    self._asr_guard = eng
+                    print("[ASR Guard] Loaded local whisper-large-v3-turbo for zero-word-drop verification.")
+                except Exception as exc:
+                    print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
+                    self._asr_guard = None
+        return self._asr_guard

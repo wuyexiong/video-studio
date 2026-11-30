@@ -1,0 +1,88 @@
+import type { Tone } from '../theme/tokens';
+
+export type { Tone };
+
+export type PrimitiveType =
+  | 'chapter_card'
+  | 'persona_quote'
+  | 'dot_matrix_stat'
+  | 'flow_3node'
+  | 'matrix_compare'
+  | 'focus_hud_demo'
+  | 'live_web_showcase'
+  | 'terminal_code_live'
+  | 'ranked_bars'
+  | 'evidence_clip'
+  | 'skill_editor_spotlight'
+  | 'stack_slice_builder'
+  | 'traffic_gate_box'
+  | 'deep_module_box'
+  | 'split_tree_chat_dispatch'
+  | 'annotated_ui_tour'
+  | 'org_tree_radiate'
+  | 'pipeline_timeline_flow'
+  | 'defense_boundary_flow'
+  | 'row_permission_table'
+  | 'acronym_token_slot'
+  | 'metaphor_canvas'
+  | 'before_after_transformer'
+  | 'synergy_puzzle_pair'
+  | 'multi_perspective_ring'
+  | 'convergent_hub_bus'
+  | 'arc_gauge_audit'
+  | 'idle_waste_vs_event_wake'
+  | 'binary_decision_tree'
+  | 'spotlight_window_tour'
+  | 'vignette_metaphor_stage'
+  | 'surface_vs_background_iceberg'
+  | 'git_branch_merge_graph'
+  | 'pr_checks_gate_card'
+  | 'slot_validation_and_stopwatch'
+  | 'autonomous_bot_ui_tester'
+  | 'env_isolation_compare'
+  | 'swiss_cheese_defense_layers'
+  | 'regression_loop_stage'
+  | 'dual_track_pipeline_race';
+
+export interface CharTiming {
+  text: string;
+  start: number; // chapter-relative seconds
+  end: number;
+}
+
+export interface ClauseTiming {
+  sceneId: string;
+  clauseIndex: number;
+  displayText: string;
+  ttsText: string;
+  start: number; // chapter-relative seconds
+  end: number;
+  chars: CharTiming[];
+}
+
+export interface StudioScene {
+  id: string;
+  primitive: PrimitiveType;
+  start: number; // chapter-relative seconds
+  end: number;
+  duration: number;
+  clauses: ClauseTiming[];
+  data: Record<string, any>;
+}
+
+export interface ChapterRenderPayload {
+  fps: number;
+  chapterIndex: number;
+  totalChapters: number;
+  chapterTitle: string;
+  chapterStartOffsetSec: number;
+  chapterDurationSec: number;
+  globalTotalDurationSec: number;
+  chapterDurationsSec?: number[];
+  audioFile: string; // filename inside runtime/public/render_job/
+  showWaveform?: boolean;
+  subtitleFontSize?: number;
+  waveform?: number[][];
+  scenes: StudioScene[];
+  captions: ClauseTiming[];
+}

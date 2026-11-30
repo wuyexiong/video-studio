@@ -1,0 +1,717 @@
+"""Clone/passthrough/dry-preview chapter builders, SRT export, 2x3 QA contact sheet, and 16-band vocal waveform."""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+
+from .config import FFMPEG, sha256_str
+from .voice_registry import load_voice_registry
+from .text_norm import count_units, normalize_project_clauses, normalize_tts_text
+from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
+
+
+def build_chapters_clone_mode(
+    proj: dict,
+    cache_dir: Path,
+    speed_default: float,
+    fps: int = 30,
+    voice_override: str | None = None,
+) -> list[dict]:
+    normalize_project_clauses(proj)
+    reg = load_voice_registry()
+    default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", "hahaxiong")
+    tts_rt = _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
+
+    sr = 48000
+    chapters_out = []
+    global_offset = 0.0
+    chapters_in = proj["chapters"]
+    enable_group_tts = bool(proj.get("coherent_group_tts", True))
+    enable_ambient_bed = bool(proj.get("ambient_bed", False))
+
+    for ch_idx, ch in enumerate(chapters_in):
+        chunks = [np.zeros(int(0.10 * sr), dtype=np.float32)]
+        cur = 0.10
+        scenes_payload = []
+        captions_payload = []
+        sfx_list = []
+
+        scenes_in = ch.get("scenes", [])
+        for s_idx, sc in enumerate(scenes_in):
+            sc_start = cur
+            # Surgical Micro-SFX Law (~1.5-2.5/min max, zero per-clause pop spam!):
+            # Only trigger at chapter gateway or high-kinetic structural primitives / explicit sc["sfx"]
+            if sc.get("sfx") is True or (sc.get("sfx") is not False and (s_idx == 0 or sc.get("primitive") in KINETIC_SFX_PRIMITIVES)):
+                sfx_list.append((max(0.01, sc_start - 0.045), "warm_pop" if s_idx == 0 else "soft_transition"))
+
+            sc_voice = voice_override or sc.get("voice") or ch.get("voice") or default_voice
+            preset = sc.get("preset") or proj.get("default_preset")
+            speed = float(sc.get("speed") or speed_default)
+            clauses_in = sc.get("clauses", [])
+            clauses_out = []
+
+            # Pre-synthesize scene clauses using Scene-Level Coherent AR grouping (up to 5 clauses / 88 units across punctuation)
+            synthed_clauses: list[tuple[Path, float, list, str, str] | None] = [None] * len(clauses_in)
+            planned_groups = _plan_scene_clause_groups(
+                clauses_in=clauses_in,
+                sc_voice=sc_voice,
+                preset=preset,
+                reg=reg,
+                voice_override=voice_override,
+                enable_group_tts=enable_group_tts,
+            )
+            for grp_indices, grp_texts, v0, p0 in planned_groups:
+                if len(grp_indices) >= 2:
+                    grp_res = synth_and_align_group(
+                        grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
+                    )
+                    if grp_res and len(grp_res) == len(grp_indices):
+                        for k_pos, orig_i in enumerate(grp_indices):
+                            synthed_clauses[orig_i] = grp_res[k_pos]
+                        continue
+                for orig_i, single_t in zip(grp_indices, grp_texts):
+                    synthed_clauses[orig_i] = synth_and_align_clause(
+                        single_t, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
+                    )
+
+            for c_idx, cl in enumerate(clauses_in):
+                tts_txt = cl.get("tts_text") or cl["display_text"]
+                disp_txt = cl["display_text"]
+                res_tuple = synthed_clauses[c_idx]
+                assert res_tuple is not None
+                wav_p, c_dur, rel_chars, used_vid, used_preset = res_tuple
+                samples, _ = sf.read(str(wav_p), dtype="float32")
+                chunks.append(samples)
+
+                abs_chars = [
+                    {"text": it["text"], "start": round(cur + it["start"], 3), "end": round(cur + it["end"], 3)}
+                    for it in rel_chars
+                ]
+                c_start = abs_chars[0]["start"] if abs_chars else round(cur, 3)
+                c_end = abs_chars[-1]["end"] if abs_chars else round(cur + c_dur, 3)
+                c_obj = {
+                    "sceneId": sc["id"],
+                    "clauseIndex": c_idx,
+                    "voice": used_vid,
+                    "preset": used_preset,
+                    "displayText": disp_txt,
+                    "ttsText": tts_txt,
+                    "start": c_start,
+                    "end": c_end,
+                    "chars": abs_chars,
+                }
+                clauses_out.append(c_obj)
+                captions_payload.append(c_obj)
+
+                cur += c_dur
+                # Determine next spoken clause text (for contrast-pivot pause expansion)
+                next_tts: str | None = None
+                if c_idx + 1 < len(clauses_in):
+                    next_cl = clauses_in[c_idx + 1]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+                elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
+                    next_cl = scenes_in[s_idx + 1]["clauses"][0]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+
+                is_sc_end = c_idx == len(clauses_in) - 1
+                is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
+                if cl.get("pause_after_ms") is not None:
+                    gap_ms = int(cl["pause_after_ms"])
+                else:
+                    gap_ms = compute_semantic_pause_ms(
+                        tts_txt=tts_txt,
+                        next_tts_txt=next_tts,
+                        is_scene_end=is_sc_end,
+                        is_chapter_end=is_ch_end,
+                        scene_pause_override=sc.get("pause_after_ms"),
+                        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
+                        multi_chapter=len(chapters_in) > 1,
+                    )
+
+                chunks.append(np.zeros(int((gap_ms / 1000.0) * sr), dtype=np.float32))
+                cur += gap_ms / 1000.0
+
+            sc_end = round(cur, 3)
+            scenes_payload.append({
+                "id": sc["id"],
+                "primitive": sc["primitive"],
+                "start": round(sc_start if s_idx > 0 else 0.0, 3),
+                "end": sc_end,
+                "duration": round(sc_end - (sc_start if s_idx > 0 else 0.0), 3),
+                "clauses": clauses_out,
+                "data": sc.get("data", {}),
+            })
+
+        dry_arr = np.concatenate(chunks) if chunks else np.zeros(int(0.5 * sr), dtype=np.float32)
+        samples_per_frame = max(1, sr // max(1, fps))
+        rem = len(dry_arr) % samples_per_frame
+        if rem != 0:
+            dry_arr = np.concatenate([dry_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+
+        ch_hash_payload = {
+            "v": "v8_coherent_chat_master_lra35",
+            "fps": fps,
+            "speed_default": speed_default,
+            "ambient_bed": enable_ambient_bed,
+            "group_tts": enable_group_tts,
+            "chapter_tail_pause_ms": ch.get("chapter_tail_pause_ms"),
+            "scenes": [
+                {
+                    "id": s_out["id"],
+                    "primitive": s_in.get("primitive"),
+                    "sfx": s_in.get("sfx"),
+                    "preset": s_in.get("preset") or proj.get("default_preset") or "chat",
+                    "speed": float(s_in.get("speed") or speed_default),
+                    "pause_after_ms": s_in.get("pause_after_ms"),
+                    "clauses": [
+                        (
+                            c.get("voice", default_voice),
+                            reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("gpt_weights", ""),
+                            reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("sovits_weights", ""),
+                            tuple(reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("aux_ref_audio_paths", [])),
+                            c.get("preset", "chat"),
+                            c["ttsText"],
+                            c["start"],
+                            c["end"],
+                        )
+                        for c in s_out["clauses"]
+                    ],
+                }
+                for s_out, s_in in zip(scenes_payload, scenes_in)
+            ],
+        }
+        ch_hash = sha256_str(json.dumps(ch_hash_payload, ensure_ascii=False, sort_keys=True))
+        ch_wav = cache_dir / f"chap_{ch_idx + 1:02d}_{ch_hash}.wav"
+        if not ch_wav.exists():
+            tmp_dry = cache_dir / f"tmp_dry_{ch_idx}.wav"
+            tmp_norm = cache_dir / f"tmp_norm_{ch_idx}.wav"
+            sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
+            subprocess.run([
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(tmp_dry), "-af", PODCAST_MASTER_AF,
+                "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm)
+            ], check=True)
+            norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
+            tmp_dry.unlink(missing_ok=True)
+            tmp_norm.unlink(missing_ok=True)
+
+            n_len = len(norm_v)
+            mix = norm_v.copy()
+            if enable_ambient_bed:
+                t_ax = np.arange(n_len, dtype=np.float32) / sr
+                bed = 0.002 * np.sin(2 * np.pi * 110.0 * t_ax)
+                fn = min(int(0.45 * sr), n_len // 4)
+                bed[:fn] *= np.linspace(0, 1, fn)
+                bed[-fn:] *= np.linspace(1, 0, fn)
+                mix = mix + bed
+            for st, sk in sfx_list:
+                sfx = make_warm_sfx(sk, sr=sr)
+                i0 = int(st * sr)
+                i1 = min(n_len, i0 + len(sfx))
+                if i1 > i0:
+                    mix[i0:i1] += sfx[: i1 - i0]
+            sf.write(str(ch_wav), np.clip(mix, -0.92, 0.92), sr, subtype="PCM_16")
+
+        real_info = sf.info(str(ch_wav))
+        ch_dur = round(real_info.frames / float(real_info.samplerate), 3)
+        if scenes_payload:
+            scenes_payload[-1]["end"] = ch_dur
+            scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
+
+        chapters_out.append({
+            "chapterIndex": ch_idx + 1,
+            "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
+            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterDurationSec": ch_dur,
+            "audioAbsPath": str(ch_wav),
+            "scenes": scenes_payload,
+            "captions": captions_payload,
+        })
+        global_offset += ch_dur
+
+    for ch_o in chapters_out:
+        ch_o["globalTotalDurationSec"] = round(global_offset, 3)
+    return chapters_out
+
+
+def _ffmpeg_concat_escape(p: Path) -> str:
+    return str(p).replace("'", "'\\''")
+
+
+def _partition_aligned_segments(raw_segs: list[dict], texts: list[str]) -> list[list[dict]]:
+    """Partition ForcedAligner segments across clauses by cumulative spoken-character weight to prevent drift."""
+    if not texts:
+        return []
+    if not raw_segs:
+        return [[] for _ in texts]
+
+    target_weights = [
+        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", normalize_tts_text(t))))
+        for t in texts
+    ]
+    seg_weights = [
+        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", str(sg.get("text", "")))))
+        for sg in raw_segs
+    ]
+    total_target_w = max(1, sum(target_weights))
+    total_seg_w = max(1, sum(seg_weights))
+
+    buckets: list[list[dict]] = []
+    seg_idx = 0
+    cum_target_w = 0
+    cum_seg_w = 0
+    n_texts = len(texts)
+    n_segs = len(raw_segs)
+
+    for b_i, tw in enumerate(target_weights):
+        if b_i == n_texts - 1:
+            buckets.append(raw_segs[seg_idx:])
+            break
+        cum_target_w += tw
+        goal_seg_w = total_seg_w * (cum_target_w / float(total_target_w))
+        remaining_clauses = n_texts - 1 - b_i
+        b_segs: list[dict] = []
+        while seg_idx < n_segs:
+            if len(b_segs) >= 1 and (n_segs - seg_idx) <= remaining_clauses:
+                break
+            if len(b_segs) >= 1 and cum_seg_w >= goal_seg_w:
+                break
+            b_segs.append(raw_segs[seg_idx])
+            cum_seg_w += seg_weights[seg_idx]
+            seg_idx += 1
+        buckets.append(b_segs)
+
+    return buckets
+
+
+def build_chapters_passthrough_mode(
+    proj: dict,
+    raw_voice_path: Path,
+    cache_dir: Path,
+    fps: int = 30,
+) -> list[dict]:
+    """
+    Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
+    Auto-trims stutters/dead-air (>550ms -> 280ms breath), masters to -16.5 LUFS (LRA 3.5 LU),
+    force-aligns full script with Qwen3-ForcedAligner, and slices into chapter chunks.
+    """
+    from rapid_mlx.audio.stt import STTEngine
+
+    sr = 48000
+    clean_full = cache_dir / f"human_clean_v2_{sha256_str(str(raw_voice_path) + str(raw_voice_path.stat().st_mtime))}.wav"
+    if not clean_full.exists():
+        subprocess.run([
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(raw_voice_path),
+            "-af", (
+                "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB:start_silence=0.08:"
+                "stop_periods=-1:stop_duration=0.55:stop_threshold=-40dB:stop_silence=0.28,"
+                + PODCAST_MASTER_AF
+            ),
+            "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(clean_full)
+        ], check=True)
+
+    full_audio, _ = sf.read(str(clean_full), dtype="float32")
+    total_audio_sec = len(full_audio) / float(sr)
+
+    normalize_project_clauses(proj)
+    # Flatten all clauses to align against the full recording
+    flat_clauses = []
+    for ch_i, ch in enumerate(proj["chapters"]):
+        for sc_i, sc in enumerate(ch.get("scenes", [])):
+            for cl_i, cl in enumerate(sc.get("clauses", [])):
+                txt = cl.get("tts_text") or cl["display_text"]
+                flat_clauses.append((ch_i, sc_i, cl_i, txt, cl["display_text"], sc))
+
+    full_script = " ".join(item[3] for item in flat_clauses)
+    align_lang = "English" if proj.get("default_preset") == "en" else "Chinese"
+    aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
+    aligner.load()
+    aligned = aligner.align(clean_full, full_script, language=align_lang)
+    items = aligned.segments or []
+
+    # Map aligned tokens back onto clauses by proportional cumulative character weight
+    buckets = _partition_aligned_segments(items, [item[3] for item in flat_clauses])
+    clause_spans = {}
+    prev_ed = 0.0
+    for (ch_i, sc_i, cl_i, tts_txt, disp_txt, _), sub in zip(flat_clauses, buckets):
+        if sub:
+            st = float(sub[0]["start"])
+            ed = max(st, float(sub[-1]["end"]))
+            chars = [{"text": x["text"], "start": float(x["start"]), "end": float(x["end"])} for x in sub]
+            prev_ed = ed
+        else:
+            st = ed = prev_ed
+            chars = []
+        clause_spans[(ch_i, sc_i, cl_i)] = (st, ed, tts_txt, disp_txt, chars)
+
+    def _chapter_first_start(ch_idx_lookup: int) -> float | None:
+        ch_obj = chapters_in[ch_idx_lookup]
+        for s_i, sc_obj in enumerate(ch_obj.get("scenes", [])):
+            for c_i in range(len(sc_obj.get("clauses", []))):
+                span = clause_spans.get((ch_idx_lookup, s_i, c_i))
+                if span is not None:
+                    return span[0]
+        return None
+
+    chapters_out = []
+    chapters_in = proj["chapters"]
+    global_offset = 0.0
+    samples_per_frame = max(1, sr // max(1, fps))
+
+    for ch_i, ch in enumerate(chapters_in):
+        sc_list = ch.get("scenes", [])
+        first_st = _chapter_first_start(ch_i)
+        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, (first_st if first_st is not None else global_offset) - 0.12)
+        if ch_i < len(chapters_in) - 1:
+            next_st = _chapter_first_start(ch_i + 1)
+            ch_end_abs = max(ch_start_abs + 0.5, (next_st - 0.12) if next_st is not None else (ch_start_abs + 0.5))
+        else:
+            ch_end_abs = max(ch_start_abs + 0.5, total_audio_sec)
+
+        s0 = max(0, min(len(full_audio), int(ch_start_abs * sr)))
+        s1 = max(s0, min(len(full_audio), int(ch_end_abs * sr)))
+        ch_arr = full_audio[s0:s1].copy()
+        if len(ch_arr) == 0:
+            ch_arr = np.zeros(samples_per_frame, dtype=np.float32)
+        rem = len(ch_arr) % samples_per_frame
+        if rem != 0:
+            ch_arr = np.concatenate([ch_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+
+        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}')}.wav"
+        if not ch_wav.exists():
+            sf.write(str(ch_wav), ch_arr, sr, subtype="PCM_16")
+        ch_dur = round(len(ch_arr) / float(sr), 3)
+
+        scenes_payload = []
+        captions_payload = []
+        for sc_i, sc in enumerate(sc_list):
+            clauses_out = []
+            for cl_i, cl in enumerate(sc.get("clauses", [])):
+                span = clause_spans.get((ch_i, sc_i, cl_i))
+                if span is None:
+                    continue
+                st, ed, tts_t, disp_t, chs = span
+                rel_st = round(max(0.0, st - ch_start_abs), 3)
+                rel_ed = round(min(ch_dur, max(rel_st, ed - ch_start_abs)), 3)
+                rel_chs = [
+                    {"text": x["text"], "start": round(max(0.0, x["start"] - ch_start_abs), 3), "end": round(min(ch_dur, x["end"] - ch_start_abs), 3)}
+                    for x in chs
+                ]
+                c_obj = {
+                    "sceneId": sc["id"],
+                    "clauseIndex": cl_i,
+                    "displayText": disp_t,
+                    "ttsText": tts_t,
+                    "start": rel_st,
+                    "end": rel_ed,
+                    "chars": rel_chs,
+                }
+                clauses_out.append(c_obj)
+                captions_payload.append(c_obj)
+
+            sc_rel_start = 0.0 if sc_i == 0 else (clauses_out[0]["start"] if clauses_out else 0.0)
+            if sc_i < len(sc_list) - 1:
+                next_span = clause_spans.get((ch_i, sc_i + 1, 0))
+                next_cl_st = max(sc_rel_start, next_span[0] - ch_start_abs) if next_span else sc_rel_start
+                sc_rel_end = round(next_cl_st, 3)
+            else:
+                sc_rel_end = ch_dur
+            scenes_payload.append({
+                "id": sc["id"],
+                "primitive": sc["primitive"],
+                "start": round(sc_rel_start, 3),
+                "end": round(max(sc_rel_start + 0.2, sc_rel_end), 3),
+                "duration": round(max(0.2, sc_rel_end - sc_rel_start), 3),
+                "clauses": clauses_out,
+                "data": sc.get("data", {}),
+            })
+
+        chapters_out.append({
+            "chapterIndex": ch_i + 1,
+            "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
+            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterDurationSec": ch_dur,
+            "audioAbsPath": str(ch_wav),
+            "scenes": scenes_payload,
+            "captions": captions_payload,
+        })
+        global_offset += ch_dur
+
+    total_global_sec = round(global_offset, 3)
+    for ch_o in chapters_out:
+        ch_o["globalTotalDurationSec"] = total_global_sec
+    return chapters_out
+
+
+def export_srt(chapters: list[dict], out_srt: Path) -> None:
+    def fmt_ts(sec: float) -> str:
+        ms = int(round(sec * 1000))
+        hh, rem = divmod(ms, 3600000)
+        mm, rem = divmod(rem, 60000)
+        ss, mmm = divmod(rem, 1000)
+        return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
+
+    lines = []
+    idx = 1
+    for ch in chapters:
+        off = ch["chapterStartOffsetSec"]
+        for cap in ch["captions"]:
+            lines.append(f"{idx}\n{fmt_ts(off + cap['start'])} --> {fmt_ts(off + cap['end'])}\n{cap['displayText']}\n")
+            idx += 1
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+
+
+def build_qa_sheet_ffmpeg_cmd(video_path: Path, out_jpg: Path, total_dur_sec: float) -> list[str]:
+    """
+    Build a fast O(1) keyframe-seeking FFmpeg command that samples 6 evenly spaced timestamps
+    (8%, 24%, 41%, 58%, 75%, 92%) into a single 1920x1620 (2x3 grid of 960x540 16:9 tiles) JPEG
+    so post-render visual QA takes 1 image read (~1.1k Vision tokens) instead of 6 separate 1080p reads.
+    """
+    dur = max(0.6, float(total_dur_sec))
+    ratios = (0.08, 0.24, 0.41, 0.58, 0.75, 0.92)
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
+    for r in ratios:
+        ts = max(0.0, min(dur - 0.15, dur * r))
+        cmd.extend(["-ss", f"{ts:.3f}", "-i", str(video_path)])
+    scale_parts = [f"[{i}:v]scale=960:540:flags=lanczos[v{i}]" for i in range(6)]
+    inputs_join = "".join(f"[v{i}]" for i in range(6))
+    layout = "0_0|960_0|0_540|960_540|0_1080|960_1080"
+    f_complex = ";".join(scale_parts) + f";{inputs_join}xstack=inputs=6:layout={layout}[out]"
+    cmd.extend(["-filter_complex", f_complex, "-map", "[out]", "-frames:v", "1", "-q:v", "3", str(out_jpg)])
+    return cmd
+
+
+def generate_qa_contact_sheet(video_path: Path, out_jpg: Path, total_dur_sec: float) -> Path | None:
+    try:
+        subprocess.run(build_qa_sheet_ffmpeg_cmd(video_path, out_jpg, total_dur_sec), check=True)
+        return out_jpg if out_jpg.is_file() else None
+    except Exception as exc:
+        print(f"[QA Sheet Warn] Could not generate QA contact sheet: {exc}")
+        return None
+
+
+def compute_voice_waveform_frames(wav_path: str, fps: int = 30, n_bars: int = 16) -> list[list[float]]:
+    """Compute per-frame multi-band vocal waveform bars (0.0..1.0) synchronized to actual voice pitch & RMS."""
+    audio, sr = sf.read(wav_path, dtype="float32")
+    if audio.ndim > 1:
+        audio = audio[:, 0]
+    total_samples = len(audio)
+    if total_samples == 0:
+        return []
+
+    total_frames = max(1, int(np.ceil((total_samples / float(sr)) * fps)))
+    win_half = max(256, int(sr * 0.024))  # ~48ms Hann window around each frame
+
+    # Center-symmetric vocal frequency band edges (Hz): center bars = core F0/F1 voice energy, outer = harmonics
+    band_edges_hz = np.geomspace(95.0, 4200.0, (n_bars // 2) + 1)
+    mirror_order = list(range((n_bars // 2) - 1, -1, -1)) + list(range(n_bars // 2))
+
+    raw_frames = np.zeros((total_frames, n_bars), dtype=np.float32)
+    rms_track = np.zeros(total_frames, dtype=np.float32)
+
+    for f_idx in range(total_frames):
+        center = int(((f_idx + 0.5) / float(fps)) * sr)
+        s0 = max(0, center - win_half)
+        s1 = min(total_samples, center + win_half)
+        seg = audio[s0:s1]
+        if len(seg) < 64:
+            continue
+        rms = float(np.sqrt(np.mean(seg * seg)))
+        rms_track[f_idx] = rms
+        if rms < 0.004:
+            continue
+
+        windowed = seg * np.hanning(len(seg))
+        spec = np.abs(np.fft.rfft(windowed))
+        freqs = np.fft.rfftfreq(len(seg), d=1.0 / sr)
+
+        half_bars = np.zeros(n_bars // 2, dtype=np.float32)
+        for b_i in range(n_bars // 2):
+            f_lo, f_hi = band_edges_hz[b_i], band_edges_hz[b_i + 1]
+            mask = (freqs >= f_lo) & (freqs < f_hi)
+            if np.any(mask):
+                half_bars[b_i] = float(np.sqrt(np.mean(spec[mask] ** 2)))
+            else:
+                idx_near = int(np.argmin(np.abs(freqs - 0.5 * (f_lo + f_hi))))
+                half_bars[b_i] = float(spec[idx_near])
+
+        raw_frames[f_idx, :] = half_bars[mirror_order]
+
+    # Normalize against 96th percentile of active speech frames so syllables pop dynamically
+    active_rms = rms_track[rms_track > 0.006]
+    rms_ref = float(np.percentile(active_rms, 95)) if len(active_rms) > 0 else 0.05
+    rms_norm = np.clip(rms_track / max(1e-4, rms_ref), 0.0, 1.0)
+
+    for col in range(n_bars):
+        col_vals = raw_frames[:, col]
+        active_col = col_vals[rms_track > 0.006]
+        col_ref = float(np.percentile(active_col, 95)) if len(active_col) > 0 else 1.0
+        band_norm = np.clip(col_vals / max(1e-4, col_ref), 0.0, 1.0)
+        # Blend overall vocal envelope with per-band formant modulation
+        raw_frames[:, col] = np.where(
+            rms_track > 0.0045,
+            np.clip(0.38 * rms_norm + 0.62 * band_norm, 0.0, 1.0),
+            0.0,
+        )
+
+    # Temporal attack/release smoothing across frames for organic fluid motion
+    smoothed = np.zeros_like(raw_frames)
+    for f_idx in range(total_frames):
+        if f_idx == 0:
+            smoothed[f_idx] = raw_frames[f_idx]
+        else:
+            cur = raw_frames[f_idx]
+            prev = smoothed[f_idx - 1]
+            # Fast attack (0.72), smooth decay (0.42)
+            alpha = np.where(cur >= prev, 0.72, 0.42)
+            smoothed[f_idx] = alpha * cur + (1.0 - alpha) * prev
+
+    return [[round(float(v), 3) for v in row] for row in smoothed]
+
+
+def compute_synthetic_waveform_frames(
+    captions: list[dict],
+    chapter_dur: float,
+    fps: int = 30,
+    n_bars: int = 16,
+) -> list[list[float]]:
+    """Generate natural rhythmic waveform bars during active caption spans for instant --dry-preview."""
+    total_frames = max(1, int(np.ceil(max(0.2, chapter_dur) * fps)))
+    out: list[list[float]] = []
+    center_idx = (n_bars - 1) / 2.0
+    spatial_env = [
+        round(float(0.35 + 0.65 * np.exp(-(((b - center_idx) / max(1.0, n_bars * 0.34)) ** 2))), 3)
+        for b in range(n_bars)
+    ]
+    for f_i in range(total_frames):
+        t = (f_i + 0.5) / float(fps)
+        speaking = any((cap["start"] <= t <= cap["end"]) for cap in captions)
+        if not speaking:
+            out.append([0.0] * n_bars)
+            continue
+        pulse = 0.55 + 0.32 * float(np.sin(t * 17.5)) + 0.13 * float(np.cos(t * 29.0))
+        out.append([round(float(np.clip(w * pulse, 0.08, 0.96)), 3) for w in spatial_env])
+    return out
+
+
+def build_chapters_dry_preview_mode(
+    proj: dict,
+    speed_default: float = 1.06,
+    fps: int = 30,
+) -> list[dict]:
+    """
+    Gate 1 (--dry-preview): Instant (<1s) zero-TTS, zero-GPU silent layout & pacing preview.
+    Estimates spoken clause durations at ~345 CPM scaled by speed_factor plus exact 3-tier semantic pauses.
+    """
+    normalize_project_clauses(proj)
+    chapters_in = proj.get("chapters", [])
+    default_voice = (proj.get("default_voice") or proj.get("voice") or "hahaxiong").strip()
+    chapters_out = []
+    global_offset = 0.0
+
+    for ch_idx, ch in enumerate(chapters_in):
+        cur = 0.0
+        scenes_payload = []
+        captions_payload = []
+        scenes_in = ch.get("scenes", [])
+
+        for s_idx, sc in enumerate(scenes_in):
+            sc_start = cur if s_idx > 0 else 0.0
+            sc_voice = sc.get("voice") or ch.get("voice") or default_voice
+            preset = sc.get("preset") or proj.get("default_preset", "mix")
+            speed = float(sc.get("speed") or speed_default)
+            est_cpm = max(180.0, 345.0 * (speed / 1.08))
+            clauses_in = sc.get("clauses", [])
+            clauses_out = []
+
+            for c_idx, cl in enumerate(clauses_in):
+                tts_txt = (cl.get("tts_text") or cl["display_text"]).strip()
+                disp_txt = cl["display_text"]
+                n_u = max(1, count_units(tts_txt))
+                c_dur = round(max(0.85, (n_u / est_cpm) * 60.0), 3)
+
+                tokens = re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+", disp_txt) or [disp_txt]
+                step_t = c_dur / float(max(1, len(tokens)))
+                abs_chars = [
+                    {
+                        "text": tok,
+                        "start": round(cur + t_i * step_t, 3),
+                        "end": round(cur + (t_i + 1) * step_t, 3),
+                    }
+                    for t_i, tok in enumerate(tokens)
+                ]
+                c_start = round(cur, 3)
+                c_end = round(cur + c_dur, 3)
+                c_obj = {
+                    "sceneId": sc["id"],
+                    "clauseIndex": c_idx,
+                    "voice": sc_voice,
+                    "preset": preset,
+                    "displayText": disp_txt,
+                    "ttsText": tts_txt,
+                    "start": c_start,
+                    "end": c_end,
+                    "chars": abs_chars,
+                }
+                clauses_out.append(c_obj)
+                captions_payload.append(c_obj)
+                cur += c_dur
+
+                next_tts: str | None = None
+                if c_idx + 1 < len(clauses_in):
+                    next_cl = clauses_in[c_idx + 1]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+                elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
+                    next_cl = scenes_in[s_idx + 1]["clauses"][0]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+
+                is_sc_end = c_idx == len(clauses_in) - 1
+                is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
+                if cl.get("pause_after_ms") is not None:
+                    gap_ms = int(cl["pause_after_ms"])
+                else:
+                    gap_ms = compute_semantic_pause_ms(
+                        tts_txt=tts_txt,
+                        next_tts_txt=next_tts,
+                        is_scene_end=is_sc_end,
+                        is_chapter_end=is_ch_end,
+                        scene_pause_override=sc.get("pause_after_ms"),
+                        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
+                        multi_chapter=len(chapters_in) > 1,
+                    )
+                cur += gap_ms / 1000.0
+
+            sc_end = round(max(sc_start + 0.5, cur), 3)
+            scenes_payload.append({
+                "id": sc["id"],
+                "primitive": sc["primitive"],
+                "start": round(sc_start, 3),
+                "end": sc_end,
+                "duration": round(sc_end - sc_start, 3),
+                "clauses": clauses_out,
+                "data": sc.get("data", {}),
+            })
+
+        ch_dur = round(max(1.0, cur), 3)
+        if scenes_payload:
+            scenes_payload[-1]["end"] = ch_dur
+            scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
+
+        chapters_out.append({
+            "chapterIndex": ch_idx + 1,
+            "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
+            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterDurationSec": ch_dur,
+            "audioAbsPath": "",
+            "scenes": scenes_payload,
+            "captions": captions_payload,
+        })
+        global_offset += ch_dur
+
+    for ch_o in chapters_out:
+        ch_o["globalTotalDurationSec"] = round(global_offset, 3)
+    return chapters_out

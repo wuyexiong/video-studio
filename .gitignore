@@ -9,6 +9,7 @@ runtime/.preview_ports.lock
 runtime/.preview_servers.json
 
 # Python & OS caches
+.cache/
 __pycache__/
 *.py[cod]
 .DS_Store
