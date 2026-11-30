@@ -52,7 +52,7 @@ const startY = Number(spec.startScrollY ?? 0);
 const endY = Number(spec.endScrollY ?? 720);
 const outMp4 = path.resolve(spec.output);
 
-const tmpDir = `/tmp/vstudio_cap_${Date.now()}`;
+const tmpDir = `/tmp/vstudio_cap_${process.pid}_${Date.now()}`;
 fs.mkdirSync(tmpDir, { recursive: true });
 
 function easeInOutCubic(p) {
@@ -85,88 +85,98 @@ function detectProxyServer(targetUrl, explicitProxy) {
 
 const resolvedProxy = detectProxyServer(spec.url, spec.proxy);
 
-const browser = await chromium.launch({
-  executablePath: CHROME_PATH,
-  headless: true,
-  args: ['--font-render-hinting=none', '--force-color-profile=srgb'],
-});
+let browser = null;
+let context = null;
 
-const context = await browser.newContext({
-  viewport: { width, height },
-  deviceScaleFactor: 2,
-  locale: spec.locale || 'en-US',
-  ...(resolvedProxy ? { proxy: { server: resolvedProxy } } : {}),
-});
+try {
+  browser = await chromium.launch({
+    executablePath: CHROME_PATH,
+    headless: true,
+    args: ['--font-render-hinting=none', '--force-color-profile=srgb'],
+  });
 
-const page = await context.newPage();
-await page.goto(spec.url, { waitUntil: 'networkidle', timeout: 30000 }).catch(async () => {
-  await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-});
-await page.waitForTimeout(spec.initialWaitMs ?? 500);
+  context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    locale: spec.locale || 'en-US',
+    ...(resolvedProxy ? { proxy: { server: resolvedProxy } } : {}),
+  });
 
-const clicked = new Set();
-const sliders = Array.isArray(spec.sliderActions) ? spec.sliderActions : [];
-const clicks = Array.isArray(spec.clickSelectors) ? spec.clickSelectors : [];
+  const page = await context.newPage();
+  await page.goto(spec.url, { waitUntil: 'networkidle', timeout: 30000 }).catch(async () => {
+    await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  });
+  await page.waitForTimeout(spec.initialWaitMs ?? 500);
 
-for (let f = 0; f < totalFrames; f++) {
-  const ratio = f / Math.max(1, totalFrames - 1);
+  const clicked = new Set();
+  const sliders = Array.isArray(spec.sliderActions) ? spec.sliderActions : [];
+  const clicks = Array.isArray(spec.clickSelectors) ? spec.clickSelectors : [];
 
-  // Execute scheduled clicks
-  for (let i = 0; i < clicks.length; i++) {
-    if (!clicked.has(i) && ratio >= (clicks[i].atRatio ?? 0.3)) {
-      clicked.add(i);
-      await page.click(clicks[i].selector).catch(() => {});
+  for (let f = 0; f < totalFrames; f++) {
+    const ratio = f / Math.max(1, totalFrames - 1);
+
+    // Execute scheduled clicks
+    for (let i = 0; i < clicks.length; i++) {
+      if (!clicked.has(i) && ratio >= (clicks[i].atRatio ?? 0.3)) {
+        clicked.add(i);
+        await page.click(clicks[i].selector).catch(() => {});
+      }
     }
-  }
 
-  // Smooth scroll between startRatio (default 0.08) and endRatio (default 0.65 if sliders exist, else 0.90)
-  const scrollStartR = spec.scrollStartRatio ?? 0.08;
-  const scrollEndR = spec.scrollEndRatio ?? (sliders.length > 0 ? 0.55 : 0.88);
-  if (ratio <= scrollStartR) {
-    await page.evaluate((y) => window.scrollTo(0, y), startY);
-  } else if (ratio <= scrollEndR) {
-    const sp = easeInOutCubic((ratio - scrollStartR) / Math.max(0.01, scrollEndR - scrollStartR));
-    await page.evaluate((y) => window.scrollTo(0, y), startY + (endY - startY) * sp);
-  }
-
-  // Execute live slider drags
-  for (const sl of sliders) {
-    const r0 = sl.startRatio ?? 0.56;
-    const r1 = sl.endRatio ?? 0.92;
-    if (ratio >= r0 && ratio <= r1) {
-      const sp = easeInOutCubic((ratio - r0) / Math.max(0.01, r1 - r0));
-      let val = sl.from + (sl.to - sl.from) * sp;
-      if (sl.step) val = Math.round(val / sl.step) * sl.step;
-      await page.evaluate(
-        ({ selector, value }) => {
-          const el = document.querySelector(selector);
-          if (el) {
-            el.value = String(value);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-        },
-        { selector: sl.selector, value: val }
-      );
+    // Smooth scroll between startRatio (default 0.08) and endRatio (default 0.65 if sliders exist, else 0.90)
+    const scrollStartR = spec.scrollStartRatio ?? 0.08;
+    const scrollEndR = spec.scrollEndRatio ?? (sliders.length > 0 ? 0.55 : 0.88);
+    if (ratio <= scrollStartR) {
+      await page.evaluate((y) => window.scrollTo(0, y), startY);
+    } else if (ratio <= scrollEndR) {
+      const sp = easeInOutCubic((ratio - scrollStartR) / Math.max(0.01, scrollEndR - scrollStartR));
+      await page.evaluate((y) => window.scrollTo(0, y), startY + (endY - startY) * sp);
     }
+
+    // Execute live slider drags
+    for (const sl of sliders) {
+      const r0 = sl.startRatio ?? 0.56;
+      const r1 = sl.endRatio ?? 0.92;
+      if (ratio >= r0 && ratio <= r1) {
+        const sp = easeInOutCubic((ratio - r0) / Math.max(0.01, r1 - r0));
+        let val = sl.from + (sl.to - sl.from) * sp;
+        if (sl.step) val = Math.round(val / sl.step) * sl.step;
+        await page.evaluate(
+          ({ selector, value }) => {
+            const el = document.querySelector(selector);
+            if (el) {
+              el.value = String(value);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          },
+          { selector: sl.selector, value: val }
+        );
+      }
+    }
+
+    const jpg = path.join(tmpDir, `f_${String(f).padStart(5, '0')}.jpg`);
+    await page.screenshot({ path: jpg, type: 'jpeg', quality: 92 });
   }
 
-  const jpg = path.join(tmpDir, `f_${String(f).padStart(5, '0')}.jpg`);
-  await page.screenshot({ path: jpg, type: 'jpeg', quality: 92 });
+  await context.close();
+  context = null;
+  await browser.close();
+  browser = null;
+
+  fs.mkdirSync(path.dirname(outMp4), { recursive: true });
+  execFileSync(FFMPEG_PATH, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-framerate', String(fps),
+    '-i', path.join(tmpDir, 'f_%05d.jpg'),
+    '-vf', `scale=${width}:${height}:flags=lanczos`,
+    '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-pix_fmt', 'yuv420p',
+    outMp4,
+  ]);
+
+  console.log(`Captured 60fps stream (${totalFrames} frames -> ${outMp4})`);
+} finally {
+  if (context) await context.close().catch(() => {});
+  if (browser) await browser.close().catch(() => {});
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-
-await context.close();
-await browser.close();
-
-fs.mkdirSync(path.dirname(outMp4), { recursive: true });
-execFileSync(FFMPEG_PATH, [
-  '-y', '-hide_banner', '-loglevel', 'error',
-  '-framerate', String(fps),
-  '-i', path.join(tmpDir, 'f_%05d.jpg'),
-  '-vf', `scale=${width}:${height}:flags=lanczos`,
-  '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-pix_fmt', 'yuv420p',
-  outMp4,
-]);
-
-fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log(`Captured 60fps stream (${totalFrames} frames -> ${outMp4})`);

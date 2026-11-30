@@ -80,7 +80,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
               "display_text": "挂三个终端跑 Claude Code"
             },
             {
-              "tts_text": "最烦切窗口点 Allow？",
+              "tts_text": "最烦来回切窗口点 Allow？",
               "display_text": "最烦来回切窗口点 Allow？"
             }
           ],

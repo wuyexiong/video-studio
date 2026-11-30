@@ -362,6 +362,20 @@ def sha256_str(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
 
 
+def compute_runtime_source_hash() -> str:
+    """Hash Remotion runtime source files so TSX/theme edits automatically invalidate stale chapter renders."""
+    src_dir = RUNTIME_DIR / "src"
+    h = hashlib.sha256()
+    if src_dir.is_dir():
+        for p in sorted(src_dir.rglob("*")):
+            if p.is_file() and p.suffix in {".ts", ".tsx", ".css", ".json"}:
+                h.update(p.relative_to(src_dir).as_posix().encode("utf-8"))
+                h.update(b"\0")
+                h.update(p.read_bytes())
+                h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
 NUMBER_CHARS = set(
     "零一二三四五六七八九十百千万亿两点半负正百分之美元金块角分倍年月周天日时秒毫约超近多左右上下第号级版代人民币英镑欧元日元港币刀万亿千百十个位"
 )
@@ -736,9 +750,15 @@ def compute_semantic_pause_ms(
             return int(chapter_tail_override)
         return max(340, (620 if multi_chapter else 380) + jitter)
 
-    is_question = bool(re.search(r"[？?]|嗎[。！]?$|呢[。！]?$|為什麼|怎麼|到底|什麼", s))
+    is_question = bool(
+        re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s)
+    )
     next_is_contrast = bool(
-        next_tts_txt and re.match(r"^\s*(但|不過|然而|結果|偏偏|關鍵是|最關鍵|問題是|反過來)", next_tts_txt)
+        next_tts_txt
+        and re.match(
+            r"^\s*(但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來])",
+            next_tts_txt,
+        )
     )
     ends_full_stop = s.endswith(("。", "！", "；", ".", "!", ";"))
 
@@ -800,6 +820,11 @@ def synth_and_align_clause(
             pass
         wav_cache.unlink(missing_ok=True)
         json_cache.unlink(missing_ok=True)
+
+    if hasattr(aligner, "ensure_ready"):
+        aligner.ensure_ready()
+    aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
+    asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
 
     ensure_voice_weights_on_server(vid, vcfg)
 
@@ -863,7 +888,7 @@ def synth_and_align_clause(
         wav = wav - float(np.mean(wav)) if len(wav) else np.zeros(int(0.1 * sr), dtype=np.float32)
 
         align_lang = "English" if cur_preset == "en" else "Chinese"
-        res = aligner.align(pcm48_tmp, clean_tts, language=align_lang)
+        res = aligner_obj.align(pcm48_tmp, clean_tts, language=align_lang)
         pcm48_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []
 
@@ -912,7 +937,7 @@ def synth_and_align_clause(
             clipped = wav.copy()
             chars = []
 
-        ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_engine, expected_text=clean_tts)
+        ok, reason = is_healthy_clause_audio(clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts)
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
         penalty = worst_gap + (0.0 if ok else (5.0 if "word_drop" in reason or "collapse" in reason or "truncation" in reason else 1.0))
         if best_candidate is None or penalty < best_candidate[0]:
@@ -995,6 +1020,11 @@ def synth_and_align_group(
         except Exception:
             pass
 
+    if hasattr(aligner, "ensure_ready"):
+        aligner.ensure_ready()
+    aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
+    asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
+
     ensure_voice_weights_on_server(vid, vcfg)
     payload = {
         "text": joined,
@@ -1038,7 +1068,7 @@ def synth_and_align_group(
         wav = normalize_clause_rms(wav - float(np.mean(wav)), target_rms=0.085)
 
         align_lang = "English" if eff_preset == "en" else "Chinese"
-        res = aligner.align(pcm48_tmp, joined, language=align_lang)
+        res = aligner_obj.align(pcm48_tmp, joined, language=align_lang)
         pcm48_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []
         if len(raw_segs) < len(norm_list) * 2:
@@ -1120,7 +1150,7 @@ def synth_and_align_group(
             sub_wav, sub_chars = compact_intra_clause_silences(sub_wav, sr, sub_chars, ref_text=norm_list[k])
             sub_dur = round(len(sub_wav) / float(sr), 3)
             n_u = max(1, count_units(norm_list[k]))
-            ok, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=asr_engine, expected_text=norm_list[k])
+            ok, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k])
             if not ok:
                 return None
             wav_name = f"group_{g_key}_{k:02d}.wav"
@@ -1153,6 +1183,46 @@ def make_warm_sfx(kind: str, sr: int = 48000) -> np.ndarray:
         return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.8) * 0.016).astype(np.float32)
 
 
+class _LazyTTSRuntime:
+    """Defer TTS server check, ForcedAligner, and Whisper ASR loading until an actual cache miss occurs."""
+
+    def __init__(self, enable_asr_guard: bool = True):
+        self.enable_asr_guard = enable_asr_guard
+        self._tts_ready = False
+        self._aligner = None
+        self._asr_loaded = False
+        self._asr_guard = None
+
+    def ensure_ready(self) -> None:
+        if not self._tts_ready:
+            ensure_tts_server()
+            self._tts_ready = True
+
+    def get_aligner(self):
+        if self._aligner is None:
+            from rapid_mlx.audio.stt import STTEngine
+
+            self._aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
+            self._aligner.load()
+        return self._aligner
+
+    def get_asr_guard(self):
+        if not self._asr_loaded:
+            self._asr_loaded = True
+            if self.enable_asr_guard:
+                try:
+                    from rapid_mlx.audio.stt import STTEngine
+
+                    eng = STTEngine("mlx-community/whisper-large-v3-turbo")
+                    eng.load()
+                    self._asr_guard = eng
+                    print("[ASR Guard] Loaded local whisper-large-v3-turbo for zero-word-drop verification.")
+                except Exception as exc:
+                    print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
+                    self._asr_guard = None
+        return self._asr_guard
+
+
 def build_chapters_clone_mode(
     proj: dict,
     cache_dir: Path,
@@ -1160,22 +1230,9 @@ def build_chapters_clone_mode(
     fps: int = 30,
     voice_override: str | None = None,
 ) -> list[dict]:
-    from rapid_mlx.audio.stt import STTEngine
-
-    ensure_tts_server()
     reg = load_voice_registry()
     default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", "hahaxiong")
-    aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
-    aligner.load()
-    asr_guard = None
-    if bool(proj.get("asr_guard", True)):
-        try:
-            asr_guard = STTEngine("mlx-community/whisper-large-v3-turbo")
-            asr_guard.load()
-            print("[ASR Guard] Loaded local whisper-large-v3-turbo for zero-word-drop verification.")
-        except Exception as exc:
-            print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
-            asr_guard = None
+    tts_rt = _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
 
     sr = 48000
     chapters_out = []
@@ -1241,7 +1298,7 @@ def build_chapters_clone_mode(
                             break
                     if len(grp_indices) >= 2:
                         grp_res = synth_and_align_group(
-                            grp_texts, p0, speed, cache_dir, aligner, voice=v0, reg=reg, asr_engine=asr_guard
+                            grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
                         )
                         if grp_res and len(grp_res) == len(grp_indices):
                             for k_pos, orig_i in enumerate(grp_indices):
@@ -1250,7 +1307,7 @@ def build_chapters_clone_mode(
                             continue
 
                 synthed_clauses[idx_c] = synth_and_align_clause(
-                    t0, p0, speed, cache_dir, aligner, voice=v0, reg=reg, asr_engine=asr_guard
+                    t0, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
                 )
                 idx_c += 1
 
@@ -2015,10 +2072,15 @@ def main():
             resolved_spec["durationSec"] = float(max(float(cap_spec.get("durationSec", 4.5)), synced_dur))
         spec_json = json.dumps(resolved_spec, ensure_ascii=False, sort_keys=True, indent=2)
         spec_hash = sha256_str(spec_json)
-        spec_tmp = cache_dir / f"cap_{spec_hash}.json"
-        if args.force_render or not target_mp4.exists() or not spec_tmp.exists():
-            spec_tmp.write_text(spec_json, encoding="utf-8")
-            subprocess.run(["node", str(CAPTURE_SCRIPT), "--spec", str(spec_tmp)], check=True)
+        spec_marker = cache_dir / f"cap_{spec_hash}.json"
+        if args.force_render or not target_mp4.exists() or not spec_marker.exists():
+            spec_pending = cache_dir / f"cap_{spec_hash}.{os.getpid()}.pending.json"
+            try:
+                spec_pending.write_text(spec_json, encoding="utf-8")
+                subprocess.run(["node", str(CAPTURE_SCRIPT), "--spec", str(spec_pending)], check=True)
+                spec_pending.replace(spec_marker)
+            finally:
+                spec_pending.unlink(missing_ok=True)
 
     export_srt(chapters, out_dir / f"{slug}.srt")
 
@@ -2042,96 +2104,103 @@ def main():
         )
         return
 
-    # 3. Stage media into runtime/public/job_<slug>/ & render each chapter chunk in 16:9 (1920x1080)
-    job_rel = f"job_{slug}"
+    # 3. Stage media into runtime/public/job_<slug>_<pid>/ & render each chapter chunk in 16:9 (1920x1080)
+    stable_job_rel = f"job_{slug}"
+    job_rel = f"job_{slug}_{os.getpid()}"
     job_pub_dir = RUNTIME_DIR / "public" / job_rel
-    job_pub_dir.mkdir(parents=True, exist_ok=True)
+    runtime_src_hash = compute_runtime_source_hash()
 
     total_ch = len(chapters)
     comp_id = "Studio16x9"
     chap_mp4s = []
 
-    for ch in chapters:
-        c_num = ch["chapterIndex"]
-        audio_name = f"chap_{c_num:02d}.wav"
-        shutil.copy2(ch["audioAbsPath"], job_pub_dir / audio_name)
+    try:
+        job_pub_dir.mkdir(parents=True, exist_ok=True)
 
-        # Stage any scene videoFile / avatarFile paths relative to project dir
-        staged_scenes = json.loads(json.dumps(ch["scenes"]))
-        latest_asset_mtime = 0.0
-        for sc in staged_scenes:
-            d = sc.get("data", {})
-            for field in ("videoFile", "avatarFile", "imageFile"):
-                if d.get(field):
-                    src_f = (proj_dir / d[field]).resolve()
-                    if src_f.exists():
-                        latest_asset_mtime = max(latest_asset_mtime, src_f.stat().st_mtime)
-                        dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
-                        shutil.copy2(src_f, job_pub_dir / dst_name)
-                        d[field] = f"{job_rel}/{dst_name}"
+        for ch in chapters:
+            c_num = ch["chapterIndex"]
+            audio_name = f"chap_{c_num:02d}.wav"
+            shutil.copy2(ch["audioAbsPath"], job_pub_dir / audio_name)
 
-        waveform_frames = compute_voice_waveform_frames(ch["audioAbsPath"], fps=fps, n_bars=16)
+            # Stage any scene videoFile / avatarFile paths relative to project dir
+            staged_scenes = json.loads(json.dumps(ch["scenes"]))
+            latest_asset_mtime = 0.0
+            for sc in staged_scenes:
+                d = sc.get("data", {})
+                for field in ("videoFile", "avatarFile", "imageFile"):
+                    if d.get(field):
+                        src_f = (proj_dir / d[field]).resolve()
+                        if src_f.exists():
+                            latest_asset_mtime = max(latest_asset_mtime, src_f.stat().st_mtime)
+                            dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
+                            shutil.copy2(src_f, job_pub_dir / dst_name)
+                            d[field] = f"{job_rel}/{dst_name}"
 
-        payload = {
-            "fps": fps,
-            "chapterIndex": c_num,
-            "totalChapters": total_ch,
-            "chapterTitle": ch["chapterTitle"],
-            "chapterStartOffsetSec": ch["chapterStartOffsetSec"],
-            "chapterDurationSec": ch["chapterDurationSec"],
-            "globalTotalDurationSec": ch["globalTotalDurationSec"],
-            "chapterDurationsSec": [c_item["chapterDurationSec"] for c_item in chapters],
-            "audioFile": f"{job_rel}/{audio_name}",
-            "showWaveform": bool(proj.get("show_waveform", True)),
-            "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
-            "waveform": waveform_frames,
-            "scenes": staged_scenes,
-            "captions": ch["captions"],
-        }
-        props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
-        render_key = sha256_str(props_json + "|" + Path(ch["audioAbsPath"]).name)
-        chap_mp4 = cache_dir / f"render_{slug}_16x9_ch{c_num:02d}_{render_key}.mp4"
-        props_file = cache_dir / f"props_{slug}_16x9_ch{c_num:02d}.json"
-        props_file.write_text(props_json, encoding="utf-8")
+            waveform_frames = compute_voice_waveform_frames(ch["audioAbsPath"], fps=fps, n_bars=16)
 
-        asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
-        if args.force_render or not chap_mp4.exists() or asset_updated:
-            print(f"[Render 16x9] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
-            subprocess.run([
-                str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),
-                f"--props={props_file}",
-                f"--browser-executable={CHROME_PATH}",
-                "--codec=h264", "--crf=17", "--pixel-format=yuv420p",
-            ], cwd=str(RUNTIME_DIR), check=True)
+            payload = {
+                "fps": fps,
+                "chapterIndex": c_num,
+                "totalChapters": total_ch,
+                "chapterTitle": ch["chapterTitle"],
+                "chapterStartOffsetSec": ch["chapterStartOffsetSec"],
+                "chapterDurationSec": ch["chapterDurationSec"],
+                "globalTotalDurationSec": ch["globalTotalDurationSec"],
+                "chapterDurationsSec": [c_item["chapterDurationSec"] for c_item in chapters],
+                "audioFile": f"{job_rel}/{audio_name}",
+                "showWaveform": bool(proj.get("show_waveform", True)),
+                "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
+                "waveform": waveform_frames,
+                "scenes": staged_scenes,
+                "captions": ch["captions"],
+            }
+            props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
+            stable_props_for_hash = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
+            render_key = sha256_str(
+                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash
+            )
+            chap_mp4 = cache_dir / f"render_{slug}_16x9_ch{c_num:02d}_{render_key}.mp4"
+            props_file = cache_dir / f"props_{slug}_16x9_ch{c_num:02d}.json"
+            props_file.write_text(props_json, encoding="utf-8")
+
+            asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
+            if args.force_render or not chap_mp4.exists() or asset_updated:
+                print(f"[Render 16x9] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
+                subprocess.run([
+                    str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),
+                    f"--props={props_file}",
+                    f"--browser-executable={CHROME_PATH}",
+                    "--codec=h264", "--crf=17", "--pixel-format=yuv420p",
+                ], cwd=str(RUNTIME_DIR), check=True)
+            else:
+                print(f"[Cache Hit 16x9] Chapter {c_num}/{total_ch} unchanged -> skipping render!")
+
+            chap_mp4s.append(chap_mp4)
+
+        final_mp4 = out_dir / f"{slug}_16x9.mp4"
+        if len(chap_mp4s) == 1:
+            shutil.copy2(chap_mp4s[0], final_mp4)
         else:
-            print(f"[Cache Hit 16x9] Chapter {c_num}/{total_ch} unchanged -> skipping render!")
+            # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
+            # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
+            concat_txt = cache_dir / f"concat_{slug}_16x9.txt"
+            concat_txt.write_text("\n".join(f"file '{p}'" for p in chap_mp4s) + "\n", encoding="utf-8")
+            master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
+            master_wav_all = cache_dir / f"master_{slug}_full.wav"
+            sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
+            subprocess.run([
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+                "-i", str(master_wav_all),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", str(final_mp4)
+            ], check=True)
 
-        chap_mp4s.append(chap_mp4)
-
-    final_mp4 = out_dir / f"{slug}_16x9.mp4"
-    if len(chap_mp4s) == 1:
-        shutil.copy2(chap_mp4s[0], final_mp4)
-    else:
-        # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
-        # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
-        concat_txt = cache_dir / f"concat_{slug}_16x9.txt"
-        concat_txt.write_text("\n".join(f"file '{p}'" for p in chap_mp4s) + "\n", encoding="utf-8")
-        master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
-        master_wav_all = cache_dir / f"master_{slug}_full.wav"
-        sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
-        subprocess.run([
-            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-            "-i", str(master_wav_all),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", str(final_mp4)
-        ], check=True)
-
-    print(f"==> Finished 16x9 Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
-
-    # Clean temporary staged job assets inside skill runtime
-    shutil.rmtree(job_pub_dir, ignore_errors=True)
+        print(f"==> Finished 16x9 Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
+    finally:
+        # Clean temporary staged job assets inside skill runtime
+        shutil.rmtree(job_pub_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

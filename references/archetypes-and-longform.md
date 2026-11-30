@@ -15,7 +15,7 @@
 ## 2. Scaling to 3–5 Minute and 10–15 Minute Videos Without Fatigue or Crashes
 
 ### 2.1 Word Count & Chapter Budgeting (`~345 CPM` Golden Cadence)
-At the empirically verified comfort cadence (`340~355` Chinese characters + English words per minute, `speed_factor: 1.08 ~ 1.12`):
+At the empirically verified comfort cadence (`340~355` Chinese characters + English words per minute, `speed_factor`: `build_video.py` default `1.06`, recommended `1.08 ~ 1.12` for crisp long-form cadence):
 - **60–90s Short Video**: `350 ~ 520` units &rarr; **2 Chapters** (`6 ~ 9` scenes total)
 - **3–5 Minute Mid-Form Video**: `1,050 ~ 1,750` units &rarr; **4 ~ 6 Chapters** (`45~55s` per chapter, `22 ~ 36` scenes total)
 - **8–12 Minute Deep-Dive Video**: `2,750 ~ 4,150` units &rarr; **8 ~ 12 Chapters** (`50~60s` per chapter, `50 ~ 75` scenes total)
