@@ -1718,12 +1718,14 @@ def main():
 
         # Stage any scene videoFile / avatarFile paths relative to project dir
         staged_scenes = json.loads(json.dumps(ch["scenes"]))
+        latest_asset_mtime = 0.0
         for sc in staged_scenes:
             d = sc.get("data", {})
             for field in ("videoFile", "avatarFile", "imageFile"):
                 if d.get(field):
                     src_f = (proj_dir / d[field]).resolve()
                     if src_f.exists():
+                        latest_asset_mtime = max(latest_asset_mtime, src_f.stat().st_mtime)
                         dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
                         shutil.copy2(src_f, job_pub_dir / dst_name)
                         d[field] = f"{job_rel}/{dst_name}"
@@ -1752,7 +1754,8 @@ def main():
         props_file = cache_dir / f"props_{slug}_16x9_ch{c_num:02d}.json"
         props_file.write_text(props_json, encoding="utf-8")
 
-        if args.force_render or not chap_mp4.exists():
+        asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
+        if args.force_render or not chap_mp4.exists() or asset_updated:
             print(f"[Render 16x9] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
             subprocess.run([
                 str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),

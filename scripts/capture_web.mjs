@@ -60,6 +60,31 @@ function easeInOutCubic(p) {
   return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
 }
 
+function detectProxyServer(targetUrl, explicitProxy) {
+  if (explicitProxy) return explicitProxy;
+  if (!targetUrl || /^(file:|https?:\/\/(localhost|127\.0\.0\.1))/i.test(targetUrl)) {
+    return null;
+  }
+  const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+  if (envProxy) return envProxy;
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 2000 });
+      const en = out.match(/HTTPEnable\s*:\s*(\d+)/)?.[1];
+      const host = out.match(/HTTPProxy\s*:\s*([^\s]+)/)?.[1];
+      const port = out.match(/HTTPPort\s*:\s*(\d+)/)?.[1];
+      if (en === '1' && host && port) {
+        return `http://${host}:${port}`;
+      }
+    } catch {
+      // ignore if scutil unavailable in sandbox
+    }
+  }
+  return null;
+}
+
+const resolvedProxy = detectProxyServer(spec.url, spec.proxy);
+
 const browser = await chromium.launch({
   executablePath: CHROME_PATH,
   headless: true,
@@ -69,11 +94,15 @@ const browser = await chromium.launch({
 const context = await browser.newContext({
   viewport: { width, height },
   deviceScaleFactor: 2,
+  locale: spec.locale || 'en-US',
+  ...(resolvedProxy ? { proxy: { server: resolvedProxy } } : {}),
 });
 
 const page = await context.newPage();
-await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-await page.waitForTimeout(spec.initialWaitMs ?? 350);
+await page.goto(spec.url, { waitUntil: 'networkidle', timeout: 30000 }).catch(async () => {
+  await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+});
+await page.waitForTimeout(spec.initialWaitMs ?? 500);
 
 const clicked = new Set();
 const sliders = Array.isArray(spec.sliderActions) ? spec.sliderActions : [];
