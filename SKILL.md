@@ -59,7 +59,7 @@ Read [primitives-and-schema.md](./references/primitives-and-schema.md) for the e
 Key authoring rules for **3~15 Minute Long Videos**:
 - Partition into **chapters of `35~65 seconds` each** (`5~8 scenes` per chapter, ~`180~350` spoken units per chapter at `~345 CPM`).
 - **Diverse Cold Open Hooks (`ch1_s1`)**: Never mechanically reuse the same opening primitive across videos. Pick the best hook primitive for the specific story (`dot_matrix_stat` for shocking numbers, `live_web_showcase` for eye-catching web UI, `evidence_clip` for paper/policy forensics, `persona_quote` for iconic quotes, `focus_hud_demo` for workflow friction, or `chapter_card` for a bold contrarian thesis).
-- Start every new chapter (from Chapter 2 onward) with a `chapter_card`, `persona_quote`, or `evidence_clip` to reset viewer attention, and switch `preset` between `"mix"` (energetic bilingual demo/tech explanation) and `"zh"` (grounded narrative reflection/takeaways).
+- Start every new chapter (from Chapter 2 onward) with a `chapter_card`, `persona_quote`, or `evidence_clip` to reset viewer attention, keeping `"chat"` as the smooth default conversational voice preset across scenes (avoid per-clause preset switching so speaker pitch/timbre stays 100% consistent).
 - Lint your JSON before rendering:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \

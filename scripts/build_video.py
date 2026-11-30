@@ -46,6 +46,11 @@ VOICE_CLONE_ROOT = Path(os.environ.get("VSTUDIO_VOICE_ROOT", "/Users/hahaxiong/T
 VOICE_REGISTRY_PATH = VOICE_CLONE_ROOT / "voices" / "registry.json"
 PROMPT_DIR = VOICE_CLONE_ROOT / "voices" / "hahaxiong" / "04_reference_prompt"
 VOICE_PRESETS = {
+    "chat": (
+        str(PROMPT_DIR / "myvoice_v2_best_chat.wav"),
+        "咱们不妨换个角度来算一笔账，看看那些真正赚到钱的超级个体，都是怎么分配精力的。",
+        "zh",
+    ),
     "mix": (
         str(PROMPT_DIR / "myvoice_v2_best_mix.wav"),
         "做海外 SaaS 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。",
@@ -90,7 +95,7 @@ def load_voice_registry() -> dict:
                 "aliases": ["hahaxiong", "my_voice", "my_voice_v2", "male", "default", "我", "我的声音", "男声", "默认"],
                 "gpt_weights": "GPT_weights_v2ProPlus/my_voice_v2-e15.ckpt",
                 "sovits_weights": "SoVITS_weights_v2ProPlus/my_voice_v2_e12_s120.pth",
-                "default_preset": "mix",
+                "default_preset": "chat",
                 "aux_ref_audio_paths": [
                     str(PROMPT_DIR / "myvoice_v2_aux_01.wav"),
                     str(PROMPT_DIR / "myvoice_v2_aux_02.wav"),
@@ -130,11 +135,12 @@ def resolve_voice_preset(
     """
     vid, vcfg = resolve_voice_entry(voice_query, reg)
     presets = vcfg.get("presets", {})
-    req_p = (preset_query or vcfg.get("default_preset") or "mix").strip()
+    req_p = (preset_query or vcfg.get("default_preset") or "chat").strip()
 
     order = [req_p]
-    if "mix" not in order:
-        order.append("mix")
+    for fb_p in ("chat", "mix"):
+        if fb_p not in order:
+            order.append(fb_p)
     for k in presets.keys():
         if k not in order:
             order.append(k)
@@ -258,14 +264,42 @@ def count_cjk(s: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", str(s or "")))
 
 
+# True letter-by-letter initialisms that SHOULD be spelled out as individual letters (e.g. IDE -> I D E, API -> A P I)
+_LETTER_ACRONYMS = {
+    "AI", "AGI", "API", "SDK", "CLI", "IDE", "MCP", "LLM", "VLM", "GPU", "CPU", "TPU", "NPU",
+    "UI", "UX", "QA", "PR", "CI", "CD", "KV", "TTS", "ASR", "OCR", "URL", "URI", "SSH", "SSL",
+    "TLS", "DNS", "CDN", "TCP", "UDP", "HTTP", "HTTPS", "HTML", "CSS", "SQL", "ORM", "JWT",
+    "AWS", "GCP", "NPM", "PNPM", "MLX", "MPS", "FP16", "BF16", "INT8", "INT4", "GGUF",
+    "SEO", "ROI", "ARR", "MRR", "LTV", "CAC", "CPC", "CPM", "CTR", "MVP", "GTM", "OS", "IO",
+}
+
+# Mixed-case / uppercase tech terms stored as whole-word entries in engdict-hot.rep (must be lowercased
+# so GPT-SoVITS expend.py does NOT tear internal capitals apart into single letters like JSON -> J S O N!)
+_HOT_WHOLE_WORDS = {
+    "json", "jsonl", "yaml", "toml", "cuda", "onnx", "saas", "paas", "iaas", "lora", "qlora",
+    "arxiv", "latex", "sovits", "vllm", "nextjs", "nodejs", "vuejs", "sveltekit", "fastapi",
+    "pytorch", "numpy", "scipy", "typescript", "javascript", "postgresql", "sqlite", "mongodb",
+    "tailwind", "cloudflare", "supabase", "playwright", "producthunt", "llamaindex", "huggingface",
+    "deepseek", "chatgpt", "openai", "macbook", "github", "youtube", "tiktok", "bilibili",
+    "windsurf", "neovim", "vscode", "swiftui", "comfyui", "nspanel", "webgl", "webrtc",
+    "websocket", "passkey", "vinext", "ffmpeg", "ffprobe", "kubectl",
+}
+
+_PRESERVE_EXACT_CASE = {"macOS", "iCloud", "iPhone", "iPad"}
+
+
 def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     """
     Clean bilingual CJK + English tech text & numeric symbols for GPT-SoVITS without altering display_text:
     1. Strip thousand-separator commas inside digits ('1,000' -> '1000') so TTS never pauses mid-number.
-    2. Expand '$N' / '€N' shorthand naturally AFTER magnitude units ('$1,000万' -> '1000万美元', '$30多' -> '30多美元').
-    3. Split CamelCase brand/tech identifiers ('SwipeWipe' -> 'Swipe Wipe', 'PhotoKit' -> 'Photo Kit') for exact CMUdict G2P.
-    4. Replace hyphens inside CLI identifiers ('yt-dlp' -> 'yt dlp', 'grill-me' -> 'grill me').
-    5. Insert clean space boundaries between CJK characters and ASCII words/digits.
+    2. Expand '$N' / '€N' / 'Nx' shorthand naturally ('$1,000万' -> '1000万美元', '3.2x' -> '3.2倍').
+    3. Normalize dotted JS frameworks ('Next.js' -> 'nextjs') & code file extensions ('SKILL.md' -> 'skill dot M D')
+       so embedded dots never trigger false sentence-end pauses and ALL-CAPS filenames aren't spelled letter-by-letter.
+    4. Lowercase whole-word tech brands ('JSON' -> 'json', 'SaaS' -> 'saas', 'LoRA' -> 'lora') so GPT-SoVITS
+       expend.py does not split internal capitals before looking up engdict-hot.rep, while keeping true acronyms
+       ('IDE', 'API', 'MCP', 'KV') uppercase for crisp letter-by-letter pronunciation.
+    5. Split unknown CamelCase identifiers ('SwipeWipe' -> 'Swipe Wipe') & hyphen/underscore CLI tokens.
+    6. Insert clean space boundaries between CJK characters and ASCII words/digits.
     """
     t = raw.strip()
     if not t:
@@ -273,23 +307,65 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     # 1. Remove thousand commas inside numbers: 1,000,000 -> 1000000
     while re.search(r"(\d),(\d{3})(?!\d)", t):
         t = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", t)
-    # 2. Currency $N / €N / £N in zh/mix mode (preserve trailing 万/亿/多 before currency unit!)
+    # 2. Currency $N / €N / £N and multiplier Nx in zh/mix/chat mode
     if lang != "en":
         t = re.sub(r"\$(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2美元", t)
         t = re.sub(r"€(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2欧元", t)
         t = re.sub(r"£(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2英镑", t)
+        t = re.sub(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[xX](?![A-Za-z0-9])", r"\1倍", t)
 
-    # 3. Split CamelCase English compound words (e.g. SwipeWipe -> Swipe Wipe, RevenueCat -> Revenue Cat, keep iOS/macOS)
+    # 3. Dotted JS frameworks & tech filenames (use ASCII boundaries since CJK chars count as \w in Python 3!)
+    t = re.sub(r"(?<![A-Za-z0-9])(Next|Node|Vue)\.js(?![A-Za-z0-9])", lambda m: f"{m.group(1).lower()}js", t, flags=re.IGNORECASE)
+
+    dot_word = "dot" if lang == "en" else "点"
+
+    def _expand_dotted_file(m: re.Match) -> str:
+        stem, ext = m.group(1), m.group(2).lower()
+        stem_clean = stem if stem.upper() in _LETTER_ACRONYMS else (stem.lower() if stem.isupper() else stem)
+        ext_spoken = ext if ext in {"json", "jsonl", "yaml", "toml", "html", "sql"} else " ".join(ext.upper())
+        return f"{stem_clean} {dot_word} {ext_spoken}"
+
+    t = re.sub(
+        r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)\.(js|ts|tsx|mjs|cjs|py|sh|md|json|jsonl|yaml|yml|toml|sql|css|html)(?![A-Za-z0-9])",
+        _expand_dotted_file,
+        t,
+        flags=re.IGNORECASE,
+    )
+    t = re.sub(
+        r"(?<![A-Za-z0-9])\.(env|sh|md|py|ts|js)(?![A-Za-z0-9])",
+        lambda m: f"{dot_word} env" if m.group(1).lower() == "env" else f"{dot_word} " + " ".join(m.group(1).upper()),
+        t,
+        flags=re.IGNORECASE,
+    )
+
+    # 4. Split unknown CamelCase English compound words while keeping hot-dict whole words & Apple casing intact
     def _split_camel(m: re.Match) -> str:
         full = m.group(0)
-        if full in {"macOS", "iCloud", "iPhone", "iPad", "YouTube", "GitHub", "TikTok", "OpenAI", "ChatGPT"}:
+        if full in _PRESERVE_EXACT_CASE:
             return full
+        if full.lower() in _HOT_WHOLE_WORDS:
+            return full.lower()
         return f"{m.group(1)} {m.group(2)}"
 
-    t = re.sub(r"([A-Za-z][a-z]{1,})([A-Z][a-z]+)", _split_camel, t)
-    # 4. Hyphenated ASCII tech identifiers -> space
-    t = re.sub(r"([A-Za-z])-([A-Za-z0-9])", r"\1 \2", t)
-    # 5. Space CJK <-> ASCII boundaries for cleaner bilingual phoneme transitions
+    t = re.sub(r"([A-Za-z][a-z]{1,})([A-Z][A-Za-z0-9]+)", _split_camel, t)
+
+    # Convert remaining ALL-CAPS pronounceable words / hot-dict brands (e.g. JSON, SAAS, LORA, SKILL, ALLOW) to lowercase
+    # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, KV)
+    def _norm_ascii_token(m: re.Match) -> str:
+        w = m.group(0)
+        if w in _PRESERVE_EXACT_CASE or len(w) <= 1:
+            return w
+        if w.lower() in _HOT_WHOLE_WORDS:
+            return w.lower()
+        if w.isupper() and w not in _LETTER_ACRONYMS and len(w) >= 4:
+            return w.lower()
+        return w
+
+    t = re.sub(r"(?<![A-Za-z])[A-Za-z][A-Za-z0-9]*(?![A-Za-z])", _norm_ascii_token, t)
+
+    # 5. Hyphenated / underscored ASCII tech identifiers -> space
+    t = re.sub(r"([A-Za-z])[-_]([A-Za-z0-9])", r"\1 \2", t)
+    # 6. Space CJK <-> ASCII boundaries for cleaner bilingual phoneme transitions
     t = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1 \2", t)
     t = re.sub(r"([A-Za-z0-9])([\u4e00-\u9fff])", r"\1 \2", t)
     t = re.sub(r"\s{2,}", " ", t)
@@ -787,9 +863,98 @@ def compute_semantic_pause_ms(
     return max(120, 152 + (jitter // 2))
 
 
+def _bilingual_preset_guard(preset: str | None, text: str, vcfg: dict | None = None) -> str | None:
+    """When pure-Chinese 'zh' preset encounters ASCII terms, route to 'chat' (if configured) or 'mix'."""
+    p = (preset or "").strip()
+    if p == "zh" and re.search(r"[A-Za-z]", text):
+        presets = (vcfg or {}).get("presets", {})
+        return "chat" if "chat" in presets else "mix"
+    return p or None
+
+
+def _join_group_clauses(norm_list: list[str], resolved_lang: str = "zh") -> str:
+    """Join multi-clause scene text while preserving internal '？'/'。'/'！' contours for RoBERTa + AR GPT."""
+    sep = ", " if resolved_lang == "en" else "，"
+    eos = "." if resolved_lang == "en" else "。"
+    pieces: list[str] = []
+    for raw_s in norm_list:
+        s = raw_s.strip()
+        if not s:
+            continue
+        if s.endswith(("，", "。", "？", "！", "；", "：", ",", ".", "?", "!", ";", ":")):
+            pieces.append(s + (" " if resolved_lang == "en" else ""))
+        else:
+            pieces.append(s + sep)
+    joined = "".join(pieces).strip()
+    if not joined:
+        return eos
+    if not joined.endswith(("。", "！", "？", ".", "!", "?")):
+        joined = joined.rstrip("，,、；;：: ") + eos
+    return joined
+
+
+def _plan_scene_clause_groups(
+    clauses_in: list[dict],
+    sc_voice: str,
+    preset: str | None,
+    reg: dict | None = None,
+    voice_override: str | None = None,
+    enable_group_tts: bool = True,
+    max_group_clauses: int = 5,
+    max_group_units: int = 88,
+) -> list[tuple[list[int], list[str], str, str | None]]:
+    """
+    Group contiguous clauses sharing (voice, effective_preset) into coherent scene-level AR passes
+    (across commas, questions, and periods up to max_group_clauses / max_group_units) so adjacent
+    sentences share one smooth vocal trajectory without abrupt onset pitch jumps.
+    """
+    out: list[tuple[list[int], list[str], str, str | None]] = []
+    n = len(clauses_in)
+    idx_c = 0
+    while idx_c < n:
+        cl0 = clauses_in[idx_c]
+        v0 = voice_override or cl0.get("voice") or sc_voice
+        _, vcfg0 = resolve_voice_entry(v0, reg)
+        t0 = (cl0.get("tts_text") or cl0["display_text"]).strip()
+        raw_p0 = cl0.get("preset") or preset or vcfg0.get("default_preset") or "chat"
+        p0 = _bilingual_preset_guard(raw_p0, t0, vcfg0)
+        u0 = count_units(t0)
+
+        if not enable_group_tts or idx_c + 1 >= n or u0 > max_group_units:
+            out.append(([idx_c], [t0], v0, p0))
+            idx_c += 1
+            continue
+
+        grp_indices = [idx_c]
+        grp_texts = [t0]
+        grp_units = u0
+        j = idx_c + 1
+        while j < n and len(grp_indices) < max_group_clauses:
+            clj = clauses_in[j]
+            vj = voice_override or clj.get("voice") or sc_voice
+            _, vcfgj = resolve_voice_entry(vj, reg)
+            tj = (clj.get("tts_text") or clj["display_text"]).strip()
+            raw_pj = clj.get("preset") or preset or vcfgj.get("default_preset") or "chat"
+            pj = _bilingual_preset_guard(raw_pj, tj, vcfgj)
+            uj = count_units(tj)
+            if vj != v0 or pj != p0 or (grp_units + uj) > max_group_units:
+                break
+            grp_indices.append(j)
+            grp_texts.append(tj)
+            grp_units += uj
+            j += 1
+            # On very long 6-8 clause scenes, prefer splitting cleanly right after a full sentence once >= 52 units
+            if grp_units >= 52 and (n - j) >= 2 and tj.endswith(("。", "！", "？", ".", "!", "?")):
+                break
+
+        out.append((grp_indices, grp_texts, v0, p0))
+        idx_c = grp_indices[-1] + 1
+    return out
+
+
 def synth_and_align_clause(
     tts_text: str,
-    preset: str,
+    preset: str | None,
     speed: float,
     cache_dir: Path,
     aligner,
@@ -798,16 +963,17 @@ def synth_and_align_clause(
     asr_engine=None,
 ) -> tuple[Path, float, list, str, str]:
     """
-    Aligner-Guided + Acoustic-Bounded Exact Trim & Timestamping (v7 Tail-Safe + ASR Guard):
+    Aligner-Guided + Acoustic-Bounded Exact Trim & Timestamping (v8 Seeded + Tail-Safe + ASR Guard):
     """
-    req_preset = "mix" if (preset or "").strip() == "zh" and re.search(r"[A-Za-z]", tts_text) else preset
+    _, vcfg_pre = resolve_voice_entry(voice, reg)
+    req_preset = _bilingual_preset_guard(preset, tts_text, vcfg_pre)
     vid, vcfg, eff_preset, ref_wav_init, _, _ = resolve_voice_preset(voice, req_preset, reg)
     resolved_lang_init = "en" if eff_preset == "en" else "zh"
     clean_tts = normalize_tts_text(tts_text, lang=resolved_lang_init)
     aux_refs = resolve_voice_aux_refs(vcfg)
     aux_sig = ",".join(Path(p).name for p in aux_refs)
     weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav_init).name}|{aux_sig}"
-    key = sha256_str(f"v7_tailsafe_clause|{weight_sig}|{eff_preset}|{speed:.3f}|{clean_tts}")
+    key = sha256_str(f"v8_seeded_clause|{weight_sig}|{eff_preset}|{speed:.3f}|{clean_tts}")
     wav_cache = cache_dir / f"clause_{key}.wav"
     json_cache = cache_dir / f"clause_{key}.json"
     n_units = max(1, count_units(clean_tts))
@@ -867,6 +1033,7 @@ def synth_and_align_clause(
             "batch_size": 1,
             "speed_factor": speed,
             "fragment_interval": 0.07,
+            "seed": 42 + attempt_idx - 1,
             "parallel_infer": cfg["parallel"],
             "repetition_penalty": 1.35,
             "media_type": "wav",
@@ -969,7 +1136,7 @@ def synth_and_align_clause(
 
 def synth_and_align_group(
     raw_texts: list[str],
-    preset: str,
+    preset: str | None,
     speed: float,
     cache_dir: Path,
     aligner,
@@ -978,30 +1145,27 @@ def synth_and_align_group(
     asr_engine=None,
 ) -> list[tuple[Path, float, list, str, str]] | None:
     """
-    Coherent Thought-Group Synthesis ('cut0' Single-Pass AR Prosody):
-    Synthesizes 2-3 continuation clauses in ONE GPT-SoVITS pass so mid-sentence commas keep natural
-    rising/suspended F0 pitch instead of dropping flat on every clause, then uses Qwen3-ForcedAligner
-    + 5ms minimum-energy valley detection + -53 dBFS acoustic tail protection to slice clean per-clause WAVs.
+    Scene-Level Coherent Prosody Synthesis ('cut0' Single-Pass AR Trajectory):
+    Synthesizes 2-5 contiguous scene clauses (preserving '，', '？', '。' contours) in ONE seeded GPT-SoVITS
+    pass so RoBERTa + AR GPT keep a continuous, natural vocal trajectory across sentences without abrupt pitch
+    steps, then slices clean per-clause WAVs via Qwen3-ForcedAligner + 5ms minimum-RMS valley detection.
     """
     if len(raw_texts) < 2:
         return None
-    req_preset = "mix" if (preset or "").strip() == "zh" and any(re.search(r"[A-Za-z]", x) for x in raw_texts) else preset
+    _, vcfg_pre = resolve_voice_entry(voice, reg)
+    req_preset = _bilingual_preset_guard(preset, " ".join(raw_texts), vcfg_pre)
     vid, vcfg, eff_preset, ref_wav, ref_txt, ref_lang = resolve_voice_preset(voice, req_preset, reg)
     if not os.path.isfile(ref_wav):
         return None
     resolved_lang = "en" if eff_preset == "en" else "zh"
     norm_list = [normalize_tts_text(t, lang=resolved_lang) for t in raw_texts]
-    sep = ", " if resolved_lang == "en" else "，"
-    eos = "." if resolved_lang == "en" else "。"
     stripped = [t.rstrip("，,、；; ") for t in norm_list]
-    joined = sep.join(stripped)
-    if not joined.endswith(("。", "！", "？", ".", "!", "?")):
-        joined += eos
+    joined = _join_group_clauses(norm_list, resolved_lang=resolved_lang)
 
     aux_refs = resolve_voice_aux_refs(vcfg)
     aux_sig = ",".join(Path(p).name for p in aux_refs)
     weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav).name}|{aux_sig}"
-    g_key = sha256_str(f"v7_tailsafe_group|{weight_sig}|{eff_preset}|{speed:.3f}|{'||'.join(norm_list)}")
+    g_key = sha256_str(f"v8_coherent_scene_group|{weight_sig}|{eff_preset}|{speed:.3f}|{'||'.join(norm_list)}")
     g_meta_path = cache_dir / f"group_{g_key}.json"
     sr = 48000
 
@@ -1040,11 +1204,12 @@ def synth_and_align_group(
         "prompt_lang": ref_lang,
         "top_k": 14,
         "top_p": 0.86,
-        "temperature": 0.70,
+        "temperature": 0.68,
         "text_split_method": "cut0",
         "batch_size": 1,
         "speed_factor": speed,
         "fragment_interval": 0.07,
+        "seed": 42,
         "parallel_infer": False,
         "repetition_penalty": 1.35,
         "media_type": "wav",
@@ -1269,59 +1434,34 @@ def build_chapters_clone_mode(
                 sfx_list.append((max(0.01, sc_start - 0.045), "warm_pop" if s_idx == 0 else "soft_transition"))
 
             sc_voice = voice_override or sc.get("voice") or ch.get("voice") or default_voice
-            preset = sc.get("preset") or proj.get("default_preset", "mix")
+            preset = sc.get("preset") or proj.get("default_preset")
             speed = float(sc.get("speed") or speed_default)
             clauses_in = sc.get("clauses", [])
             clauses_out = []
 
-            # Pre-synthesize scene clauses using Coherent Thought-Group batching (2-3 continuation clauses per AR pass)
+            # Pre-synthesize scene clauses using Scene-Level Coherent AR grouping (up to 5 clauses / 88 units across punctuation)
             synthed_clauses: list[tuple[Path, float, list, str, str] | None] = [None] * len(clauses_in)
-            idx_c = 0
-            while idx_c < len(clauses_in):
-                cl0 = clauses_in[idx_c]
-                v0 = voice_override or cl0.get("voice") or sc_voice
-                t0 = (cl0.get("tts_text") or cl0["display_text"]).strip()
-                raw_p0 = cl0.get("preset") or preset
-                p0 = "mix" if (raw_p0 or "").strip() == "zh" and re.search(r"[A-Za-z]", t0) else raw_p0
-                can_start_group = (
-                    enable_group_tts
-                    and idx_c + 1 < len(clauses_in)
-                    and not t0.endswith(("。", "！", "？", ".", "!", "?", "；", ";"))
-                )
-                if can_start_group:
-                    grp_indices = [idx_c]
-                    grp_texts = [t0]
-                    grp_units = count_units(t0)
-                    j = idx_c + 1
-                    while j < len(clauses_in) and len(grp_indices) < 3:
-                        clj = clauses_in[j]
-                        vj = voice_override or clj.get("voice") or sc_voice
-                        tj = (clj.get("tts_text") or clj["display_text"]).strip()
-                        raw_pj = clj.get("preset") or preset
-                        pj = "mix" if (raw_pj or "").strip() == "zh" and re.search(r"[A-Za-z]", tj) else raw_pj
-                        uj = count_units(tj)
-                        if vj != v0 or pj != p0 or (grp_units + uj) > 42:
-                            break
-                        grp_indices.append(j)
-                        grp_texts.append(tj)
-                        grp_units += uj
-                        j += 1
-                        if tj.endswith(("。", "！", "？", ".", "!", "?", "；", ";")):
-                            break
-                    if len(grp_indices) >= 2:
-                        grp_res = synth_and_align_group(
-                            grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
-                        )
-                        if grp_res and len(grp_res) == len(grp_indices):
-                            for k_pos, orig_i in enumerate(grp_indices):
-                                synthed_clauses[orig_i] = grp_res[k_pos]
-                            idx_c = grp_indices[-1] + 1
-                            continue
-
-                synthed_clauses[idx_c] = synth_and_align_clause(
-                    t0, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
-                )
-                idx_c += 1
+            planned_groups = _plan_scene_clause_groups(
+                clauses_in=clauses_in,
+                sc_voice=sc_voice,
+                preset=preset,
+                reg=reg,
+                voice_override=voice_override,
+                enable_group_tts=enable_group_tts,
+            )
+            for grp_indices, grp_texts, v0, p0 in planned_groups:
+                if len(grp_indices) >= 2:
+                    grp_res = synth_and_align_group(
+                        grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
+                    )
+                    if grp_res and len(grp_res) == len(grp_indices):
+                        for k_pos, orig_i in enumerate(grp_indices):
+                            synthed_clauses[orig_i] = grp_res[k_pos]
+                        continue
+                for orig_i, single_t in zip(grp_indices, grp_texts):
+                    synthed_clauses[orig_i] = synth_and_align_clause(
+                        single_t, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
+                    )
 
             for c_idx, cl in enumerate(clauses_in):
                 tts_txt = cl.get("tts_text") or cl["display_text"]
@@ -1398,7 +1538,7 @@ def build_chapters_clone_mode(
             dry_arr = np.concatenate([dry_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
 
         ch_hash_payload = {
-            "v": "v7_prosody_master_lra35",
+            "v": "v8_coherent_chat_master_lra35",
             "fps": fps,
             "speed_default": speed_default,
             "ambient_bed": enable_ambient_bed,
@@ -1409,7 +1549,7 @@ def build_chapters_clone_mode(
                     "id": s_out["id"],
                     "primitive": s_in.get("primitive"),
                     "sfx": s_in.get("sfx"),
-                    "preset": s_in.get("preset") or proj.get("default_preset", "mix"),
+                    "preset": s_in.get("preset") or proj.get("default_preset") or "chat",
                     "speed": float(s_in.get("speed") or speed_default),
                     "pause_after_ms": s_in.get("pause_after_ms"),
                     "clauses": [
@@ -1418,7 +1558,7 @@ def build_chapters_clone_mode(
                             reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("gpt_weights", ""),
                             reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("sovits_weights", ""),
                             tuple(reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("aux_ref_audio_paths", [])),
-                            c.get("preset", "mix"),
+                            c.get("preset", "chat"),
                             c["ttsText"],
                             c["start"],
                             c["end"],
@@ -2085,6 +2225,9 @@ def main():
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. hahaxiong, female_01, 女声)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
+    parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
+    parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
+    parser.add_argument("--concurrency", type=str, default=None, help="Remotion render concurrency (e.g. '12' or '75%%')")
     parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
     parser.add_argument("--lint-only", action="store_true")
     parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
@@ -2117,7 +2260,9 @@ def main():
     cache_dir.mkdir(parents=True, exist_ok=True)
     slug = proj.get("slug", proj_path.stem)
     speed = args.speed or float(proj.get("speed_factor", 1.06))
-    fps = int(proj.get("fps", 30))
+    fps = int(args.fps or proj.get("fps", 30))
+    resolution = (args.resolution or proj.get("resolution") or "1080p").lower()
+    render_scale = 2 if resolution == "4k" else 1
 
     # Gate 1: Instant Silent Layout & Pacing Preview (--dry-preview)
     if args.dry_preview:
@@ -2250,34 +2395,51 @@ def main():
             }
             props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
             stable_props_for_hash = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
+            scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
             render_key = sha256_str(
-                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash
+                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash + scale_sig
             )
-            chap_mp4 = cache_dir / f"render_{slug}_16x9_ch{c_num:02d}_{render_key}.mp4"
-            props_file = cache_dir / f"props_{slug}_16x9_ch{c_num:02d}.json"
+            spec_tag = "16x9" if (render_scale == 1 and fps == 30) else f"{resolution}_{fps}fps"
+            chap_mp4 = cache_dir / f"render_{slug}_{spec_tag}_ch{c_num:02d}_{render_key}.mp4"
+            props_file = cache_dir / f"props_{slug}_{spec_tag}_ch{c_num:02d}.json"
             props_file.write_text(props_json, encoding="utf-8")
 
             asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
             if args.force_render or not chap_mp4.exists() or asset_updated:
-                print(f"[Render 16x9] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
-                subprocess.run([
+                res_desc = "3840x2160 4K" if render_scale == 2 else "1920x1080"
+                print(f"[Render {res_desc} @ {fps}fps] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
+                render_cmd = [
                     str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),
                     f"--props={props_file}",
                     f"--browser-executable={CHROME_PATH}",
-                    "--codec=h264", "--crf=17", "--pixel-format=yuv420p",
-                ], cwd=str(RUNTIME_DIR), check=True)
+                    "--codec=h264", "--pixel-format=yuv420p",
+                    "--hardware-acceleration=if-possible",
+                ]
+                if render_scale == 2:
+                    render_cmd.extend(["--scale=2", "--video-bitrate=32M"])
+                else:
+                    render_cmd.append("--crf=17")
+                if args.concurrency:
+                    render_cmd.append(f"--concurrency={args.concurrency}")
+                subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
             else:
-                print(f"[Cache Hit 16x9] Chapter {c_num}/{total_ch} unchanged -> skipping render!")
+                print(f"[Cache Hit {spec_tag}] Chapter {c_num}/{total_ch} unchanged -> skipping render!")
 
             chap_mp4s.append(chap_mp4)
 
-        final_mp4 = out_dir / f"{slug}_16x9.mp4"
+        if render_scale == 2:
+            out_suffix = "4k60" if fps == 60 else f"4k_{fps}fps"
+        elif fps != 30:
+            out_suffix = f"16x9_{fps}fps"
+        else:
+            out_suffix = "16x9"
+        final_mp4 = out_dir / f"{slug}_{out_suffix}.mp4"
         if len(chap_mp4s) == 1:
             shutil.copy2(chap_mp4s[0], final_mp4)
         else:
             # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
             # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
-            concat_txt = cache_dir / f"concat_{slug}_16x9.txt"
+            concat_txt = cache_dir / f"concat_{slug}_{out_suffix}.txt"
             concat_txt.write_text("\n".join(f"file '{_ffmpeg_concat_escape(p)}'" for p in chap_mp4s) + "\n", encoding="utf-8")
             master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
             master_wav_all = cache_dir / f"master_{slug}_full.wav"
@@ -2291,7 +2453,7 @@ def main():
                 "-movflags", "+faststart", str(final_mp4)
             ], check=True)
 
-        print(f"==> Finished 16x9 Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
+        print(f"==> Finished {out_suffix} Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
     finally:
         # Clean temporary staged job assets inside skill runtime
         shutil.rmtree(job_pub_dir, ignore_errors=True)

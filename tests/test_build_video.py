@@ -55,6 +55,52 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(bv.normalize_tts_text("$1,000万", lang="zh"), "1000 万美元")
         self.assertEqual(bv.normalize_tts_text("使用SwipeWipe和yt-dlp。", lang="zh"), "使用 Swipe Wipe 和 yt dlp。")
         self.assertEqual(bv.normalize_tts_text("macOS 和 iPhone", lang="zh"), "macOS 和 iPhone")
+        self.assertEqual(
+            bv.normalize_tts_text("用Next.js编辑SKILL.md提速3.2x，支持1920x1080。", lang="zh"),
+            "用 nextjs 编辑 skill 点 M D 提速 3.2 倍，支持 1920x1080。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("连接Supabase和FastAPI读取config.json和.env配置，兼容SaaS与LoRA与IDE", lang="zh"),
+            "连接 supabase 和 fastapi 读取 config 点 json 和点 env 配置，兼容 saas 与 lora 与 IDE",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("Edit SKILL.md and .env", lang="en"),
+            "Edit skill dot M D and dot env",
+        )
+
+    def test_coherent_scene_clause_grouping_and_join(self) -> None:
+        joined = bv._join_group_clauses(
+            ["大模型塞得下百万字，", "为什么还是会失忆？", "很多人以为变笨了。", "其实是缓存满了"],
+            resolved_lang="zh",
+        )
+        self.assertEqual(joined, "大模型塞得下百万字，为什么还是会失忆？很多人以为变笨了。其实是缓存满了。")
+
+        reg_mock = {
+            "default_voice": "hahaxiong",
+            "voices": {
+                "hahaxiong": {"default_preset": "chat", "presets": {"chat": {}, "mix": {}, "zh": {}}},
+                "female_01": {"default_preset": "mix", "presets": {"mix": {}}},
+            },
+        }
+        clauses_5 = [
+            {"display_text": "大模型明明塞得下百万字 Context，"},
+            {"display_text": "为什么聊到一半还是会突然失忆？"},
+            {"display_text": "很多人以为是模型变笨了。"},
+            {"display_text": "但扒开底层的注意力矩阵就会发现，"},
+            {"display_text": "真正吃空算力的罪魁祸首其实是 KV Cache。"},
+        ]
+        groups = bv._plan_scene_clause_groups(clauses_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0][0], [0, 1, 2, 3, 4])
+        self.assertEqual(groups[0][3], "chat")
+
+        mixed_voice_clauses = [
+            {"display_text": "第一句主讲，"},
+            {"display_text": "第二句还是主讲。"},
+            {"display_text": "第三句切换副播提问？", "voice": "female_01"},
+        ]
+        groups_mv = bv._plan_scene_clause_groups(mixed_voice_clauses, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        self.assertEqual([g[0] for g in groups_mv], [[0, 1], [2]])
 
     def test_compute_semantic_pause_ms_simplified_and_traditional(self) -> None:
         for q in ("为什么差这么多。", "这真的有用吗。", "怎么会这样", "為什麼差這麼多。"):
