@@ -3,6 +3,8 @@ runtime/node_modules/
 runtime/dist/
 runtime/build/
 runtime/public/job_*/
+runtime/public/preview_*/
+runtime/public/preview_active.json
 
 # Python & OS caches
 __pycache__/

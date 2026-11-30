@@ -5546,9 +5546,12 @@ export const StudioVideo: React.FC<{
       {/* Data-Driven 31-Primitive Scene Router + Universal Stepper/Thesis Header + Silky Stage Transition */}
       {payload.scenes.map((sc) => {
         const fromF = Math.round(sc.start * fps);
-        const durF = Math.max(1, Math.round((sc.end - sc.start) * fps));
+        const endF = Math.round(sc.end * fps);
+        const durF = Math.max(1, endF - fromF);
+        const leadCaption = (sc.clauses?.[0]?.displayText || '').slice(0, 16);
+        const seqTrackName = `${sc.id} [${sc.primitive}]${leadCaption ? ` ${leadCaption}` : ''}`;
         return (
-          <Sequence key={sc.id} from={fromF} durationInFrames={durF}>
+          <Sequence key={sc.id} name={seqTrackName} from={fromF} durationInFrames={durF}>
             <SceneStageTransition durationInFrames={durF}>
               <SceneThesisHeader scene={sc} />
               {sc.primitive === 'chapter_card' && <PrimitiveChapterCard scene={sc} />}

@@ -69,24 +69,40 @@ Key authoring rules for **3~15 Minute Long Videos**:
     --lint-only
   ```
 
-### Step 3: Run Master Build Engine (Audio + Alignment + Capture + Render + Stitch)
-Run [build_video.py](./scripts/build_video.py) with full local permissions (Metal GPU for `Qwen3-ForcedAligner`, localhost `9880` VoiceClone API, and the system Chrome renderer):
+### Step 3: Three-Stage Progressive Preview & Master Export Engine
+Run [build_video.py](./scripts/build_video.py) with full local permissions (Metal GPU for `Qwen3-ForcedAligner`, localhost `9880` VoiceClone API, and the system Chrome renderer).
 
-- **Mode A — Multi-Voice Cloned Voice (Default `hahaxiong`, or `--voice female_01` via `/Users/hahaxiong/Toos/VoiceClone/voices/registry.json` on `127.0.0.1:9880`)**:
+Unless the user explicitly asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in `Remotion Studio` (`StudioFullPreview` at `http://localhost:3310`) before encoding long H.264 MP4s**:
+
+- **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, `< 2s`, zero TTS/GPU)**:
+  Estimates clause durations at `~345 CPM` + semantic pauses and opens/hot-reloads full-video timeline in `Remotion Studio` with named chapter & scene subtitle tracks:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice hahaxiong
+    --dry-preview
   ```
-- **Mode B — Raw Human Voice Recording Passthrough (`.wav/.m4a`)**:
+- **Stage 3B — Full Real-Voice & 60fps Capture Browser Preview (`--preview`, `~1 min`, skips MP4 encoding)**:
+  Synthesizes cloned voiceover + Qwen3 alignment + `60fps` Chrome web captures + `.srt`, stages assets into `runtime/public/preview_<slug>/`, and launches/hot-reloads `Remotion Studio` (`http://localhost:3310`) for full-video review. Re-running `--preview` while `Remotion Studio` is open hot-reloads edits in `< 2s`!
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice-file ./my_raw_recording.m4a
+    --voice hahaxiong \
+    --preview
+  ```
+  *(Pass `--no-open` to start the preview server without opening a new browser window, or `--no-studio` to only stage/refresh preview JSON & assets on disk.)*
+- **Stage 3C — Final Master MP4 Export (`--export` or default, 100% cache reuse after `--preview`)**:
+  Once approved, run with `--export` (or Mode B `--voice-file ./my_raw_recording.m4a`) to render chapters and stitch losslessly:
+  ```bash
+  /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
+    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+    --project ./video_project.json \
+    --out-dir ./video_output \
+    --voice hahaxiong \
+    --export
   ```
 
 > **Incremental Fast Rebuild**: `build_video.py` caches every clause WAV, forced-alignment JSON, and rendered chapter MP4 by SHA-256 content hash inside `./video_output/.vstudio_cache/`. Revising one sentence in a 10-minute video only re-synthesizes that single clause and re-renders that single chapter (`~15s`), then stitches all chapters losslessly via `ffmpeg -f concat -c copy` in `<0.5s`!

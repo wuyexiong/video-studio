@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import urllib.error
@@ -1637,18 +1638,316 @@ def compute_voice_waveform_frames(wav_path: str, fps: int = 30, n_bars: int = 16
     return [[round(float(v), 3) for v in row] for row in smoothed]
 
 
+def compute_synthetic_waveform_frames(
+    captions: list[dict],
+    chapter_dur: float,
+    fps: int = 30,
+    n_bars: int = 16,
+) -> list[list[float]]:
+    """Generate natural rhythmic waveform bars during active caption spans for instant --dry-preview."""
+    total_frames = max(1, int(np.ceil(max(0.2, chapter_dur) * fps)))
+    out: list[list[float]] = []
+    center_idx = (n_bars - 1) / 2.0
+    spatial_env = [
+        round(float(0.35 + 0.65 * np.exp(-(((b - center_idx) / max(1.0, n_bars * 0.34)) ** 2))), 3)
+        for b in range(n_bars)
+    ]
+    for f_i in range(total_frames):
+        t = (f_i + 0.5) / float(fps)
+        speaking = any((cap["start"] <= t <= cap["end"]) for cap in captions)
+        if not speaking:
+            out.append([0.0] * n_bars)
+            continue
+        pulse = 0.55 + 0.32 * float(np.sin(t * 17.5)) + 0.13 * float(np.cos(t * 29.0))
+        out.append([round(float(np.clip(w * pulse, 0.08, 0.96)), 3) for w in spatial_env])
+    return out
+
+
+def build_chapters_dry_preview_mode(
+    proj: dict,
+    speed_default: float = 1.06,
+    fps: int = 30,
+) -> list[dict]:
+    """
+    Gate 1 (--dry-preview): Instant (<1s) zero-TTS, zero-GPU silent layout & pacing preview.
+    Estimates spoken clause durations at ~345 CPM scaled by speed_factor plus exact 3-tier semantic pauses.
+    """
+    chapters_in = proj.get("chapters", [])
+    default_voice = (proj.get("default_voice") or proj.get("voice") or "hahaxiong").strip()
+    chapters_out = []
+    global_offset = 0.0
+
+    for ch_idx, ch in enumerate(chapters_in):
+        cur = 0.0
+        scenes_payload = []
+        captions_payload = []
+        scenes_in = ch.get("scenes", [])
+
+        for s_idx, sc in enumerate(scenes_in):
+            sc_start = cur if s_idx > 0 else 0.0
+            sc_voice = sc.get("voice") or ch.get("voice") or default_voice
+            preset = sc.get("preset") or proj.get("default_preset", "mix")
+            speed = float(sc.get("speed") or speed_default)
+            est_cpm = max(180.0, 345.0 * (speed / 1.08))
+            clauses_in = sc.get("clauses", [])
+            clauses_out = []
+
+            for c_idx, cl in enumerate(clauses_in):
+                tts_txt = (cl.get("tts_text") or cl["display_text"]).strip()
+                disp_txt = cl["display_text"]
+                n_u = max(1, count_units(tts_txt))
+                c_dur = round(max(0.85, (n_u / est_cpm) * 60.0), 3)
+
+                tokens = re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+", disp_txt) or [disp_txt]
+                step_t = c_dur / float(max(1, len(tokens)))
+                abs_chars = [
+                    {
+                        "text": tok,
+                        "start": round(cur + t_i * step_t, 3),
+                        "end": round(cur + (t_i + 1) * step_t, 3),
+                    }
+                    for t_i, tok in enumerate(tokens)
+                ]
+                c_start = round(cur, 3)
+                c_end = round(cur + c_dur, 3)
+                c_obj = {
+                    "sceneId": sc["id"],
+                    "clauseIndex": c_idx,
+                    "voice": sc_voice,
+                    "preset": preset,
+                    "displayText": disp_txt,
+                    "ttsText": tts_txt,
+                    "start": c_start,
+                    "end": c_end,
+                    "chars": abs_chars,
+                }
+                clauses_out.append(c_obj)
+                captions_payload.append(c_obj)
+                cur += c_dur
+
+                next_tts: str | None = None
+                if c_idx + 1 < len(clauses_in):
+                    next_cl = clauses_in[c_idx + 1]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+                elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
+                    next_cl = scenes_in[s_idx + 1]["clauses"][0]
+                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
+
+                is_sc_end = c_idx == len(clauses_in) - 1
+                is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
+                if cl.get("pause_after_ms") is not None:
+                    gap_ms = int(cl["pause_after_ms"])
+                else:
+                    gap_ms = compute_semantic_pause_ms(
+                        tts_txt=tts_txt,
+                        next_tts_txt=next_tts,
+                        is_scene_end=is_sc_end,
+                        is_chapter_end=is_ch_end,
+                        scene_pause_override=sc.get("pause_after_ms"),
+                        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
+                        multi_chapter=len(chapters_in) > 1,
+                    )
+                cur += gap_ms / 1000.0
+
+            sc_end = round(max(sc_start + 0.5, cur), 3)
+            scenes_payload.append({
+                "id": sc["id"],
+                "primitive": sc["primitive"],
+                "start": round(sc_start, 3),
+                "end": sc_end,
+                "duration": round(sc_end - sc_start, 3),
+                "clauses": clauses_out,
+                "data": sc.get("data", {}),
+            })
+
+        ch_dur = round(max(1.0, cur), 3)
+        if scenes_payload:
+            scenes_payload[-1]["end"] = ch_dur
+            scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
+
+        chapters_out.append({
+            "chapterIndex": ch_idx + 1,
+            "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
+            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterDurationSec": ch_dur,
+            "audioAbsPath": "",
+            "scenes": scenes_payload,
+            "captions": captions_payload,
+        })
+        global_offset += ch_dur
+
+    for ch_o in chapters_out:
+        ch_o["globalTotalDurationSec"] = round(global_offset, 3)
+    return chapters_out
+
+
+def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def atomic_write_json(target_path: Path, data: dict) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = target_path.with_suffix(f".{os.getpid()}.tmp.json")
+    tmp_p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_p.replace(target_path)
+
+
+def print_chapter_timeline_summary(chapters: list[dict], mode_label: str) -> None:
+    if not chapters:
+        return
+    tot = chapters[0].get("globalTotalDurationSec", 0.0)
+    tot_mm, tot_ss = divmod(int(round(tot)), 60)
+    print(f"\n==> [{mode_label}] Timeline Ready — Total: {tot_mm:02d}:{tot_ss:02d} ({tot:.2f}s, {len(chapters)} chapters)")
+    for ch in chapters:
+        st = float(ch["chapterStartOffsetSec"])
+        dur = float(ch["chapterDurationSec"])
+        mm, ss = divmod(int(st), 60)
+        n_sc = len(ch.get("scenes", []))
+        print(f"    Ch {ch['chapterIndex']:02d} | {mm:02d}:{ss:02d} ({st:6.2f}s – {st + dur:6.2f}s) | {n_sc:2d} scenes | {ch['chapterTitle']}")
+
+
+def stage_preview_bundle(
+    proj: dict,
+    proj_dir: Path,
+    out_dir: Path,
+    chapters: list[dict],
+    slug: str,
+    fps: int,
+    mode_name: str,
+) -> Path:
+    """
+    Persistently stage chapter WAVs & visual media into runtime/public/preview_<slug>/
+    and atomically update both <out_dir>/preview_<slug>_props.json and runtime/public/preview_active.json
+    so Remotion Studio previews all chapters seamlessly and hot-reloads in <1s on subsequent edits!
+    """
+    preview_rel = f"preview_{slug}"
+    preview_pub_dir = RUNTIME_DIR / "public" / preview_rel
+    preview_pub_dir.mkdir(parents=True, exist_ok=True)
+
+    total_ch = len(chapters)
+    all_ch_durs = [c_item["chapterDurationSec"] for c_item in chapters]
+    chapter_payloads: list[dict] = []
+
+    for ch in chapters:
+        c_num = ch["chapterIndex"]
+        audio_abs = ch.get("audioAbsPath", "")
+        audio_rel_path = ""
+        if audio_abs and Path(audio_abs).is_file():
+            audio_name = f"chap_{c_num:02d}.wav"
+            dst_wav = preview_pub_dir / audio_name
+            shutil.copy2(audio_abs, dst_wav)
+            audio_rel_path = f"{preview_rel}/{audio_name}"
+            waveform_frames = compute_voice_waveform_frames(audio_abs, fps=fps, n_bars=16)
+        else:
+            waveform_frames = compute_synthetic_waveform_frames(
+                ch.get("captions", []), ch["chapterDurationSec"], fps=fps, n_bars=16
+            )
+
+        staged_scenes = json.loads(json.dumps(ch["scenes"]))
+        for sc in staged_scenes:
+            d = sc.get("data", {})
+            for field in ("videoFile", "avatarFile", "imageFile"):
+                raw_ref = d.get(field)
+                if not raw_ref:
+                    continue
+                src_f = (proj_dir / raw_ref).resolve()
+                if src_f.is_file():
+                    dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
+                    shutil.copy2(src_f, preview_pub_dir / dst_name)
+                    d[field] = f"{preview_rel}/{dst_name}"
+                else:
+                    # Graceful placeholder during --dry-preview before Chrome captures run
+                    d[field] = ""
+                    if field == "videoFile" and not d.get("placeholderLabel"):
+                        d["placeholderLabel"] = f"Preview Pending Capture · {Path(raw_ref).name}"
+
+        chapter_payloads.append({
+            "fps": fps,
+            "chapterIndex": c_num,
+            "totalChapters": total_ch,
+            "chapterTitle": ch["chapterTitle"],
+            "chapterStartOffsetSec": ch["chapterStartOffsetSec"],
+            "chapterDurationSec": ch["chapterDurationSec"],
+            "globalTotalDurationSec": ch["globalTotalDurationSec"],
+            "chapterDurationsSec": all_ch_durs,
+            "audioFile": audio_rel_path,
+            "showWaveform": bool(proj.get("show_waveform", True)),
+            "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
+            "waveform": waveform_frames,
+            "scenes": staged_scenes,
+            "captions": ch["captions"],
+        })
+
+    full_bundle = {
+        "slug": slug,
+        "projectTitle": proj.get("title", slug),
+        "mode": mode_name,
+        "chapters": chapter_payloads,
+        "payload": chapter_payloads[0] if chapter_payloads else {},
+    }
+
+    preview_props_path = out_dir / f"preview_{slug}_props.json"
+    active_pub_json = RUNTIME_DIR / "public" / "preview_active.json"
+    atomic_write_json(preview_props_path, full_bundle)
+    atomic_write_json(active_pub_json, full_bundle)
+    return preview_props_path
+
+
+def launch_or_refresh_studio(
+    preview_props_path: Path,
+    port: int = 3310,
+    no_studio: bool = False,
+    no_open: bool = False,
+) -> None:
+    url = f"http://localhost:{port}"
+    if no_studio:
+        print(f"==> [Preview Staged] Props written to: {preview_props_path}")
+        print(f"    To inspect interactively: {REMOTION_BIN} studio src/index.ts --port={port} --props={preview_props_path}")
+        return
+
+    if is_port_listening(port):
+        print(f"==> [Live Reload] Remotion Studio is already running at {url}!")
+        print("    Updated preview props & assets in-place — your open browser tab has hot-reloaded automatically.")
+        return
+
+    cmd = [
+        str(REMOTION_BIN),
+        "studio",
+        "src/index.ts",
+        f"--port={port}",
+        f"--props={preview_props_path}",
+    ]
+    if no_open:
+        cmd.append("--no-open")
+    print(f"==> Starting Remotion Studio full-video preview at {url} (Ctrl+C to stop)...")
+    subprocess.run(cmd, cwd=str(RUNTIME_DIR), check=True)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen)")
+    parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Real-Time Studio Preview)")
     parser.add_argument("--project", required=True, help="Path to video_project.json")
-    parser.add_argument("--out-dir", required=True, help="Output directory for MP4 and SRT")
+    parser.add_argument("--out-dir", required=True, help="Output directory for MP4, SRT, and preview props")
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. hahaxiong, female_01, 女声)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
     parser.add_argument("--lint-only", action="store_true")
     parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
+    parser.add_argument("--dry-preview", action="store_true", help="Gate 1 (<2s): Silent layout & pacing preview in Remotion Studio (skips TTS, captures & MP4 render)")
+    parser.add_argument("--preview", action="store_true", help="Gate 2 (~1m): Synthesize voice + align + capture web streams, then preview full video in Remotion Studio without MP4 encoding")
+    parser.add_argument("--export", action="store_true", help="Gate 3: Render & losslessly stitch final 16:9 MP4 master (default when --dry-preview/--preview are omitted)")
+    parser.add_argument("--preview-port", type=int, default=3310, help="Local port for Remotion Studio preview server (default: 3310)")
+    parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
+    parser.add_argument("--no-open", action="store_true", help="Start Remotion Studio server without auto-opening a browser window")
     parser.add_argument("--force-render", action="store_true")
     args = parser.parse_args()
+
+    if args.dry_preview and args.preview:
+        raise ValueError("Choose either --dry-preview (silent fast layout check) or --preview (full voice+capture preview), not both.")
 
     proj_path = Path(args.project).resolve()
     proj_dir = proj_path.parent
@@ -1665,10 +1964,32 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / ".vstudio_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Synthesize & align chapters FIRST so dynamic web captures can match exact spoken scene durations!
+    slug = proj.get("slug", proj_path.stem)
     speed = args.speed or float(proj.get("speed_factor", 1.06))
     fps = int(proj.get("fps", 30))
+
+    # Gate 1: Instant Silent Layout & Pacing Preview (--dry-preview)
+    if args.dry_preview:
+        chapters = build_chapters_dry_preview_mode(proj, speed_default=speed, fps=fps)
+        print_chapter_timeline_summary(chapters, "DRY-PREVIEW (Silent Layout Check)")
+        preview_props_path = stage_preview_bundle(
+            proj=proj,
+            proj_dir=proj_dir,
+            out_dir=out_dir,
+            chapters=chapters,
+            slug=slug,
+            fps=fps,
+            mode_name="dry-preview",
+        )
+        launch_or_refresh_studio(
+            preview_props_path=preview_props_path,
+            port=args.preview_port,
+            no_studio=args.no_studio,
+            no_open=args.no_open,
+        )
+        return
+
+    # 1. Synthesize & align chapters FIRST so dynamic web captures can match exact spoken scene durations!
     voice_file = args.voice_file or proj.get("raw_voice_path")
     if voice_file or proj.get("voice_mode") == "passthrough":
         if not voice_file:
@@ -1699,8 +2020,27 @@ def main():
             spec_tmp.write_text(spec_json, encoding="utf-8")
             subprocess.run(["node", str(CAPTURE_SCRIPT), "--spec", str(spec_tmp)], check=True)
 
-    slug = proj.get("slug", proj_path.stem)
     export_srt(chapters, out_dir / f"{slug}.srt")
+
+    # Gate 2: Full Audio + Captures Real-Time Browser Preview (--preview, zero MP4 encoding wait!)
+    if args.preview and not args.export:
+        print_chapter_timeline_summary(chapters, "FULL PREVIEW (Real Voice + 60fps Captures)")
+        preview_props_path = stage_preview_bundle(
+            proj=proj,
+            proj_dir=proj_dir,
+            out_dir=out_dir,
+            chapters=chapters,
+            slug=slug,
+            fps=fps,
+            mode_name="preview",
+        )
+        launch_or_refresh_studio(
+            preview_props_path=preview_props_path,
+            port=args.preview_port,
+            no_studio=args.no_studio,
+            no_open=args.no_open,
+        )
+        return
 
     # 3. Stage media into runtime/public/job_<slug>/ & render each chapter chunk in 16:9 (1920x1080)
     job_rel = f"job_{slug}"
