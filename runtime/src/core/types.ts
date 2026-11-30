@@ -60,14 +60,16 @@ export interface ClauseTiming {
   chars: CharTiming[];
 }
 
-export interface StudioScene {
+export type SceneDataPayload = Record<string, any>;
+
+export interface StudioScene<P extends PrimitiveType = PrimitiveType> {
   id: string;
-  primitive: PrimitiveType;
+  primitive: P;
   start: number; // chapter-relative seconds
   end: number;
   duration: number;
   clauses: ClauseTiming[];
-  data: Record<string, any>;
+  data: SceneDataPayload;
 }
 
 export interface ChapterRenderPayload {
@@ -79,6 +81,7 @@ export interface ChapterRenderPayload {
   chapterDurationSec: number;
   globalTotalDurationSec: number;
   chapterDurationsSec?: number[];
+  chapterFlexWeights?: number[];
   audioFile: string; // filename inside runtime/public/render_job/
   showWaveform?: boolean;
   subtitleFontSize?: number;

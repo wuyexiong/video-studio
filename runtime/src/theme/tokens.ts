@@ -1,6 +1,17 @@
 import designTokens from '../../../resources/design_tokens.json';
 
-export type Tone = 'neutral' | 'amber' | 'emerald' | 'coral';
+export type Tone = 'neutral' | 'amber' | 'emerald' | 'coral' | 'slate' | 'violet';
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const clean = String(hex || '#000000').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(0, 0, 0, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 export const TOKENS = {
   canvas: designTokens.canvas,
@@ -16,21 +27,27 @@ export const TOKENS = {
   inkSecondary: designTokens.ink_secondary,
   inkMuted: designTokens.ink_muted,
   amber: designTokens.amber_brand,
-  amberSoft: 'rgba(254, 138, 0, 0.14)',
-  amberBorder: 'rgba(254, 138, 0, 0.50)',
+  amberSoft: hexToRgba(designTokens.amber_brand, 0.14),
+  amberBorder: hexToRgba(designTokens.amber_brand, 0.5),
   emerald: designTokens.emerald_allow,
   emeraldMint: designTokens.emerald_mint,
   emeraldNeon: designTokens.emerald_stamp,
-  emeraldSoft: 'rgba(19, 159, 107, 0.15)',
-  emeraldBorder: 'rgba(23, 183, 166, 0.48)',
+  emeraldSoft: hexToRgba(designTokens.emerald_allow, 0.15),
+  emeraldBorder: hexToRgba(designTokens.emerald_mint, 0.48),
   coral: designTokens.coral_risk,
-  coralSoft: 'rgba(224, 85, 73, 0.14)',
-  coralBorder: 'rgba(224, 85, 73, 0.48)',
+  coralSoft: hexToRgba(designTokens.coral_risk, 0.14),
+  coralBorder: hexToRgba(designTokens.coral_risk, 0.48),
   slate: designTokens.slate_complement,
   slateLight: '#93B0D8',
   slateFill: designTokens.slate_fill,
+  slateBorder: hexToRgba(designTokens.slate_complement, 0.48),
   violet: designTokens.violet_role,
-  subtitleBg: 'rgba(9, 9, 9, 0.94)',
+  violetSoft: hexToRgba(designTokens.violet_role, 0.15),
+  violetBorder: hexToRgba(designTokens.violet_role, 0.48),
+  subtitleBg: hexToRgba(designTokens.subtitle_capsule, 0.94),
+  subtitleFontSizeDefault: designTokens.subtitle_font_size_px,
+  showWaveformDefault: designTokens.show_waveform,
+  segmentedTopBarDefault: designTokens.segmented_chapter_top_bar,
   fontSans:
     '"Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC", "Noto Sans TC", "PingFang SC", "PingFang TC", "Hiragino Sans GB", -apple-system, sans-serif',
   fontMono: '"JetBrains Mono", "SF Mono", "Menlo", "Noto Sans Mono CJK SC", ui-monospace, monospace',
@@ -54,6 +71,12 @@ export function tonePalette(tone: Tone = 'neutral') {
   }
   if (tone === 'coral') {
     return { fg: TOKENS.coral, bg: TOKENS.coralSoft, border: TOKENS.coralBorder };
+  }
+  if (tone === 'slate') {
+    return { fg: TOKENS.slateLight, bg: TOKENS.slateFill, border: TOKENS.slateBorder };
+  }
+  if (tone === 'violet') {
+    return { fg: TOKENS.violet, bg: TOKENS.violetSoft, border: TOKENS.violetBorder };
   }
   return { fg: TOKENS.ink, bg: TOKENS.card, border: TOKENS.border };
 }

@@ -62,6 +62,12 @@ from vstudio.linter import (
     audit_bilingual_prosody,
     lint_project,
 )
+from vstudio.schema_validator import (
+    PRIMITIVE_ALLOWED_KEYS,
+    PRIMITIVE_ALLOWED_MODES,
+    UNIVERSAL_HEADER_KEYS,
+    validate_scene_data_schema,
+)
 from vstudio.audio_guards import (
     onset_safe_trim_48k,
     _has_punct_between_tokens,
@@ -122,8 +128,11 @@ from vstudio.studio_daemon import (
     launch_or_refresh_studio,
 )
 from vstudio.exporter import (
+    build_chapter_render_cache_key,
     build_remotion_render_cmd,
     main,
+    quantize_chapter_flex_weights,
+    stage_scene_media_files,
 )
 
 __all__ = [
@@ -167,6 +176,10 @@ __all__ = [
     "_is_known_english_word",
     "audit_bilingual_prosody",
     "lint_project",
+    "PRIMITIVE_ALLOWED_KEYS",
+    "PRIMITIVE_ALLOWED_MODES",
+    "UNIVERSAL_HEADER_KEYS",
+    "validate_scene_data_schema",
     "ensure_tts_server",
     "onset_safe_trim_48k",
     "_has_punct_between_tokens",
@@ -219,6 +232,9 @@ __all__ = [
     "_kill_port_listeners",
     "stop_project_studio",
     "launch_or_refresh_studio",
+    "quantize_chapter_flex_weights",
+    "build_chapter_render_cache_key",
+    "stage_scene_media_files",
     "build_remotion_render_cmd",
     "main",
 ]

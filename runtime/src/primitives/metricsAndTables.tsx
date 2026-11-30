@@ -11,14 +11,26 @@ export const PrimitiveDotMatrixStat: React.FC<{ scene: StudioScene }> = ({ scene
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const d = scene.data || {};
-  const is100Grid = Number(d.totalDots) === 100;
-  const cols = Number(d.cols || (is100Grid ? 10 : 20));
-  const rows = Number(d.rows || 10);
-  const totalDots = cols * rows;
+  const rawTotal = Number(d.totalDots);
+  const hasExplicitTotal = Number.isFinite(rawTotal) && rawTotal > 0;
+  const cols = Number(
+    d.cols ||
+      (hasExplicitTotal
+        ? rawTotal <= 100
+          ? Math.max(5, Math.round(Math.sqrt(rawTotal)))
+          : 20
+        : 20)
+  );
+  const rows = Number(
+    d.rows ||
+      (hasExplicitTotal ? Math.max(1, Math.ceil(rawTotal / cols)) : 10)
+  );
+  const totalDots = hasExplicitTotal && !d.cols && !d.rows ? Math.round(rawTotal) : cols * rows;
   const cellSize = cols <= 12 ? 36 : 26;
   const cellGap = cols <= 12 ? 14 : 12;
-  const labelText = String(d.metricLabel || '');
-  const activeCount = Math.max(1, Math.min(totalDots, Number(d.highlightDots ?? 4)));
+  const labelText = String(d.metricLabel ?? d.statLabel ?? '');
+  const rawHighlight = d.highlightDots !== undefined ? Number(d.highlightDots) : 4;
+  const activeCount = Math.max(0, Math.min(totalDots, Number.isFinite(rawHighlight) ? rawHighlight : 4));
   const pal = tonePalette(d.tone || 'amber');
   const beat2 = getBeatFrame(scene, 1, fps, 0.35);
   const beat3 = getBeatFrame(scene, Math.min(2, scene.clauses.length - 1), fps, 0.62);
@@ -64,12 +76,14 @@ export const PrimitiveDotMatrixStat: React.FC<{ scene: StudioScene }> = ({ scene
               const r = Math.floor(idx / cols);
               const c = idx % cols;
               const diagDelay = (r + c) * 0.75;
-              const dotAppear = spring({ frame: frame - diagDelay, fps, config: SPRING_BOUNCE });
+              const dotElapsed = frame - diagDelay;
+              const dotAppear = dotElapsed >= 42 ? 1 : dotElapsed <= -2 ? 0 : spring({ frame: dotElapsed, fps, config: SPRING_BOUNCE });
               const shouldLight = idx >= litThresholdIdx;
               const lightOrder = Math.max(0, idx - litThresholdIdx);
               const lightFrame = 8 + (lightOrder / Math.max(1, activeCount)) * 24;
+              const lightElapsed = frame - lightFrame;
               const lightP = shouldLight
-                ? spring({ frame: frame - lightFrame, fps, config: SPRING_BOUNCE })
+                ? lightElapsed >= 42 ? 1 : lightElapsed <= -2 ? 0 : spring({ frame: lightElapsed, fps, config: SPRING_BOUNCE })
                 : 0;
               const pulse = shouldLight && frame > lightFrame + 12 ? 1 + Math.sin((frame + idx) / 15) * 0.06 : 1;
               const size = interpolate(lightP, [0, 1], [cols <= 12 ? 13 : 10, cols <= 12 ? 22 : 18]) * pulse;
@@ -113,7 +127,7 @@ export const PrimitiveDotMatrixStat: React.FC<{ scene: StudioScene }> = ({ scene
               whiteSpace: 'nowrap',
             }}
           >
-            {formatRollingMetric(String(d.metricValue || '0.2%'), countProgress)}
+            {formatRollingMetric(String(d.metricValue ?? d.statValue ?? '0.2%'), countProgress)}
           </div>
           <div
             style={{
@@ -169,8 +183,8 @@ export const PrimitiveMatrixCompare: React.FC<{ scene: StudioScene }> = ({ scene
   const cols: Array<{ header: string; tone?: Tone; items: Array<{ title: string; detail?: string; badge?: string }> }> =
     Array.isArray(scene.data?.columns) ? scene.data.columns.slice(0, 3) : [];
   const customFocus: FocusTarget[] | undefined = scene.data?.clauseFocus;
-  const itemFocusMap: Array<[number, number] | null> | undefined = scene.data?.itemFocus;
-  const numClauses = Math.max(1, scene.clauses.length);
+  const itemFocusMap: Array<number | [number, number] | null> | undefined = scene.data?.itemFocus;
+  const numClauses = Math.max(1, (scene.clauses || []).length);
 
   const defaultColTarget = (c: number): FocusTarget => {
     if (Array.isArray(customFocus) && customFocus[c] !== undefined) return customFocus[c];
@@ -250,10 +264,18 @@ export const PrimitiveMatrixCompare: React.FC<{ scene: StudioScene }> = ({ scene
                 const itemP = settle(spring({ frame: frame - (cIdx * 6 + rIdx * 5 + 4), fps, config: SPRING_SILKY }));
                 const subFocusW = Array.isArray(itemFocusMap)
                   ? getSmoothClauseValue(scene, frame, fps, (c) => {
-                      const pair = itemFocusMap[c];
-                      if (!pair) return 1;
-                      if (pair[0] !== cIdx) return 1;
-                      return pair[1] === rIdx ? 1 : 0.58;
+                      const entry = itemFocusMap[c];
+                      if (entry === null || entry === undefined || entry === -1) return 1;
+                      if (typeof entry === 'number') {
+                        const activeCol = defaultColTarget(c);
+                        if (activeCol === 'overview' || activeCol === 'all') return entry === rIdx ? 1 : 0.58;
+                        return activeCol === cIdx ? (entry === rIdx ? 1 : 0.58) : 1;
+                      }
+                      if (Array.isArray(entry)) {
+                        if (entry[0] !== cIdx) return 1;
+                        return entry[1] === rIdx ? 1 : 0.58;
+                      }
+                      return 1;
                     })
                   : 1;
                 const itemActive = focusW > 0.5 && subFocusW > 0.8;
@@ -358,7 +380,7 @@ export const PrimitiveRankedBars: React.FC<{ scene: StudioScene }> = ({ scene })
             return 0.66;
           });
           const pal = tonePalette(b.tone || (idx === 0 ? 'amber' : 'neutral'));
-          const widthPct = Math.max(2, Math.min(100, b.pct)) * p;
+          const widthPct = Math.max(2, Math.min(100, Number(b.pct ?? 0))) * p;
           const barColor = pal.fg === TOKENS.ink ? '#8E8E98' : pal.fg;
           const slideX = p === 1 ? 8 * focusW : interpolate(p, [0, 1], [-18, 8 * focusW]);
 
@@ -376,9 +398,9 @@ export const PrimitiveRankedBars: React.FC<{ scene: StudioScene }> = ({ scene })
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-                <span style={{ fontSize: 25, fontWeight: 700, color: TOKENS.ink }}>{b.label}</span>
+                <span style={{ fontSize: 25, fontWeight: 700, color: TOKENS.ink }}>{b.label || ''}</span>
                 <span style={{ fontFamily: TOKENS.fontMono, fontSize: 25, fontWeight: 800, color: pal.fg }}>
-                  {formatRollingMetric(b.valueText, p)}
+                  {formatRollingMetric(b.valueText ?? '', p)}
                 </span>
               </div>
               <div style={{ height: 14, background: '#202022', borderRadius: 999, overflow: 'hidden', position: 'relative' }}>
@@ -425,7 +447,7 @@ export const PrimitiveRowPermissionTable: React.FC<{ scene: StudioScene }> = ({ 
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
-      <div style={{ width: 1520, display: 'flex', flexDirection: 'column', gap: 14, transform: `translateY(${d.topTitle || d.topPill ? 24 : -16}px)` }}>
+      <div style={{ width: 1520, display: 'flex', flexDirection: 'column', gap: 14, transform: `translateY(${d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0) ? 24 : -16}px)` }}>
         {/* Table Header Row */}
         <div
           style={{
@@ -551,13 +573,13 @@ export const PrimitiveAcronymTokenSlot: React.FC<{ scene: StudioScene }> = ({ sc
   const mode = d.mode || 'token_slot';
 
   if (mode === 'acronym_cards') {
-    const letters: Array<{ char: string; full: string; zh: string; stepClause?: number }> = Array.isArray(d.letters)
+    const letters: Array<{ char: string; full: string; zh: string; stepClause?: number; highlight?: boolean }> = Array.isArray(d.letters)
       ? d.letters
       : [
           { char: 'R', full: 'Reinforcement', zh: '強化', stepClause: 0 },
           { char: 'L', full: 'Learning', zh: '學習', stepClause: 0 },
-          { char: 'H', full: 'Human', zh: '人類', stepClause: 1 },
-          { char: 'F', full: 'Feedback', zh: '回饋', stepClause: 1 },
+          { char: 'H', full: 'Human', zh: '人類', stepClause: 1, highlight: true },
+          { char: 'F', full: 'Feedback', zh: '回饋', stepClause: 1, highlight: true },
         ];
 
     return (
@@ -566,7 +588,7 @@ export const PrimitiveAcronymTokenSlot: React.FC<{ scene: StudioScene }> = ({ sc
           {letters.map((lt, idx) => {
             const stF = (lt.stepClause ?? 0) === 0 ? idx * 5 : getBeatFrame(scene, lt.stepClause ?? 0, fps);
             const p = spring({ frame: frame - stF, fps, config: SPRING_SNAPPY });
-            const isHighlighted = idx >= letters.length - 2;
+            const isHighlighted = typeof lt.highlight === 'boolean' ? lt.highlight : letters.length === 4 ? idx >= 2 : idx === 0;
             return (
               <div
                 key={idx}
@@ -660,7 +682,7 @@ export const PrimitiveAcronymTokenSlot: React.FC<{ scene: StudioScene }> = ({ sc
         <div style={{ display: 'flex', alignItems: 'center', gap: 56, opacity: probP }}>
           <div style={{ width: 240, padding: '22px', borderRadius: 16, background: '#212125', border: `1.5px solid ${TOKENS.amberBorder}`, textAlign: 'center' }}>
             <div style={{ fontFamily: TOKENS.fontMono, fontSize: 20, fontWeight: 800, color: TOKENS.amber, marginBottom: 8 }}>
-              parameters.bin
+              {d.paramTitle || 'parameters.bin'}
             </div>
             <div style={{ fontFamily: TOKENS.fontMono, fontSize: 15, color: TOKENS.inkMuted, lineHeight: 1.5 }}>
               0.418 -0.102 0.891<br />

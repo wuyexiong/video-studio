@@ -1,7 +1,7 @@
 import React from 'react';
 import { AbsoluteFill, Easing, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { SPRING_PUZZLE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, settle, tonePalette } from '../theme/tokens';
-import { FocusTarget, resolveFocusedTarget, getSmoothClauseValue, getBeatFrame } from '../core/motion';
+import { FocusTarget, resolveFocusedTarget, getSmoothClauseValue, getBeatFrame, safeStaticSrc } from '../core/motion';
 import type { StudioScene } from '../core/types';
 import { SynergyPuzzleExtendedModes } from './extendedModes';
 
@@ -19,7 +19,9 @@ export const PrimitiveChapterCard: React.FC<{ scene: StudioScene }> = ({ scene }
   const pEnter = spring({ frame: frame - getBeatFrame(scene, Math.min(2, scene.clauses.length - 1), fps, 0.55), fps, config: SPRING_SNAPPY });
 
   if (d.heroUnderlineMode) {
+    const heroPal = tonePalette(d.tone || 'amber');
     const targetPct = Number(d.underlineWidthPct ?? 76);
+    const subP = scene.clauses.length > 1 ? t2 : t1;
     const underlinePct = interpolate(frame, [3, 28], [0, targetPct], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
@@ -47,7 +49,7 @@ export const PrimitiveChapterCard: React.FC<{ scene: StudioScene }> = ({ scene }
                 marginTop: 14,
                 height: 10,
                 width: `${underlinePct.toFixed(2)}%`,
-                background: TOKENS.amber,
+                background: heroPal.fg,
                 borderRadius: 999,
               }}
             />
@@ -58,8 +60,8 @@ export const PrimitiveChapterCard: React.FC<{ scene: StudioScene }> = ({ scene }
                 fontSize: 38,
                 fontWeight: 700,
                 color: TOKENS.inkSecondary,
-                opacity: t2,
-                transform: `translateY(${interpolate(t2, [0, 1], [14, 0])}px)`,
+                opacity: subP,
+                transform: `translateY(${interpolate(subP, [0, 1], [14, 0])}px)`,
               }}
             >
               {d.subheadline}
@@ -73,9 +75,9 @@ export const PrimitiveChapterCard: React.FC<{ scene: StudioScene }> = ({ scene }
                   style={{
                     padding: '12px 26px',
                     borderRadius: 14,
-                    background: i === 0 ? TOKENS.amberSoft : TOKENS.card,
-                    border: `1.5px solid ${i === 0 ? TOKENS.amberBorder : TOKENS.border}`,
-                    color: i === 0 ? TOKENS.amber : TOKENS.ink,
+                    background: i === 0 ? heroPal.bg : TOKENS.card,
+                    border: `1.5px solid ${i === 0 ? heroPal.border : TOKENS.border}`,
+                    color: i === 0 ? heroPal.fg : TOKENS.ink,
                     fontFamily: TOKENS.fontMono,
                     fontSize: 26,
                     fontWeight: 800,
@@ -243,7 +245,7 @@ export const PrimitivePersonaQuote: React.FC<{ scene: StudioScene }> = ({ scene 
             >
               {d.avatarFile ? (
                 <Img
-                  src={staticFile(d.avatarFile)}
+                  src={safeStaticSrc(d.avatarFile)}
                   style={{
                     width: '100%',
                     height: '100%',
@@ -396,8 +398,8 @@ export const PrimitiveEvidenceClip: React.FC<{ scene: StudioScene }> = ({ scene 
             color: '#111113',
             marginBottom: 22,
             lineHeight: 1.28,
-            borderLeft: titleFocusW > 0.05 ? `5px solid rgba(217, 119, 6, ${titleFocusW.toFixed(3)})` : 'none',
-            paddingLeft: titleFocusW > 0.05 ? `${Math.round(14 * titleFocusW)}px` : 0,
+            borderLeft: hasTitleIntroBeat ? `5px solid rgba(254, 138, 0, ${titleFocusW.toFixed(3)})` : 'none',
+            paddingLeft: hasTitleIntroBeat ? 16 : 0,
           }}
         >
           {d.docTitle || ''}
@@ -413,18 +415,20 @@ export const PrimitiveEvidenceClip: React.FC<{ scene: StudioScene }> = ({ scene 
               easing: Easing.out(Easing.cubic),
             });
 
-            const focusW = getSmoothClauseValue(scene, frame, fps, (c) => {
+            const rawFocusW = getSmoothClauseValue(scene, frame, fps, (c) => {
               const t = resolveFocusedTarget(c, numClauses, excerpts.length, customFocus);
-              return t === i ? 1 : 0;
+              return t === 'all' || t === i ? 1 : 0;
             });
+            const pinnedW = ex.highlight ? 0.55 : 0;
+            const focusW = Math.max(pinnedW, rawFocusW);
             const visW = getSmoothClauseValue(scene, frame, fps, (c) => {
               const t = resolveFocusedTarget(c, numClauses, excerpts.length, customFocus);
-              if (t === i) return 1;
-              if (t === 'overview') return 0.72;
+              if (t === 'all' || t === i || ex.highlight) return 1;
+              if (t === 'overview') return 0.78;
               if (typeof t === 'number' && i < t) return 0.54;
               return 0.36;
             });
-            const slideX = 8 * focusW;
+            const slideX = 8 * rawFocusW;
 
             return (
               <div
@@ -436,16 +440,16 @@ export const PrimitiveEvidenceClip: React.FC<{ scene: StudioScene }> = ({ scene 
                   fontWeight: focusW > 0.5 ? 700 : 500,
                   background:
                     focusW > 0.02
-                      ? `linear-gradient(90deg, rgba(245, 158, 11, ${(0.34 * focusW).toFixed(3)}) ${(hiSweep * 100).toFixed(1)}%, rgba(0,0,0,0.02) ${(hiSweep * 100).toFixed(1)}%)`
+                      ? `linear-gradient(90deg, rgba(254, 138, 0, ${(0.32 * focusW).toFixed(3)}) ${(ex.highlight && rawFocusW < 0.1 ? 100 : hiSweep * 100).toFixed(1)}%, rgba(0,0,0,0.02) ${(ex.highlight && rawFocusW < 0.1 ? 100 : hiSweep * 100).toFixed(1)}%)`
                       : 'transparent',
-                  borderLeft: `4px solid rgba(217, 119, 6, ${focusW.toFixed(3)})`,
+                  borderLeft: `4px solid rgba(254, 138, 0, ${focusW.toFixed(3)})`,
                   padding: '8px 14px',
                   borderRadius: 8,
                   opacity: appearP * visW,
                   transform: slideX < 0.05 ? 'none' : `translate3d(${slideX.toFixed(2)}px, 0, 0)`,
                 }}
               >
-                {ex.text}
+                {ex.text || ''}
               </div>
             );
           })}
@@ -711,7 +715,7 @@ export const PrimitiveVignetteMetaphorStage: React.FC<{ scene: StudioScene }> = 
             gridTemplateColumns: '1fr auto 1.08fr',
             gap: 36,
             alignItems: 'center',
-            transform: `translateY(${d.topTitle || d.topPill ? 20 : -12}px)`,
+            transform: `translateY(${d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0) ? 20 : -12}px)`,
           }}
         >
           {/* Left Risk / Fragile Column (Flex stacked — zero overlap!) */}
@@ -879,7 +883,7 @@ export const PrimitiveVignetteMetaphorStage: React.FC<{ scene: StudioScene }> = 
           }}
         >
           <Img
-            src={staticFile(d.imageFile)}
+            src={safeStaticSrc(d.imageFile)}
             style={{
               width: '100%',
               height: '100%',

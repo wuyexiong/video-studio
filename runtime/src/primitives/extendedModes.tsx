@@ -286,6 +286,8 @@ export const SkillEditorLintCleanupMode: React.FC<{ scene: StudioScene }> = ({ s
                 <div
                   key={idx}
                   style={{
+                    maxHeight: collapsing ? `${(48 * rowScaleY).toFixed(1)}px` : 64,
+                    overflow: 'hidden',
                     padding: `${(9 * rowScaleY).toFixed(1)}px 28px`,
                     opacity: rowScaleY,
                     background: isRangeHighlighted

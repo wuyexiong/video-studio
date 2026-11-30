@@ -1,0 +1,425 @@
+#!/usr/bin/env node
+/**
+ * Zero-Network Closed-Loop Test Runner for `video-studio` Remotion Runtime:
+ * Bundles TypeScript/TSX in-memory via local `esbuild` with a deterministic Remotion frame harness,
+ * then executes `node:test` suites covering:
+ *  1. All 40 primitives extracted live from `references/primitives-catalog.md` (Zod strict schema + multi-frame SSR)
+ *  2. All 40 primitives + 16 extended sub-modes with empty `{}` data, empty clauses, and omitted `scene.duration`
+ *  3. P0/P1 regressions: `clauseFocus: -1`, `matrix_compare.itemFocus` (1D & 2D), `StudioVectorIcon` ("chart"),
+ *     `evidence_clip`/`terminal_code_live` `highlight: true`, `multi_perspective_ring` speaker isolation,
+ *     `spotlight_window_tour.focusSequence` smooth camera interpolation, token sync, and safe-area header stage.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUNTIME_DIR = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(RUNTIME_DIR, '..');
+const require = createRequire(path.join(RUNTIME_DIR, 'package.json'));
+
+const esbuild = require('esbuild');
+const React = require('react');
+const ReactDOMServer = require('react-dom/server');
+const realRemotion = require('remotion');
+const designTokens = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'resources/design_tokens.json'), 'utf-8'));
+
+// Deterministic frame state controlled per render call
+let mockState = { frame: 0, fps: 30, width: 1920, height: 1080, durationInFrames: 180 };
+
+const remotionHarnessModule = {
+  ...realRemotion,
+  useCurrentFrame: () => mockState.frame,
+  useVideoConfig: () => ({
+    fps: mockState.fps,
+    width: mockState.width,
+    height: mockState.height,
+    durationInFrames: mockState.durationInFrames,
+    id: 'TestComp',
+    defaultProps: {},
+    props: {},
+    defaultCodec: 'h264',
+  }),
+  staticFile: (p) => `/public/${String(p || '').replace(/^\//, '')}`,
+  AbsoluteFill: ({ children, style, ...rest }) =>
+    React.createElement('div', { 'data-remotion': 'AbsoluteFill', style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', ...style }, ...rest }, children),
+  Sequence: ({ children, from = 0, durationInFrames = Infinity, name }) => {
+    const localFrame = mockState.frame - from;
+    if (localFrame < 0 || localFrame >= durationInFrames) return null;
+    const prevFrame = mockState.frame;
+    const prevDur = mockState.durationInFrames;
+    mockState.frame = localFrame;
+    if (Number.isFinite(durationInFrames)) mockState.durationInFrames = durationInFrames;
+    try {
+      const html = ReactDOMServer.renderToStaticMarkup(React.createElement(React.Fragment, null, children));
+      return React.createElement('div', { 'data-sequence': name || '', dangerouslySetInnerHTML: { __html: html } });
+    } finally {
+      mockState.frame = prevFrame;
+      mockState.durationInFrames = prevDur;
+    }
+  },
+  Audio: ({ src }) => React.createElement('audio', { src }),
+  Img: ({ src, style, ...rest }) => React.createElement('img', { src, style, ...rest }),
+  OffthreadVideo: ({ src, style }) => React.createElement('video', { src, style }),
+};
+
+// Compile TypeScript runtime bundle once in memory (<150ms)
+const entryCode = `
+  export * from './src/StudioVideo';
+  export * from './src/core/schemas';
+  export * from './src/core/motion';
+  export * from './src/core/icons';
+  export * from './src/theme/tokens';
+`;
+
+const buildResult = await esbuild.build({
+  stdin: {
+    contents: entryCode,
+    resolveDir: RUNTIME_DIR,
+    sourcefile: 'test-entry.ts',
+    loader: 'ts',
+  },
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node20',
+  external: ['react', 'react-dom', 'zod', '__remotion_harness__'],
+  plugins: [
+    {
+      name: 'remotion-harness-redirect',
+      setup(build) {
+        build.onResolve({ filter: /^remotion$/ }, () => ({
+          path: '__remotion_harness__',
+          external: true,
+        }));
+      },
+    },
+  ],
+});
+
+const compiledJs = buildResult.outputFiles[0].text;
+const modExports = {};
+const modObj = { exports: modExports };
+const customRequire = (id) => {
+  if (id === '__remotion_harness__') return remotionHarnessModule;
+  return require(id);
+};
+const evaluator = new Function('exports', 'require', 'module', '__filename', '__dirname', compiledJs);
+evaluator(modExports, customRequire, modObj, path.join(RUNTIME_DIR, 'test-bundle.cjs'), RUNTIME_DIR);
+const runtime = modObj.exports;
+
+// Export schema keys helper when invoked with `--dump-schema-keys` (for Python <-> TS 1:1 parity test)
+if (process.argv.includes('--dump-schema-keys')) {
+  process.stdout.write(JSON.stringify(runtime.getAllowedTopLevelKeysByPrimitive(), null, 2));
+  process.exit(0);
+}
+
+function renderPayloadAtFrame(payload, frame, fps = 30) {
+  mockState = {
+    frame,
+    fps,
+    width: 1920,
+    height: 1080,
+    durationInFrames: Math.max(30, Math.round((payload.chapterDurationSec || 6) * fps)),
+  };
+  return ReactDOMServer.renderToStaticMarkup(React.createElement(runtime.StudioVideo, { payload }));
+}
+
+function makeTestPayload(sceneOverrides, chapterOverrides = {}) {
+  const defaultClauses = [
+    { sceneId: 's1', clauseIndex: 0, displayText: '第一拍核心痛点切入', ttsText: '第一拍核心痛点切入，', start: 0.0, end: 1.4, chars: [] },
+    { sceneId: 's1', clauseIndex: 1, displayText: '第二拍展开机制细节', ttsText: '第二拍展开机制细节，', start: 1.6, end: 3.1, chars: [] },
+    { sceneId: 's1', clauseIndex: 2, displayText: '第三拍给出量化结论', ttsText: '第三拍给出量化结论。', start: 3.3, end: 4.8, chars: [] },
+  ];
+  const scene = {
+    id: 's1',
+    primitive: 'chapter_card',
+    start: 0,
+    end: 5.2,
+    duration: 5.2,
+    clauses: defaultClauses,
+    data: {},
+    ...sceneOverrides,
+  };
+  return {
+    fps: 30,
+    chapterIndex: 1,
+    totalChapters: 2,
+    chapterTitle: '测试章节',
+    chapterStartOffsetSec: 0,
+    chapterDurationSec: 5.2,
+    globalTotalDurationSec: 10.4,
+    chapterFlexWeights: [12, 12],
+    audioFile: 'job_test/chap_01.wav',
+    showWaveform: true,
+    subtitleFontSize: 56,
+    waveform: Array.from({ length: 160 }, (_, i) => Array.from({ length: 16 }, (__, b) => ((i + b) % 10) / 10)),
+    scenes: [scene],
+    captions: Array.isArray(scene.clauses) ? scene.clauses : [],
+    ...chapterOverrides,
+  };
+}
+
+function parseCatalogExamples() {
+  const md = fs.readFileSync(path.join(REPO_ROOT, 'references/primitives-catalog.md'), 'utf-8');
+  const blocks = new Map();
+  const lines = md.split('\n');
+  let curPrim = null;
+  let inJson = false;
+  let jsonBuf = [];
+
+  for (const line of lines) {
+    const hdr = line.match(/^###\s+.*?`([a-z0-9_]+)`/);
+    if (hdr) {
+      curPrim = hdr[1];
+      inJson = false;
+      jsonBuf = [];
+      continue;
+    }
+    if (curPrim && line.trim().startsWith('```json')) {
+      inJson = true;
+      jsonBuf = [];
+      continue;
+    }
+    if (curPrim && inJson && line.trim().startsWith('```')) {
+      inJson = false;
+      const wrapped = `{\n${jsonBuf.join('\n')}\n}`;
+      const parsed = JSON.parse(wrapped);
+      blocks.set(curPrim, parsed.data || {});
+      curPrim = null;
+      continue;
+    }
+    if (inJson) {
+      jsonBuf.push(line);
+    }
+  }
+  return blocks;
+}
+
+function assertCleanRenderedHtml(html, label) {
+  assert.ok(html && html.length > 80, `${label}: expected non-empty rendered markup`);
+  assert.ok(!html.includes('NaN'), `${label}: rendered HTML contains NaN!\n${html.slice(0, 600)}`);
+  assert.ok(!/M\s+undefined|translate\([^)]*undefined/.test(html), `${label}: rendered SVG contains undefined coordinates!`);
+}
+
+test('1. Catalog 40-Primitive Zod Schema & Multi-Frame SSR Smoke Suite', () => {
+  const catalogExamples = parseCatalogExamples();
+  const registeredPrims = Object.keys(runtime.PRIMITIVE_REGISTRY);
+  assert.equal(registeredPrims.length, 40, 'Expected exactly 40 registered primitives');
+  assert.equal(catalogExamples.size, 40, 'Expected 40 JSON examples parsed from primitives-catalog.md');
+
+  for (const prim of registeredPrims) {
+    assert.ok(catalogExamples.has(prim), `Missing catalog JSON example for ${prim}`);
+    const data = catalogExamples.get(prim);
+    const validation = runtime.validatePrimitiveSceneData(prim, data);
+    assert.equal(
+      validation.ok,
+      true,
+      `Catalog example for '${prim}' failed Zod strict schema: ${validation.issues.join('; ')}`
+    );
+
+    const payload = makeTestPayload({ primitive: prim, data });
+    for (const frame of [0, 18, 52, 110]) {
+      const html = renderPayloadAtFrame(payload, frame);
+      assertCleanRenderedHtml(html, `${prim}@f${frame}`);
+    }
+  }
+});
+
+test('2. Empty Data, Omitted Duration & Edge Sub-Modes Crash-Immunity Fuzz Suite', () => {
+  const allPrims = Object.keys(runtime.PRIMITIVE_REGISTRY);
+  for (const prim of allPrims) {
+    // 2a. Completely empty data + omitted duration + single clause (classic getBeatFrame NaN trigger)
+    const sparsePayload = makeTestPayload({
+      primitive: prim,
+      duration: undefined,
+      clauses: [{ sceneId: 's1', clauseIndex: 0, displayText: '单句无时长', ttsText: '单句无时长。', start: 0, end: 1.5, chars: [] }],
+      data: {},
+    });
+    for (const f of [0, 20, 60]) {
+      assertCleanRenderedHtml(renderPayloadAtFrame(sparsePayload, f), `${prim}[empty,no-duration]@f${f}`);
+    }
+
+    // 2b. Empty clauses array
+    const zeroClausePayload = makeTestPayload({ primitive: prim, clauses: [], data: {} });
+    assertCleanRenderedHtml(renderPayloadAtFrame(zeroClausePayload, 15), `${prim}[zero-clauses]@f15`);
+  }
+
+  // 2c. All 17 sub-modes and tricky edge inputs
+  const subModeCases = [
+    ['chapter_card', { heroUnderlineMode: true, tone: 'coral', headline: 'Zero Drift' }],
+    ['focus_hud_demo', { mode: 'blur_handoff' }],
+    ['focus_hud_demo', { mode: 'blur_strikethrough' }],
+    ['skill_editor_spotlight', { mode: 'lint_cleanup', codeLines: [{ code: 'const x = 1;', removeOnClean: true, flagLabel: 'Dead' }], sidePreview: { title: 'App' }, rejectStamp: 'BLOCKED' }],
+    ['synergy_puzzle_pair', { mode: 'bundler_funnel' }],
+    ['synergy_puzzle_pair', { mode: 'n_piece_mismatch' }],
+    ['arc_gauge_audit', { mode: 'speed_scan' }],
+    ['arc_gauge_audit', { mode: 'threshold_tripwire' }],
+    ['traffic_gate_box', { mode: 'github_pr_checks' }],
+    ['traffic_gate_box', { mode: 'deep_module', rooms: [{ label: 'MissingTitleField' }] }],
+    ['pipeline_timeline_flow', { mode: 'dual_track_race' }],
+    ['idle_waste_vs_event_wake', { mode: 'dual_track_race' }],
+    ['metaphor_canvas', { mode: 'regression_loop' }],
+    ['before_after_transformer', { mode: 'regression_loop' }],
+    ['defense_boundary_flow', { mode: 'two_arches' }],
+    ['acronym_token_slot', { mode: 'acronym_cards', letters: [{ char: 'G', full: 'Generative', zh: '生成' }, { char: 'P', full: 'Pre-trained', zh: '预训练' }, { char: 'T', full: 'Transformer', zh: '变换器' }] }],
+    ['slot_validation_and_stopwatch', { mode: 'slot_check' }],
+    ['slot_validation_and_stopwatch', { mode: 'formula_nan' }],
+    ['slot_validation_and_stopwatch', { mode: 'static_stopwatch' }],
+    ['swiss_cheese_defense_layers', { mode: 'script_vs_chaos' }],
+    ['swiss_cheese_defense_layers', { mode: 'swiss_cheese', layers: [] }],
+    ['ranked_bars', { bars: [{ label: 'Missing valueText', pct: 80 }, { label: 'Numeric valueText', pct: 40, valueText: 1234 }] }],
+    ['stack_slice_builder', { columns: [{ title: 'No layers array' }, { title: 'Custom colors', layers: [{ label: 'A', color: 'violet' }, { label: 'B', color: 'unknown_color' }] }] }],
+    ['org_tree_radiate', { spokes: [], tone: 'emerald' }],
+  ];
+
+  for (const [prim, data] of subModeCases) {
+    const payload = makeTestPayload({ primitive: prim, data });
+    for (const f of [5, 45, 95]) {
+      assertCleanRenderedHtml(renderPayloadAtFrame(payload, f), `${prim}[submode]@f${f}`);
+    }
+  }
+});
+
+test('3. P0/P1 Contract Regressions: clauseFocus -1, itemFocus 1D/2D, chart icon, highlight props & token sync', () => {
+  // 3a. resolveFocusedTarget normalizes negative indices (-1) to 'overview'
+  assert.equal(runtime.resolveFocusedTarget(2, 3, 3, [0, 1, -1]), 'overview');
+  assert.equal(runtime.resolveFocusedTarget(0, 3, 3, [0, 1, -1]), 0);
+
+  // 3b. clauseFocus works on terminal_code_live & skill_editor_spotlight & matrix_compare
+  const termHtml = renderPayloadAtFrame(
+    makeTestPayload({
+      primitive: 'terminal_code_live',
+      data: {
+        clauseFocus: [0, 1, -1],
+        lines: [
+          { kind: 'cmd', text: 'npm test', highlight: true },
+          { kind: 'out', text: 'All 40 primitives passed' },
+        ],
+      },
+    }),
+    120 // Clause 2 (-1 overview)
+  );
+  assertCleanRenderedHtml(termHtml, 'terminal_code_live[clauseFocus=-1]');
+  // Highlighted line retains amber border/tint even during overview beat
+  assert.ok(termHtml.includes('rgba(254, 138, 0,'), 'Expected terminal_code_live highlight:true to render brand amber highlight');
+
+  const skillHtml = renderPayloadAtFrame(
+    makeTestPayload({
+      primitive: 'skill_editor_spotlight',
+      data: {
+        clauseFocus: [1, 0, -1],
+        items: [
+          { code: 'Rule 1', translation: '规则一', badge: 'CORE' },
+          { code: 'Rule 2', translation: '规则二' },
+        ],
+      },
+    }),
+    20
+  );
+  assert.ok(skillHtml.includes('CORE'), 'Expected skill_editor_spotlight items[].badge to render');
+
+  // 3c. matrix_compare itemFocus supports documented 1D number[] AND 2D [col, row] tuples
+  const matrix1D = renderPayloadAtFrame(
+    makeTestPayload({
+      primitive: 'matrix_compare',
+      data: {
+        clauseFocus: [0, 0, 1],
+        itemFocus: [-1, 1, 0],
+        columns: [
+          { header: 'Col A', tone: 'coral', items: [{ title: 'A0' }, { title: 'A1' }] },
+          { header: 'Col B', tone: 'emerald', items: [{ title: 'B0' }, { title: 'B1' }] },
+        ],
+      },
+    }),
+    65 // Clause 1 -> Col 0, Row 1 focused -> Row 0 dimmed to 0.58
+  );
+  assert.ok(matrix1D.includes('opacity:0.58'), 'Expected documented 1D itemFocus to dim non-focused row to 0.58');
+
+  // 3d. StudioVectorIcon 'chart' renders distinct bar-chart <rect> elements, NOT fallback 'layers' <polygon>
+  const chartSvg = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVectorIcon, { name: 'chart' })
+  );
+  const layersSvg = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVectorIcon, { name: 'layers' })
+  );
+  assert.notEqual(chartSvg, layersSvg, "'chart' icon must not fall back to 'layers'");
+  assert.ok(chartSvg.includes('<rect'), "'chart' icon must render ascending vector bars");
+
+  // 3e. evidence_clip excerpts[].highlight renders persistent highlight on non-active clause
+  const evHtml = renderPayloadAtFrame(
+    makeTestPayload({
+      primitive: 'evidence_clip',
+      data: {
+        docTitle: 'Forensic Proof',
+        excerpts: [
+          { text: 'Ordinary clause zero' },
+          { text: 'Pinned key evidence', highlight: true },
+        ],
+      },
+    }),
+    10 // Clause 0 active, yet excerpt 1 has highlight: true
+  );
+  const matchesAmberBorder = evHtml.match(/4px solid rgba\(254, 138, 0, 0\.550\)/g) || [];
+  assert.equal(matchesAmberBorder.length, 1, 'Expected excerpt with highlight:true to carry 0.55 amber border even on Clause 0');
+
+  // 3f. multi_perspective_ring lights ONLY the matching speaker node when order differs
+  const ringHtml = renderPayloadAtFrame(
+    makeTestPayload({
+      primitive: 'multi_perspective_ring',
+      data: {
+        nodes: [
+          { label: '商业决策', icon: 'scale' },
+          { label: '产品体验', icon: 'eye' },
+          { label: '工程架构', icon: 'cog' },
+        ],
+        messages: [{ speaker: '产品体验', text: '首屏三秒跑通', stepClause: 0 }],
+      },
+    }),
+    15
+  );
+  const activeScales = ringHtml.match(/scale\(1\.1\)/g) || [];
+  assert.equal(activeScales.length, 1, 'Expected exactly 1 active speaker node scaled to 1.1');
+
+  // 3g. spotlight_window_tour focusSequence smoothly interpolates camera coordinates between clauses
+  const spotPayload = makeTestPayload({
+    primitive: 'spotlight_window_tour',
+    data: {
+      focusSequence: [
+        { xPct: 10, yPct: 10, wPct: 30, hPct: 20, zoomScale: 1.1, stepClause: 0 },
+        { xPct: 50, yPct: 40, wPct: 30, hPct: 20, zoomScale: 1.3, stepClause: 1 },
+      ],
+    },
+  });
+  const spotMidHtml = renderPayloadAtFrame(spotPayload, 52); // ~3 frames into clause 1 spring transition
+  assert.ok(!spotMidHtml.includes('left:50%'), 'focusSequence should smoothly spring rather than teleporting to 50% in 1 frame');
+  const spotSettledHtml = renderPayloadAtFrame(spotPayload, 95);
+  assert.ok(spotSettledHtml.includes('left:50%'), 'focusSequence should settle cleanly at target xPct=50%');
+
+  // 3h. Design token synchronization & Safe-Area Header Stage
+  assert.equal(runtime.TOKENS.amber, designTokens.amber_brand);
+  assert.equal(runtime.TOKENS.subtitleFontSizeDefault, designTokens.subtitle_font_size_px);
+  assert.ok(runtime.TOKENS.subtitleBg.startsWith('rgba(9, 9, 9,'));
+
+  const tallHeaderPayload = makeTestPayload({
+    primitive: 'live_web_showcase',
+    data: {
+      stepper: ['第1步', '第2步', '第3步', '第4步'],
+      topPill: '核心架构拆解',
+      topTitle: '四步全链路端到端验证',
+      placeholderLabel: '60fps Demo',
+    },
+  });
+  const tallHtml = renderPayloadAtFrame(tallHeaderPayload, 30);
+  assert.ok(tallHtml.includes('scale(0.94)'), 'Expected tall multi-row header to engage 0.94 safe-area stage scaling');
+
+  // 3i. Zod strict validator catches typos like statValue on dot_matrix_stat
+  const badDot = runtime.validatePrimitiveSceneData('dot_matrix_stat', { statValue: '60%' });
+  assert.equal(badDot.ok, false);
+  assert.ok(badDot.issues[0].includes('statValue'));
+});

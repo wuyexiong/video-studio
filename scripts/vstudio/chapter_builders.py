@@ -13,6 +13,19 @@ from .text_norm import count_units, normalize_project_clauses, normalize_tts_tex
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
 
 
+def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: int = 30) -> np.ndarray:
+    """Pad mono PCM float32 array to exact video-frame sample boundaries (and >= min_frames floor)."""
+    samples_per_frame = max(1, sr // max(1, fps))
+    min_total = max(samples_per_frame, int(min_frames) * samples_per_frame)
+    out = arr
+    if len(out) < min_total:
+        out = np.concatenate([out, np.zeros(min_total - len(out), dtype=np.float32)])
+    rem = len(out) % samples_per_frame
+    if rem != 0:
+        out = np.concatenate([out, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+    return out
+
+
 def build_chapters_clone_mode(
     proj: dict,
     cache_dir: Path,
@@ -27,7 +40,7 @@ def build_chapters_clone_mode(
 
     sr = 48000
     chapters_out = []
-    global_offset = 0.0
+    total_samples_acc = 0
     chapters_in = proj["chapters"]
     enable_group_tts = bool(proj.get("coherent_group_tts", True))
     enable_ambient_bed = bool(proj.get("ambient_bed", False))
@@ -145,11 +158,11 @@ def build_chapters_clone_mode(
                 "data": sc.get("data", {}),
             })
 
-        dry_arr = np.concatenate(chunks) if chunks else np.zeros(int(0.5 * sr), dtype=np.float32)
-        samples_per_frame = max(1, sr // max(1, fps))
-        rem = len(dry_arr) % samples_per_frame
-        if rem != 0:
-            dry_arr = np.concatenate([dry_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+        dry_arr = _pad_audio_to_video_frames(
+            np.concatenate(chunks) if chunks else np.zeros(int(1.0 * sr), dtype=np.float32),
+            sr=sr,
+            fps=fps,
+        )
 
         ch_hash_payload = {
             "v": "v8_coherent_chat_master_lra35",
@@ -188,16 +201,19 @@ def build_chapters_clone_mode(
         if not ch_wav.exists():
             tmp_dry = cache_dir / f"tmp_dry_{ch_idx}.wav"
             tmp_norm = cache_dir / f"tmp_norm_{ch_idx}.wav"
-            sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
-            subprocess.run([
-                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(tmp_dry), "-af", PODCAST_MASTER_AF,
-                "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm)
-            ], check=True)
-            norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
-            tmp_dry.unlink(missing_ok=True)
-            tmp_norm.unlink(missing_ok=True)
+            try:
+                sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
+                subprocess.run([
+                    FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(tmp_dry), "-af", PODCAST_MASTER_AF,
+                    "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm)
+                ], check=True)
+                norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
+            finally:
+                tmp_dry.unlink(missing_ok=True)
+                tmp_norm.unlink(missing_ok=True)
 
+            norm_v = _pad_audio_to_video_frames(norm_v, sr=sr, fps=fps)
             n_len = len(norm_v)
             mix = norm_v.copy()
             if enable_ambient_bed:
@@ -216,6 +232,7 @@ def build_chapters_clone_mode(
             sf.write(str(ch_wav), np.clip(mix, -0.92, 0.92), sr, subtype="PCM_16")
 
         real_info = sf.info(str(ch_wav))
+        ch_start_offset = round(total_samples_acc / float(real_info.samplerate), 3)
         ch_dur = round(real_info.frames / float(real_info.samplerate), 3)
         if scenes_payload:
             scenes_payload[-1]["end"] = ch_dur
@@ -224,16 +241,17 @@ def build_chapters_clone_mode(
         chapters_out.append({
             "chapterIndex": ch_idx + 1,
             "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
-            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterStartOffsetSec": ch_start_offset,
             "chapterDurationSec": ch_dur,
             "audioAbsPath": str(ch_wav),
             "scenes": scenes_payload,
             "captions": captions_payload,
         })
-        global_offset += ch_dur
+        total_samples_acc += real_info.frames
 
+    global_total_sec = round(total_samples_acc / float(sr), 3)
     for ch_o in chapters_out:
-        ch_o["globalTotalDurationSec"] = round(global_offset, 3)
+        ch_o["globalTotalDurationSec"] = global_total_sec
     return chapters_out
 
 
@@ -359,27 +377,22 @@ def build_chapters_passthrough_mode(
 
     chapters_out = []
     chapters_in = proj["chapters"]
-    global_offset = 0.0
-    samples_per_frame = max(1, sr // max(1, fps))
+    total_samples_acc = 0
 
     for ch_i, ch in enumerate(chapters_in):
         sc_list = ch.get("scenes", [])
         first_st = _chapter_first_start(ch_i)
-        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, (first_st if first_st is not None else global_offset) - 0.12)
+        cur_offset_sec = total_samples_acc / float(sr)
+        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, (first_st if first_st is not None else cur_offset_sec) - 0.12)
         if ch_i < len(chapters_in) - 1:
             next_st = _chapter_first_start(ch_i + 1)
-            ch_end_abs = max(ch_start_abs + 0.5, (next_st - 0.12) if next_st is not None else (ch_start_abs + 0.5))
+            ch_end_abs = max(ch_start_abs + 1.0, (next_st - 0.12) if next_st is not None else (ch_start_abs + 1.0))
         else:
-            ch_end_abs = max(ch_start_abs + 0.5, total_audio_sec)
+            ch_end_abs = max(ch_start_abs + 1.0, total_audio_sec)
 
         s0 = max(0, min(len(full_audio), int(ch_start_abs * sr)))
         s1 = max(s0, min(len(full_audio), int(ch_end_abs * sr)))
-        ch_arr = full_audio[s0:s1].copy()
-        if len(ch_arr) == 0:
-            ch_arr = np.zeros(samples_per_frame, dtype=np.float32)
-        rem = len(ch_arr) % samples_per_frame
-        if rem != 0:
-            ch_arr = np.concatenate([ch_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+        ch_arr = _pad_audio_to_video_frames(full_audio[s0:s1].copy(), sr=sr, fps=fps)
 
         ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}')}.wav"
         if not ch_wav.exists():
@@ -433,15 +446,15 @@ def build_chapters_passthrough_mode(
         chapters_out.append({
             "chapterIndex": ch_i + 1,
             "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
-            "chapterStartOffsetSec": round(global_offset, 3),
+            "chapterStartOffsetSec": round(total_samples_acc / float(sr), 3),
             "chapterDurationSec": ch_dur,
             "audioAbsPath": str(ch_wav),
             "scenes": scenes_payload,
             "captions": captions_payload,
         })
-        global_offset += ch_dur
+        total_samples_acc += len(ch_arr)
 
-    total_global_sec = round(global_offset, 3)
+    total_global_sec = round(total_samples_acc / float(sr), 3)
     for ch_o in chapters_out:
         ch_o["globalTotalDurationSec"] = total_global_sec
     return chapters_out

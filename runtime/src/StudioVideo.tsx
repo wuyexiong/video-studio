@@ -5,11 +5,15 @@ import {
   Sequence,
   interpolate,
   spring,
-  staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { SceneStageTransition, SceneThesisHeader } from './core/motion';
+import {
+  SceneStageTransition,
+  SceneThesisHeader,
+  computeSceneHeaderSafeTop,
+  safeStaticSrc,
+} from './core/motion';
 import type {
   ChapterRenderPayload,
   CharTiming,
@@ -71,6 +75,89 @@ export type {
   Tone,
 };
 
+export const PRIMITIVE_REGISTRY: Record<PrimitiveType, React.FC<{ scene: StudioScene }>> = {
+  chapter_card: PrimitiveChapterCard,
+  persona_quote: PrimitivePersonaQuote,
+  dot_matrix_stat: PrimitiveDotMatrixStat,
+  flow_3node: PrimitiveFlow3Node,
+  matrix_compare: PrimitiveMatrixCompare,
+  focus_hud_demo: PrimitiveFocusHudDemo,
+  live_web_showcase: PrimitiveLiveWebShowcase,
+  terminal_code_live: PrimitiveTerminalCodeLive,
+  ranked_bars: PrimitiveRankedBars,
+  evidence_clip: PrimitiveEvidenceClip,
+  skill_editor_spotlight: PrimitiveSkillEditorSpotlight,
+  stack_slice_builder: PrimitiveStackSliceBuilder,
+  traffic_gate_box: PrimitiveTrafficGateBox,
+  deep_module_box: PrimitiveDeepModuleBox,
+  split_tree_chat_dispatch: PrimitiveSplitTreeChatDispatch,
+  annotated_ui_tour: PrimitiveAnnotatedUiTour,
+  org_tree_radiate: PrimitiveOrgTreeRadiate,
+  pipeline_timeline_flow: PrimitivePipelineTimelineFlow,
+  defense_boundary_flow: PrimitiveDefenseBoundaryFlow,
+  row_permission_table: PrimitiveRowPermissionTable,
+  acronym_token_slot: PrimitiveAcronymTokenSlot,
+  metaphor_canvas: PrimitiveMetaphorCanvas,
+  before_after_transformer: PrimitiveBeforeAfterTransformer,
+  synergy_puzzle_pair: PrimitiveSynergyPuzzlePair,
+  multi_perspective_ring: PrimitiveMultiPerspectiveRing,
+  convergent_hub_bus: PrimitiveConvergentHubBus,
+  arc_gauge_audit: PrimitiveArcGaugeAudit,
+  idle_waste_vs_event_wake: PrimitiveIdleWasteVsEventWake,
+  binary_decision_tree: PrimitiveBinaryDecisionTree,
+  spotlight_window_tour: PrimitiveSpotlightWindowTour,
+  vignette_metaphor_stage: PrimitiveVignetteMetaphorStage,
+  surface_vs_background_iceberg: PrimitiveSurfaceVsBackgroundIceberg,
+  git_branch_merge_graph: PrimitiveGitBranchMergeGraph,
+  pr_checks_gate_card: PrimitivePrChecksGateCard,
+  slot_validation_and_stopwatch: PrimitiveSlotValidationAndStopwatch,
+  autonomous_bot_ui_tester: PrimitiveAutonomousBotUiTester,
+  env_isolation_compare: PrimitiveEnvIsolationCompare,
+  swiss_cheese_defense_layers: PrimitiveSwissCheeseDefenseLayers,
+  regression_loop_stage: PrimitiveRegressionLoopStage,
+  dual_track_pipeline_race: PrimitiveDualTrackPipelineRace,
+};
+
+const SELF_HEADER_AWARE_PRIMITIVES = new Set<PrimitiveType>([
+  'focus_hud_demo',
+  'skill_editor_spotlight',
+  'stack_slice_builder',
+  'traffic_gate_box',
+  'deep_module_box',
+  'split_tree_chat_dispatch',
+  'annotated_ui_tour',
+  'org_tree_radiate',
+  'pipeline_timeline_flow',
+  'defense_boundary_flow',
+  'row_permission_table',
+  'acronym_token_slot',
+  'metaphor_canvas',
+  'vignette_metaphor_stage',
+  'git_branch_merge_graph',
+  'pr_checks_gate_card',
+  'dual_track_pipeline_race',
+]);
+
+export function resolvePrimitiveComponent(scene: StudioScene): React.FC<{ scene: StudioScene }> {
+  const mode = scene.data?.mode;
+  if (scene.primitive === 'traffic_gate_box' && (mode === 'github_pr_checks' || mode === 'checks_gate')) {
+    return PrimitivePrChecksGateCard;
+  }
+  if (
+    (scene.primitive === 'pipeline_timeline_flow' || scene.primitive === 'idle_waste_vs_event_wake') &&
+    mode === 'dual_track_race'
+  ) {
+    return PrimitiveDualTrackPipelineRace;
+  }
+  if (
+    (scene.primitive === 'metaphor_canvas' || scene.primitive === 'before_after_transformer') &&
+    mode === 'regression_loop'
+  ) {
+    return PrimitiveRegressionLoopStage;
+  }
+  return PRIMITIVE_REGISTRY[scene.primitive] || PrimitiveChapterCard;
+}
+
 export const StudioVideo: React.FC<{
   payload: ChapterRenderPayload;
 }> = ({ payload }) => {
@@ -78,14 +165,17 @@ export const StudioVideo: React.FC<{
   const { fps } = useVideoConfig();
   const curSec = frame / fps;
 
-  const globalCurSec = payload.chapterStartOffsetSec + curSec;
-  const globalPct = Math.min(100, (globalCurSec / Math.max(0.1, payload.globalTotalDurationSec)) * 100);
+  const captions = Array.isArray(payload?.captions) ? payload.captions : [];
+  const scenes = Array.isArray(payload?.scenes) ? payload.scenes : [];
+  const globalCurSec = (payload?.chapterStartOffsetSec || 0) + curSec;
+  const globalPct = Math.min(100, (globalCurSec / Math.max(0.1, payload?.globalTotalDurationSec || 5)) * 100);
 
   // Prefer the most recently started caption; bridge short <0.38s breath pauses so the dark pill never flickers off/on between sentences!
   let activeCaption: ClauseTiming | undefined;
-  for (let i = payload.captions.length - 1; i >= 0; i--) {
-    const c = payload.captions[i];
-    const nextC = payload.captions[i + 1];
+  for (let i = captions.length - 1; i >= 0; i--) {
+    const c = captions[i];
+    if (!c) continue;
+    const nextC = captions[i + 1];
     const gapToNext = nextC ? nextC.start - c.end : 999;
     const holdEnd = gapToNext > 0 && gapToNext <= 0.38 ? nextC.start : c.end + 0.14;
     if (curSec >= c.start - 0.02 && curSec <= holdEnd) {
@@ -94,8 +184,16 @@ export const StudioVideo: React.FC<{
     }
   }
 
-  const chapIdxStr = `${String(payload.chapterIndex).padStart(2, '0')} / ${String(payload.totalChapters).padStart(2, '0')}`;
+  const chapIdxStr = `${String(payload?.chapterIndex || 1).padStart(2, '0')} / ${String(payload?.totalChapters || 1).padStart(2, '0')}`;
   const chapHudEnter = settle(spring({ frame, fps, config: SPRING_SILKY }));
+  const segWeights =
+    Array.isArray(payload?.chapterFlexWeights) && payload.chapterFlexWeights.length > 1
+      ? payload.chapterFlexWeights
+      : Array.isArray(payload?.chapterDurationsSec) && payload.chapterDurationsSec.length > 1
+      ? payload.chapterDurationsSec
+      : null;
+  const showSegmentedBar = TOKENS.segmentedTopBarDefault !== false && segWeights !== null;
+  const showWaveform = payload?.showWaveform ?? TOKENS.showWaveformDefault;
 
   return (
     <AbsoluteFill
@@ -108,10 +206,10 @@ export const StudioVideo: React.FC<{
         textRendering: 'geometricPrecision',
       }}
     >
-      {payload.audioFile ? <Audio src={staticFile(payload.audioFile)} /> : null}
+      {payload?.audioFile ? <Audio src={safeStaticSrc(payload.audioFile)} /> : null}
 
       {/* Proportional Chapter-Segmented 4px Top Amber Progress Bar */}
-      {Array.isArray(payload.chapterDurationsSec) && payload.chapterDurationsSec.length > 1 ? (
+      {showSegmentedBar && segWeights ? (
         <div
           style={{
             position: 'absolute',
@@ -125,7 +223,7 @@ export const StudioVideo: React.FC<{
             zIndex: 50,
           }}
         >
-          {payload.chapterDurationsSec.map((chDur, idx) => {
+          {segWeights.map((chWeight, idx) => {
             const cNum = idx + 1;
             const segPct =
               cNum < payload.chapterIndex
@@ -137,7 +235,7 @@ export const StudioVideo: React.FC<{
               <div
                 key={idx}
                 style={{
-                  flex: Math.max(1, chDur),
+                  flex: Math.max(1, chWeight),
                   height: '100%',
                   background: '#363636',
                   overflow: 'hidden',
@@ -182,94 +280,46 @@ export const StudioVideo: React.FC<{
           {chapIdxStr}
         </span>
         <span style={{ fontSize: 21, fontWeight: 700, color: TOKENS.inkSecondary }}>
-          {payload.chapterTitle}
+          {payload?.chapterTitle || ''}
         </span>
       </div>
 
-      {/* Data-Driven 31-Primitive Scene Router + Universal Stepper/Thesis Header + Silky Stage Transition */}
-      {payload.scenes.map((sc) => {
-        const fromF = Math.round(sc.start * fps);
-        const endF = Math.round(sc.end * fps);
+      {/* Data-Driven 40-Primitive Registry Router + Safe-Area Stage + Silky Transition */}
+      {scenes.map((sc) => {
+        const fromF = Math.round((sc.start || 0) * fps);
+        const endF = Math.round((sc.end || 0) * fps);
         const durF = Math.max(1, endF - fromF);
         const leadCaption = (sc.clauses?.[0]?.displayText || '').slice(0, 16);
         const seqTrackName = `${sc.id} [${sc.primitive}]${leadCaption ? ` ${leadCaption}` : ''}`;
+        const PrimComp = resolvePrimitiveComponent(sc);
+        const headerSafeTop = computeSceneHeaderSafeTop(sc.data);
+        const needsAutoSafeShift = headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
+        const extraY = needsAutoSafeShift ? Math.min(54, Math.round(headerSafeTop * 0.22)) : 0;
+        const safeScale = headerSafeTop >= 250 ? 0.94 : 1;
+
         return (
           <Sequence key={sc.id} name={seqTrackName} from={fromF} durationInFrames={durF}>
             <SceneStageTransition durationInFrames={durF}>
               <SceneThesisHeader scene={sc} />
-              {sc.primitive === 'chapter_card' && <PrimitiveChapterCard scene={sc} />}
-              {sc.primitive === 'persona_quote' && <PrimitivePersonaQuote scene={sc} />}
-              {sc.primitive === 'dot_matrix_stat' && <PrimitiveDotMatrixStat scene={sc} />}
-              {sc.primitive === 'flow_3node' && <PrimitiveFlow3Node scene={sc} />}
-              {sc.primitive === 'matrix_compare' && <PrimitiveMatrixCompare scene={sc} />}
-              {sc.primitive === 'focus_hud_demo' && <PrimitiveFocusHudDemo scene={sc} />}
-              {sc.primitive === 'live_web_showcase' && <PrimitiveLiveWebShowcase scene={sc} />}
-              {sc.primitive === 'terminal_code_live' && <PrimitiveTerminalCodeLive scene={sc} />}
-              {sc.primitive === 'ranked_bars' && <PrimitiveRankedBars scene={sc} />}
-              {sc.primitive === 'evidence_clip' && <PrimitiveEvidenceClip scene={sc} />}
-              {sc.primitive === 'skill_editor_spotlight' && <PrimitiveSkillEditorSpotlight scene={sc} />}
-              {sc.primitive === 'stack_slice_builder' && <PrimitiveStackSliceBuilder scene={sc} />}
-              {sc.primitive === 'traffic_gate_box' &&
-                (sc.data?.mode === 'github_pr_checks' || sc.data?.mode === 'checks_gate' ? (
-                  <PrimitivePrChecksGateCard scene={sc} />
-                ) : (
-                  <PrimitiveTrafficGateBox scene={sc} />
-                ))}
-              {sc.primitive === 'deep_module_box' && <PrimitiveDeepModuleBox scene={sc} />}
-              {sc.primitive === 'split_tree_chat_dispatch' && <PrimitiveSplitTreeChatDispatch scene={sc} />}
-              {sc.primitive === 'annotated_ui_tour' && <PrimitiveAnnotatedUiTour scene={sc} />}
-              {sc.primitive === 'org_tree_radiate' && <PrimitiveOrgTreeRadiate scene={sc} />}
-              {sc.primitive === 'pipeline_timeline_flow' &&
-                (sc.data?.mode === 'dual_track_race' ? (
-                  <PrimitiveDualTrackPipelineRace scene={sc} />
-                ) : (
-                  <PrimitivePipelineTimelineFlow scene={sc} />
-                ))}
-              {sc.primitive === 'defense_boundary_flow' && <PrimitiveDefenseBoundaryFlow scene={sc} />}
-              {sc.primitive === 'row_permission_table' && <PrimitiveRowPermissionTable scene={sc} />}
-              {sc.primitive === 'acronym_token_slot' && <PrimitiveAcronymTokenSlot scene={sc} />}
-              {sc.primitive === 'metaphor_canvas' &&
-                (sc.data?.mode === 'regression_loop' ? (
-                  <PrimitiveRegressionLoopStage scene={sc} />
-                ) : (
-                  <PrimitiveMetaphorCanvas scene={sc} />
-                ))}
-              {sc.primitive === 'before_after_transformer' &&
-                (sc.data?.mode === 'regression_loop' ? (
-                  <PrimitiveRegressionLoopStage scene={sc} />
-                ) : (
-                  <PrimitiveBeforeAfterTransformer scene={sc} />
-                ))}
-              {sc.primitive === 'synergy_puzzle_pair' && <PrimitiveSynergyPuzzlePair scene={sc} />}
-              {sc.primitive === 'multi_perspective_ring' && <PrimitiveMultiPerspectiveRing scene={sc} />}
-              {sc.primitive === 'convergent_hub_bus' && <PrimitiveConvergentHubBus scene={sc} />}
-              {sc.primitive === 'arc_gauge_audit' && <PrimitiveArcGaugeAudit scene={sc} />}
-              {sc.primitive === 'idle_waste_vs_event_wake' &&
-                (sc.data?.mode === 'dual_track_race' ? (
-                  <PrimitiveDualTrackPipelineRace scene={sc} />
-                ) : (
-                  <PrimitiveIdleWasteVsEventWake scene={sc} />
-                ))}
-              {sc.primitive === 'binary_decision_tree' && <PrimitiveBinaryDecisionTree scene={sc} />}
-              {sc.primitive === 'spotlight_window_tour' && <PrimitiveSpotlightWindowTour scene={sc} />}
-              {sc.primitive === 'vignette_metaphor_stage' && <PrimitiveVignetteMetaphorStage scene={sc} />}
-              {sc.primitive === 'surface_vs_background_iceberg' && <PrimitiveSurfaceVsBackgroundIceberg scene={sc} />}
-              {sc.primitive === 'git_branch_merge_graph' && <PrimitiveGitBranchMergeGraph scene={sc} />}
-              {sc.primitive === 'pr_checks_gate_card' && <PrimitivePrChecksGateCard scene={sc} />}
-              {sc.primitive === 'slot_validation_and_stopwatch' && <PrimitiveSlotValidationAndStopwatch scene={sc} />}
-              {sc.primitive === 'autonomous_bot_ui_tester' && <PrimitiveAutonomousBotUiTester scene={sc} />}
-              {sc.primitive === 'env_isolation_compare' && <PrimitiveEnvIsolationCompare scene={sc} />}
-              {sc.primitive === 'swiss_cheese_defense_layers' && <PrimitiveSwissCheeseDefenseLayers scene={sc} />}
-              {sc.primitive === 'regression_loop_stage' && <PrimitiveRegressionLoopStage scene={sc} />}
-              {sc.primitive === 'dual_track_pipeline_race' && <PrimitiveDualTrackPipelineRace scene={sc} />}
+              {extraY > 0 || safeScale < 1 ? (
+                <AbsoluteFill
+                  style={{
+                    transform: `translate3d(0, ${extraY}px, 0)${safeScale < 1 ? ` scale(${safeScale})` : ''}`,
+                  }}
+                >
+                  <PrimComp scene={sc} />
+                </AbsoluteFill>
+              ) : (
+                <PrimComp scene={sc} />
+              )}
             </SceneStageTransition>
           </Sequence>
         );
       })}
 
-      {/* Forensic Locked #090909 Borderless Subtitle Capsule (bottom: 61px standard, fontWeight: 800) */}
+      {/* Forensic Locked #090909 Borderless Subtitle Capsule */}
       {activeCaption && (() => {
-        const subFontSize = payload.subtitleFontSize || 56;
+        const subFontSize = payload?.subtitleFontSize || TOKENS.subtitleFontSizeDefault || 56;
         const isXlSub = subFontSize >= 54;
         const isLargeSub = subFontSize > 44;
         const capLocalFrame = Math.max(0, frame - Math.round(activeCaption.start * fps));
@@ -313,7 +363,7 @@ export const StudioVideo: React.FC<{
       })()}
 
       {/* Bottom-Right Real-Time Voice Waveform HUD */}
-      {payload.showWaveform !== false && Array.isArray(payload.waveform) && payload.waveform.length > 0 && (() => {
+      {showWaveform !== false && Array.isArray(payload?.waveform) && payload.waveform.length > 0 && (() => {
         const wfIdx = Math.min(payload.waveform.length - 1, Math.max(0, frame));
         const bars = payload.waveform[wfIdx] || [];
         const avgEnergy = bars.length > 0 ? bars.reduce((a, b) => a + b, 0) / bars.length : 0;
@@ -328,7 +378,7 @@ export const StudioVideo: React.FC<{
               padding: '0 18px',
               borderRadius: 999,
               background: 'rgba(18, 18, 20, 0.86)',
-              border: `1px solid ${isSpeaking ? 'rgba(245, 158, 11, 0.42)' : 'rgba(69, 69, 72, 0.75)'}`,
+              border: `1px solid ${isSpeaking ? TOKENS.amberBorder : 'rgba(69, 69, 72, 0.75)'}`,
               boxShadow: '0 8px 24px rgba(0,0,0,0.32)',
               display: 'flex',
               alignItems: 'center',
@@ -337,7 +387,6 @@ export const StudioVideo: React.FC<{
               zIndex: 65,
             }}
           >
-            {/* Amber Vocal Activity Pulse Dot */}
             <div
               style={{
                 width: 8,
@@ -349,7 +398,6 @@ export const StudioVideo: React.FC<{
                 transform: `scale(${isSpeaking ? 1 + avgEnergy * 0.25 : 0.9})`,
               }}
             />
-            {/* 16 Symmetric Multi-Band Vocal Bars */}
             <div
               style={{
                 display: 'flex',

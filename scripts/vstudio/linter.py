@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT
+from .schema_validator import PRIMITIVE_ALLOWED_KEYS, validate_scene_data_schema
 from .voice_registry import load_voice_registry, resolve_voice_entry
 from .text_norm import _HOT_WHOLE_WORDS, _LETTER_ACRONYMS, _PRESERVE_EXACT_CASE, count_cjk, count_units, normalize_project_clauses, normalize_tts_text
 
@@ -102,11 +103,47 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
         return warns
 
     PILL_KEYS = {"badge", "leftPill", "rightPill", "topPillTag", "clickedLabel", "primaryAction", "secondaryAction"}
-    PILL_LIST_KEYS = {"pills", "badges", "syncPills", "rooms", "spokes", "leafNodes"}
-    TITLE_KEYS = {"title", "header", "leftTitle", "rightTitle", "arch1Title", "arch2Title", "baseTitle", "hubTitle", "centerTitle", "role"}
-    DETAIL_KEYS = {"subtitle", "detail", "note", "leftSub", "rightSub", "leftDetail", "rightDetail", "arch1Desc", "arch2Desc", "bottomCaption", "failBanner", "footerWarning"}
+    PILL_LIST_KEYS = {"pills", "badges", "syncPills", "rooms", "spokes", "leafNodes", "stepper", "subStepper", "metaPills", "gateChecks"}
+    TITLE_KEYS = {
+        "title",
+        "headline",
+        "header",
+        "leftTitle",
+        "rightTitle",
+        "arch1Title",
+        "arch2Title",
+        "baseTitle",
+        "hubTitle",
+        "centerTitle",
+        "role",
+        "hudTitle",
+        "cardTitle",
+        "lockTitle",
+        "specTitle",
+        "appTitle",
+        "prodTitle",
+        "cleanVmTitle",
+        "manifestTitle",
+    }
+    DETAIL_KEYS = {
+        "subtitle",
+        "subheadline",
+        "detail",
+        "note",
+        "metricLabel",
+        "hudSubtext",
+        "leftSub",
+        "rightSub",
+        "leftDetail",
+        "rightDetail",
+        "arch1Desc",
+        "arch2Desc",
+        "bottomCaption",
+        "failBanner",
+        "footerWarning",
+    }
     SKIP_TOTAL_PRIMS = {"evidence_clip", "terminal_code_live", "skill_editor_spotlight"}
-    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle"}
+    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle", "taskIcon", "cursorIcon", "criteriaIcon", "leftIcon", "rightIcon", "gaugeIcon"}
 
     total_cjk = 0
 
@@ -129,7 +166,15 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
                         warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>14): {v!r}")
                 elif isinstance(v, list) and k in PILL_LIST_KEYS:
                     for idx_item, item in enumerate(v):
-                        s_val = item if isinstance(item, str) else (item.get("title", "") + item.get("sub", "") if isinstance(item, dict) else "")
+                        s_val = (
+                            item
+                            if isinstance(item, str)
+                            else (
+                                item.get("label", "") or (item.get("title", "") + item.get("sub", ""))
+                                if isinstance(item, dict)
+                                else ""
+                            )
+                        )
                         n_cjk = count_cjk(s_val)
                         total_cjk += n_cjk
                         if n_cjk > 8:
@@ -286,6 +331,10 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
 
     prev_prim = None
     for c_idx, ch in enumerate(chapters, 1):
+        if ch.get("voice"):
+            cvid, cvcfg = resolve_voice_entry(ch.get("voice"), reg)
+            if not cvcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / cvcfg.get("gpt_weights", "")).is_file():
+                warnings.append(f"[Voice Pending] Chapter {c_idx} uses untrained voice '{cvid}'.")
         scenes = ch.get("scenes", [])
         if not scenes:
             raise ValueError(f"[Chapter {c_idx}] Must contain non-empty 'scenes' array.")
@@ -298,13 +347,13 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
                 raise ValueError(f"Scene '{sc.get('id')}' in Chapter {c_idx} must contain non-empty 'clauses' array.")
             if sc.get("voice"):
                 svid, svcfg = resolve_voice_entry(sc.get("voice"), reg)
-                if not (VOICE_CLONE_ROOT / svcfg.get("gpt_weights", "")).is_file():
+                if not svcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / svcfg.get("gpt_weights", "")).is_file():
                     warnings.append(f"[Voice Pending] Scene '{sc.get('id')}' uses untrained voice '{svid}'.")
             prim = sc.get("primitive")
             if prim not in VALID_PRIMITIVES:
                 raise ValueError(f"Scene '{sc.get('id')}' uses unknown primitive '{prim}'. Valid: {sorted(VALID_PRIMITIVES)}")
-            sc_data = sc.get("data") or {}
-            sc_mode = sc_data.get("mode")
+            sc_data = sc.get("data") if sc.get("data") is not None else {}
+            sc_mode = sc_data.get("mode") if isinstance(sc_data, dict) else None
             deprecated_modes = {
                 ("org_tree_radiate", "hierarchy_compare"): "hierarchy_compare mode was removed; use radial org_tree_radiate or convergent_hub_bus.",
                 ("pipeline_timeline_flow", "race_timeline"): "race_timeline mode was removed; use domino pipeline_timeline_flow or matrix_compare.",
@@ -312,6 +361,7 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
             }
             if (prim, sc_mode) in deprecated_modes:
                 raise ValueError(f"Scene '{sc.get('id')}' uses deleted sub-mode '{sc_mode}' on '{prim}': {deprecated_modes[(prim, sc_mode)]}")
+            warnings.extend(validate_scene_data_schema(str(sc.get("id")), str(prim), sc_data, strict=strict_sync))
             data_str = json.dumps(sc_data, ensure_ascii=False)
             if EMOJI_RE.search(data_str):
                 warnings.append(
@@ -323,6 +373,10 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
             warnings.extend(audit_scene_canvas_copy(str(sc.get("id")), str(prim), sc_data))
 
             for cl in sc.get("clauses", []):
+                if cl.get("voice"):
+                    clvid, clvcfg = resolve_voice_entry(cl.get("voice"), reg)
+                    if not clvcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / clvcfg.get("gpt_weights", "")).is_file():
+                        warnings.append(f"[Voice Pending] Scene '{sc.get('id')}' clause uses untrained voice '{clvid}'.")
                 disp = cl.get("display_text", "")
                 tts = cl.get("tts_text") or disp
                 u = count_units(disp)

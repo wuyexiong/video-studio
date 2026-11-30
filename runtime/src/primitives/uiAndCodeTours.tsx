@@ -1,8 +1,8 @@
 import React from 'react';
 import { AbsoluteFill, Easing, Img, OffthreadVideo, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, tonePalette } from '../theme/tokens';
-import { StudioVectorIcon } from '../core/icons';
-import { formatRollingMetric, getSmoothClauseValue, getBeatFrame, getActiveClauseIdx } from '../core/motion';
+import { isStudioVectorIconKey, StudioVectorIcon } from '../core/icons';
+import { FocusTarget, formatRollingMetric, getSmoothClauseValue, getBeatFrame, getActiveClauseIdx, resolveFocusedTarget, safeStaticSrc } from '../core/motion';
 import type { StudioScene } from '../core/types';
 import { FocusHudBlurHandoffMode, SkillEditorLintCleanupMode } from './extendedModes';
 
@@ -353,7 +353,7 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
             }}
           >
             {d.videoFile ? (
-              <OffthreadVideo src={staticFile(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#141416' }} />
+              <OffthreadVideo src={safeStaticSrc(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#141416' }} />
             ) : (
               <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: TOKENS.fontMono, fontSize: 28, color: TOKENS.inkMuted }}>
                 {d.placeholderLabel || 'Live Stream'}
@@ -389,7 +389,7 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
             <div style={{ fontSize: 30, fontWeight: 800, color: TOKENS.ink, marginBottom: 12, lineHeight: 1.28, textWrap: 'balance' as any }}>{callout.title}</div>
             {callout.bigMetric && (
               <div style={{ fontFamily: TOKENS.fontMono, fontSize: 54, fontWeight: 800, color: pal.fg, lineHeight: 1.08 }}>
-                {callout.bigMetric}
+                {formatRollingMetric(callout.bigMetric, sideEnter)}
               </div>
             )}
             {callout.note && (
@@ -466,48 +466,58 @@ export const PrimitiveTerminalCodeLive: React.FC<{ scene: StudioScene }> = ({ sc
           )}
         </div>
         <div style={{ padding: isAgentChat ? '32px 42px' : '28px 34px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {lines.map((ln, idx) => {
-            const numClauses = Math.max(1, scene.clauses.length);
-            const lineForClause = (c: number) =>
-              lines.length > numClauses ? Math.min(lines.length - 1, c + 1) : Math.min(lines.length - 1, c);
-            const targetClause = typeof ln.stepClause === 'number'
-              ? ln.stepClause
-              : Math.min(numClauses - 1, Math.max(0, lines.length > numClauses ? idx - 1 : idx));
-            const startF = idx === 0 ? 0 : getBeatFrame(scene, targetClause, fps, idx / Math.max(1, lines.length));
-            const p = settle(spring({ frame: frame - startF, fps, config: SPRING_SILKY }));
-            const typeP = interpolate(frame, [startF, startF + 16], [0.12, 1], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            });
-            const charsToShow = frame >= startF ? Math.ceil(ln.text.length * typeP) : 0;
-            const focusW = getSmoothClauseValue(scene, frame, fps, (c) => (lineForClause(c) === idx ? 1 : 0));
-            const visW = isAgentChat
-              ? frame >= startF ? 1 : 0
-              : getSmoothClauseValue(scene, frame, fps, (c) => {
-                  const cur = lineForClause(c);
-                  if (cur === idx) return 1;
-                  if (idx < cur) return 0.66;
-                  return 0.24;
-                });
-            const isCurrentActive = focusW > 0.45 && frame >= startF;
-            const color = isAgentChat
-              ? ln.kind === 'tree'
-                ? TOKENS.inkSecondary
-                : TOKENS.ink
-              : isCurrentActive
-              ? ln.kind === 'out'
+          {(() => {
+            const customFocus: FocusTarget[] | undefined = Array.isArray(d.clauseFocus) ? d.clauseFocus : undefined;
+            const numClauses = Math.max(1, (scene.clauses || []).length);
+            const targetAtClause = (c: number): FocusTarget => {
+              if (customFocus) return resolveFocusedTarget(c, numClauses, lines.length, customFocus);
+              return lines.length > numClauses ? Math.min(lines.length - 1, c + 1) : Math.min(Math.max(0, lines.length - 1), c);
+            };
+            return lines.map((ln, idx) => {
+              const lineText = String(ln.text ?? '');
+              const targetClause = typeof ln.stepClause === 'number'
+                ? ln.stepClause
+                : Math.min(numClauses - 1, Math.max(0, lines.length > numClauses ? idx - 1 : idx));
+              const startF = idx === 0 ? 0 : getBeatFrame(scene, targetClause, fps, idx / Math.max(1, lines.length));
+              const p = settle(spring({ frame: frame - startF, fps, config: SPRING_SILKY }));
+              const typeP = interpolate(frame, [startF, startF + 16], [0.12, 1], {
+                extrapolateLeft: 'clamp',
+                extrapolateRight: 'clamp',
+              });
+              const charsToShow = frame >= startF ? Math.ceil(lineText.length * typeP) : 0;
+              const rawFocusW = getSmoothClauseValue(scene, frame, fps, (c) => {
+                const t = targetAtClause(c);
+                return t === 'all' || t === idx ? 1 : 0;
+              });
+              const focusW = Math.max(ln.highlight ? 0.52 : 0, rawFocusW);
+              const visW = isAgentChat
+                ? frame >= startF ? 1 : 0
+                : getSmoothClauseValue(scene, frame, fps, (c) => {
+                    const cur = targetAtClause(c);
+                    if (cur === 'all' || cur === idx || ln.highlight) return 1;
+                    if (cur === 'overview') return 0.86;
+                    if (typeof cur === 'number' && idx < cur) return 0.66;
+                    return 0.24;
+                  });
+              const isCurrentActive = focusW > 0.45 && frame >= startF;
+              const color = isAgentChat
+                ? ln.kind === 'tree'
+                  ? TOKENS.inkSecondary
+                  : TOKENS.ink
+                : isCurrentActive
+                ? ln.kind === 'out'
+                  ? TOKENS.emerald
+                  : TOKENS.amber
+                : ln.kind === 'comment'
+                ? TOKENS.inkMuted
+                : ln.kind === 'out'
                 ? TOKENS.emerald
-                : TOKENS.amber
-              : ln.kind === 'comment'
-              ? TOKENS.inkMuted
-              : ln.kind === 'out'
-              ? TOKENS.emerald
-              : TOKENS.ink;
-            const slideX = isAgentChat ? 0 : p === 1 ? 6 * focusW : interpolate(p, [0, 1], [16, 6 * focusW]);
-            const visibleStr = ln.text.slice(0, charsToShow);
-            const circleDrawP = ln.circleWord
-              ? interpolate(frame, [startF + 6, startF + 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
-              : 0;
+                : TOKENS.ink;
+              const slideX = isAgentChat ? 0 : p === 1 ? 6 * rawFocusW : interpolate(p, [0, 1], [16, 6 * rawFocusW]);
+              const visibleStr = lineText.slice(0, charsToShow);
+              const circleDrawP = ln.circleWord
+                ? interpolate(frame, [startF + 6, startF + 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+                : 0;
 
             const renderTextWithCircle = () => {
               if (!ln.circleWord || !visibleStr.includes(ln.circleWord)) {
@@ -578,8 +588,8 @@ export const PrimitiveTerminalCodeLive: React.FC<{ scene: StudioScene }> = ({ sc
                   fontSize: isAgentChat ? (ln.kind === 'tree' ? 23 : 28) : 25,
                   fontWeight: isAgentChat ? (ln.kind === 'tree' ? 600 : 800) : 600,
                   color,
-                  background: !isAgentChat && focusW > 0.02 ? `rgba(245, 158, 11, ${(0.13 * focusW).toFixed(3)})` : 'transparent',
-                  borderLeft: isAgentChat ? 'none' : `3.5px solid rgba(245, 158, 11, ${focusW.toFixed(3)})`,
+                  background: !isAgentChat && focusW > 0.02 ? `rgba(254, 138, 0, ${(0.13 * focusW).toFixed(3)})` : 'transparent',
+                  borderLeft: isAgentChat ? 'none' : `3.5px solid rgba(254, 138, 0, ${focusW.toFixed(3)})`,
                   padding: isAgentChat ? (ln.kind === 'tree' ? '2px 0 2px 24px' : '4px 0') : '8px 16px',
                   borderRadius: 8,
                   opacity: p * visW,
@@ -609,7 +619,8 @@ export const PrimitiveTerminalCodeLive: React.FC<{ scene: StudioScene }> = ({ sc
                 </span>
               </div>
             );
-          })}
+          });
+          })()}
         </div>
       </div>
     </AbsoluteFill>
@@ -632,17 +643,22 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
     stepClause?: number;
   }> = Array.isArray(d.items) ? d.items : [];
 
+  const customFocus: FocusTarget[] | undefined = Array.isArray(d.clauseFocus) ? d.clauseFocus : undefined;
+  const numClauses = Math.max(1, (scene.clauses || []).length);
   const activeClause = getActiveClauseIdx(scene, frame, fps);
   const winEnter = spring({ frame, fps, config: SPRING_SNAPPY });
 
-  // Find which item is currently spotlighted based on activeClause
-  let activeItemIdx = 0;
-  for (let i = 0; i < items.length; i++) {
-    const scIdx = items[i].stepClause ?? i;
-    if (activeClause >= scIdx) {
-      activeItemIdx = i;
+  // Hoist per-clause target lookup once (O(N * C) precomputation instead of O(N^2 * C) inside .map)
+  const clauseTargets: FocusTarget[] = Array.from({ length: numClauses }, (_, c) => {
+    if (customFocus) return resolveFocusedTarget(c, numClauses, items.length, customFocus);
+    let idxAtC = 0;
+    for (let j = 0; j < items.length; j++) {
+      if (c >= (items[j].stepClause ?? j)) idxAtC = j;
     }
-  }
+    return idxAtC;
+  });
+  const curTarget = clauseTargets[Math.min(clauseTargets.length - 1, Math.max(0, activeClause))];
+  const activeItemIdx = typeof curTarget === 'number' ? curTarget : 0;
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
@@ -655,7 +671,7 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
           overflow: 'hidden',
           boxShadow: '0 32px 80px rgba(0,0,0,0.58)',
           opacity: winEnter,
-          transform: `translateY(${interpolate(winEnter, [0, 1], [24, d.topTitle || d.topPill ? 18 : -18])}px)`,
+          transform: `translateY(${interpolate(winEnter, [0, 1], [24, d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0) ? 18 : -18])}px)`,
         }}
       >
         {/* macOS Traffic Lights + File Path Header */}
@@ -685,24 +701,21 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
         {/* Progressive Clause-by-Clause Lines */}
         <div style={{ padding: '30px 36px', display: 'flex', flexDirection: 'column', gap: 18 }}>
           {items.map((it, idx) => {
+            const codeStr = String(it.code ?? '');
             const triggerClause = it.stepClause ?? idx;
             const startF = triggerClause === 0 ? 4 : getBeatFrame(scene, triggerClause, fps);
-            const isRevealed = frame >= startF - 2;
+            const isRevealed = Boolean(customFocus) || frame >= startF - 2;
             const p = settle(spring({ frame: frame - startF, fps, config: SPRING_SILKY }));
             const focusW = getSmoothClauseValue(scene, frame, fps, (c) => {
-              let activeIdxAtC = 0;
-              for (let j = 0; j < items.length; j++) {
-                if (c >= (items[j].stepClause ?? j)) activeIdxAtC = j;
-              }
-              return activeIdxAtC === idx ? 1 : 0;
+              const t = clauseTargets[c] ?? 0;
+              return t === 'all' || t === idx ? 1 : 0;
             });
             const visW = getSmoothClauseValue(scene, frame, fps, (c) => {
-              let activeIdxAtC = 0;
-              for (let j = 0; j < items.length; j++) {
-                if (c >= (items[j].stepClause ?? j)) activeIdxAtC = j;
-              }
-              if (c < triggerClause) return 0.12;
-              return activeIdxAtC === idx ? 1 : 0.48;
+              const t = clauseTargets[c] ?? 0;
+              if (t === 'all' || t === idx) return 1;
+              if (t === 'overview') return 0.86;
+              if (!customFocus && c < triggerClause) return 0.12;
+              return 0.48;
             });
             const isCurrentFocus = focusW > 0.45 && isRevealed;
             const pal = tonePalette(it.tone || 'amber');
@@ -711,7 +724,7 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
               extrapolateLeft: 'clamp',
               extrapolateRight: 'clamp',
             });
-            const charsToShow = isRevealed ? Math.ceil(it.code.length * typeP) : 0;
+            const charsToShow = isRevealed ? Math.ceil(codeStr.length * typeP) : 0;
 
             return (
               <div
@@ -745,7 +758,7 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
                   <div style={{ fontFamily: TOKENS.fontMono, fontSize: 23, fontWeight: 600, color: TOKENS.ink, lineHeight: 1.4, flex: 1 }}>
                     {isRevealed ? (
                       <>
-                        {it.code.slice(0, charsToShow)}
+                        {codeStr.slice(0, charsToShow)}
                         <span
                           style={{
                             display: 'inline-block',
@@ -769,6 +782,11 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
                       />
                     )}
                   </div>
+                  {it.badge && isRevealed && (
+                    <span style={{ padding: '4px 12px', borderRadius: 999, background: pal.bg, border: `1px solid ${pal.border}`, color: pal.fg, fontFamily: TOKENS.fontMono, fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap' }}>
+                      {it.badge}
+                    </span>
+                  )}
                 </div>
 
                 {/* Right White-Language Translation Spotlight Pill */}
@@ -809,7 +827,7 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
           }}
         >
           <span>{d.statusLeft || 'UTF-8 · Prompt Pruning Enabled'}</span>
-          <span>{d.statusRight || `Active Line: ${activeItemIdx + 1} / ${items.length}`}</span>
+          <span>{d.statusRight || (items.length > 0 ? `Active Line: ${activeItemIdx + 1} / ${items.length}` : 'Ready')}</span>
         </div>
       </div>
     </AbsoluteFill>
@@ -948,7 +966,7 @@ export const PrimitiveSplitTreeChatDispatch: React.FC<{ scene: StudioScene }> = 
           <div style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
               <div style={{ width: 78, height: 78, borderRadius: '50%', background: TOKENS.ink, color: '#141416', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 32, fontWeight: 900, border: `3px solid ${TOKENS.amber}` }}>
-                {sourceIcon}
+                {isStudioVectorIconKey(sourceIcon) ? <StudioVectorIcon name={sourceIcon} color="#141416" size={34} /> : sourceIcon}
               </div>
               <span style={{ fontSize: 22, fontWeight: 800, color: TOKENS.ink }}>{sourceLabel}</span>
             </div>
@@ -962,7 +980,7 @@ export const PrimitiveSplitTreeChatDispatch: React.FC<{ scene: StudioScene }> = 
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
               <div style={{ width: 78, height: 78, borderRadius: '50%', background: TOKENS.emeraldMint, color: '#0B1F1A', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: TOKENS.fontMono, fontSize: 26, fontWeight: 900 }}>
-                {targetIcon}
+                {isStudioVectorIconKey(targetIcon) ? <StudioVectorIcon name={targetIcon} color="#0B1F1A" size={34} /> : targetIcon}
               </div>
               <span style={{ fontSize: 22, fontWeight: 800, color: TOKENS.emeraldMint }}>{targetLabel}</span>
             </div>
@@ -1215,25 +1233,41 @@ export const PrimitiveSpotlightWindowTour: React.FC<{ scene: StudioScene }> = ({
   const sideP = callout ? settle(spring({ frame: frame - calloutF, fps, config: SPRING_SNAPPY })) : 0;
   const calloutPal = tonePalette(callout?.tone || 'amber');
 
-  let activeSeqIdx = 0;
-  focusSeq.forEach((fs, idx) => {
-    const scIdx = fs.stepClause ?? idx;
-    if (activeClause >= scIdx) activeSeqIdx = idx;
-  });
+  const seqIdxAtClause = (c: number): number => {
+    let idxAtC = 0;
+    focusSeq.forEach((fs, idx) => {
+      const scIdx = fs.stepClause ?? idx;
+      if (c >= scIdx) idxAtC = idx;
+    });
+    return idxAtC;
+  };
+  const activeSeqIdx = seqIdxAtClause(activeClause);
   const curSeqItem = focusSeq[activeSeqIdx];
+  const fallbackBox = d.focusBox || { xPct: 28, yPct: 34, wPct: 44, hPct: 22 };
 
-  const focusBox: { xPct: number; yPct: number; wPct: number; hPct: number } = curSeqItem ||
-    d.focusBox || {
-      xPct: 28,
-      yPct: 34,
-      wPct: 44,
-      hPct: 22,
-    };
+  const smoothMetric = (getter: (item: (typeof focusSeq)[number]) => number, fallbackVal: number): number => {
+    if (focusSeq.length === 0) return fallbackVal;
+    if (focusSeq.length === 1) return getter(focusSeq[0]);
+    const vals = focusSeq.map(getter);
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    if (Math.abs(hi - lo) < 0.001) return lo;
+    const norm = getSmoothClauseValue(scene, frame, fps, (c) => (vals[seqIdxAtClause(c)] - lo) / (hi - lo));
+    return lo + norm * (hi - lo);
+  };
+
+  const focusBox = {
+    xPct: smoothMetric((it) => it.xPct, Number(fallbackBox.xPct ?? 28)),
+    yPct: smoothMetric((it) => it.yPct, Number(fallbackBox.yPct ?? 34)),
+    wPct: smoothMetric((it) => it.wPct, Number(fallbackBox.wPct ?? 44)),
+    hPct: smoothMetric((it) => it.hPct, Number(fallbackBox.hPct ?? 22)),
+  };
   const inlineTag = curSeqItem?.tag || d.focusTag;
   const blurZones: Array<{ xPct: number; yPct: number; wPct: number; hPct: number }> = Array.isArray(d.blurZones)
     ? d.blurZones
     : [];
-  const targetScale = Number(curSeqItem?.zoomScale ?? d.zoomScale ?? 1.14);
+  const defaultZoom = Number(d.zoomScale ?? 1.14);
+  const targetScale = smoothMetric((it) => Number(it.zoomScale ?? defaultZoom), defaultZoom);
   const curScale = interpolate(focusP, [0, 1], [1, targetScale]);
 
   // Zoom precisely around focusBox center with edge-safe clamping so focusBox never clips
@@ -1310,9 +1344,9 @@ export const PrimitiveSpotlightWindowTour: React.FC<{ scene: StudioScene }> = ({
               }}
             >
               {d.videoFile ? (
-                <OffthreadVideo src={staticFile(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                <OffthreadVideo src={safeStaticSrc(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               ) : d.imageFile ? (
-                <Img src={staticFile(d.imageFile)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                <Img src={safeStaticSrc(d.imageFile)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               ) : treeItems.length > 0 ? (
                 <div style={{ width: '100%', height: '100%', padding: '26px 36px', background: '#1D1E22', display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {treeItems.map((ti, idx) => {

@@ -29,6 +29,7 @@ export const STUDIO_VECTOR_ICON_KEYS: ReadonlySet<string> = new Set([
   'file', 'code', 'file-code',
   'infinity', 'loop',
   'layers',
+  'chart', 'bar-chart', 'analytics',
   'key',
   'bell',
   'moon', 'sleep',
@@ -307,6 +308,16 @@ export const StudioVectorIcon: React.FC<{
     return (
       <svg {...common}>
         <path d="M19.5 14.2A7.5 7.5 0 0 1 9.8 4.5A7.5 7.5 0 1 0 19.5 14.2Z" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (k === 'chart' || k === 'bar-chart' || k === 'analytics') {
+    return (
+      <svg {...common}>
+        <line x1="3.5" y1="20" x2="20.5" y2="20" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+        <rect x="5.5" y="12.5" width="3.2" height="7.5" rx="1" stroke={color} strokeWidth={strokeWidth - 0.3} fill={color} fillOpacity={0.22} />
+        <rect x="10.4" y="8.5" width="3.2" height="11.5" rx="1" stroke={color} strokeWidth={strokeWidth - 0.3} fill={color} fillOpacity={0.45} />
+        <rect x="15.3" y="4.5" width="3.2" height="15.5" rx="1" stroke={color} strokeWidth={strokeWidth - 0.3} fill={color} fillOpacity={0.8} />
       </svg>
     );
   }

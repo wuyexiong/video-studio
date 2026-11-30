@@ -16,3 +16,6 @@ __pycache__/
 .vstudio_cache/
 *.mp4
 *.wav
+
+# Local review reports
+docs/code_review_report.html

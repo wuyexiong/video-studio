@@ -454,8 +454,8 @@ class TestBuildVideoUnit(unittest.TestCase):
                                 "data": {
                                     "totalDots": 100,
                                     "highlightDots": 60,
-                                    "statValue": "60%",
-                                    "statLabel": "佣金比例",
+                                    "metricValue": "60%",
+                                    "metricLabel": "佣金比例",
                                 },
                             },
                         ],

@@ -3,9 +3,12 @@
 import os
 import hashlib
 import re
+import shutil
+import urllib.request
 from pathlib import Path
 
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+if "HF_ENDPOINT" not in os.environ and os.environ.get("VSTUDIO_USE_HF_MIRROR", "1") == "1":
+    os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -23,7 +26,19 @@ REMOTION_BIN = RUNTIME_DIR / "node_modules" / ".bin" / "remotion"
 CHROME_PATH = os.environ.get("VSTUDIO_CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 
-FFMPEG = os.environ.get("VSTUDIO_FFMPEG", "/opt/homebrew/bin/ffmpeg")
+FFMPEG = os.environ.get("VSTUDIO_FFMPEG") or shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+
+
+LSOF_BIN = os.environ.get("VSTUDIO_LSOF") or shutil.which("lsof") or "/usr/sbin/lsof"
+
+
+NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+TTS_SERVER_LOCK_PATH = Path(os.environ.get("VSTUDIO_TTS_LOCK_PATH", "/tmp/vstudio_gsv_9880.lock"))
+
+
+TTS_SERVER_STATE_PATH = Path(os.environ.get("VSTUDIO_TTS_STATE_PATH", "/tmp/vstudio_gsv_9880_state.json"))
 
 
 VOICE_CLONE_ROOT = Path(os.environ.get("VSTUDIO_VOICE_ROOT", "/Users/hahaxiong/Toos/VoiceClone")).expanduser()
@@ -118,7 +133,7 @@ def sha256_str(s: str) -> str:
 
 
 def compute_runtime_source_hash() -> str:
-    """Hash Remotion runtime source files so TSX/theme edits automatically invalidate stale chapter renders."""
+    """Hash Remotion runtime source files + design_tokens.json + package.json so theme/TSX edits invalidate stale chapter renders."""
     src_dir = RUNTIME_DIR / "src"
     h = hashlib.sha256()
     if src_dir.is_dir():
@@ -128,4 +143,10 @@ def compute_runtime_source_hash() -> str:
                 h.update(b"\0")
                 h.update(p.read_bytes())
                 h.update(b"\0")
+    for extra in (SKILL_ROOT / "resources" / "design_tokens.json", RUNTIME_DIR / "package.json"):
+        if extra.is_file():
+            h.update(extra.relative_to(SKILL_ROOT).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(extra.read_bytes())
+            h.update(b"\0")
     return h.hexdigest()[:12]

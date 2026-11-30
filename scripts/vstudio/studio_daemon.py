@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .config import REMOTION_BIN, RUNTIME_DIR, sha256_str
+from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, sha256_str
 from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 
 
@@ -33,7 +33,7 @@ PREVIEW_REGISTRY_PATH = RUNTIME_DIR / ".preview_servers.json"
 _REMOTION_INPUT_PROPS_RE = re.compile(r"window\.remotion_inputProps\s*=\s*(.+?);</script>", re.DOTALL)
 
 
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_NO_PROXY_OPENER = NO_PROXY_OPENER
 
 
 def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
@@ -383,11 +383,20 @@ def stage_preview_bundle(
     return preview_props_path, studio_props_path, preview_rel, public_root
 
 
+def _is_remotion_pid(pid: int) -> bool:
+    try:
+        res = subprocess.run(["/bin/ps", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, check=False)
+        cmd_str = (res.stdout or "").lower()
+        return "remotion" in cmd_str or "node" in cmd_str
+    except Exception:
+        return False
+
+
 def _kill_port_listeners(port: int) -> bool:
     killed = False
     try:
         res = subprocess.run(
-            ["/usr/sbin/lsof", "-ti", f"TCP:{int(port)}", "-sTCP:LISTEN"],
+            [LSOF_BIN, "-ti", f"TCP:{int(port)}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
             check=False,
@@ -406,7 +415,7 @@ def _kill_port_listeners(port: int) -> bool:
 
 
 def stop_project_studio(proj_dir: Path, out_dir: Path, slug: str) -> bool:
-    """Stop only the Remotion Studio instance belonging to this project, leaving other agents' ports untouched."""
+    """Stop only the Remotion Studio instance belonging to this project and prune legacy shared preview dirs."""
     stopped = False
     PREVIEW_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(PREVIEW_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
@@ -415,6 +424,7 @@ def stop_project_studio(proj_dir: Path, out_dir: Path, slug: str) -> bool:
         dir_key = str(proj_dir.resolve())
         entry = reg.get(dir_key) or {}
         pid = entry.get("pid")
+        entry_preview_key = str(entry.get("previewKey") or "")
         cand_ports: list[int] = []
         if entry.get("port"):
             cand_ports.append(int(entry["port"]))
@@ -425,7 +435,7 @@ def stop_project_studio(proj_dir: Path, out_dir: Path, slug: str) -> bool:
         for port in cand_ports:
             info = inspect_studio_port(int(port))
             if _port_matches_project(info, proj_dir, slug, info.get("previewKey") or f"preview_{slug}"):
-                if pid:
+                if pid and _is_remotion_pid(int(pid)):
                     try:
                         os.killpg(os.getpgid(int(pid)), py_signal.SIGTERM)
                         stopped = True
@@ -441,6 +451,17 @@ def stop_project_studio(proj_dir: Path, out_dir: Path, slug: str) -> bool:
         _save_preview_registry(reg)
     for fn in ("preview_server.json", "preview_url.txt"):
         (out_dir / fn).unlink(missing_ok=True)
+    # Clean up any legacy staged preview folder inside shared runtime/public owned by this project
+    for cand_key in filter(None, {entry_preview_key, f"preview_{slug}"}):
+        legacy_dir = RUNTIME_DIR / "public" / cand_key
+        bundle_p = legacy_dir / "preview_bundle.json"
+        if bundle_p.is_file():
+            try:
+                owner = str(json.loads(bundle_p.read_text(encoding="utf-8")).get("projectDir") or "")
+                if not owner or Path(owner).resolve() == proj_dir.resolve():
+                    shutil.rmtree(legacy_dir, ignore_errors=True)
+            except Exception:
+                pass
     return stopped
 
 

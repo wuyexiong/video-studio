@@ -161,12 +161,15 @@ export const PrimitiveStackSliceBuilder: React.FC<{ scene: StudioScene }> = ({ s
     layers: Array<{ label: string; sub?: string; color: 'blue' | 'purple' | 'amber' | 'emerald' | 'coral'; stepClause: number }>;
   }> = Array.isArray(d.columns) ? d.columns : [];
 
-  const layerColorMap = {
+  const layerColorMap: Record<string, { bg: string; border: string; text: string; sub: string }> = {
     blue: { bg: '#2F3642', border: '#6E8CA8', text: '#FFFFFF', sub: '#CBD5E1' },
+    slate: { bg: TOKENS.slateFill, border: TOKENS.slate, text: '#FFFFFF', sub: TOKENS.slateLight },
     purple: { bg: 'rgba(124, 91, 253, 0.18)', border: '#8B70FD', text: '#FFFFFF', sub: '#DDD6FE' },
+    violet: { bg: 'rgba(124, 91, 253, 0.18)', border: TOKENS.violet, text: '#FFFFFF', sub: '#DDD6FE' },
     amber: { bg: 'rgba(254, 138, 0, 0.18)', border: '#FE8A00', text: '#FFFFFF', sub: '#FDBA74' },
     emerald: { bg: 'rgba(19, 159, 107, 0.20)', border: '#17B7A6', text: '#FFFFFF', sub: '#6EE7B7' },
     coral: { bg: 'rgba(224, 85, 73, 0.18)', border: '#E05549', text: '#FFFFFF', sub: '#FCA5A5' },
+    neutral: { bg: TOKENS.card, border: TOKENS.border, text: '#FFFFFF', sub: TOKENS.inkSecondary },
   };
 
   return (
@@ -177,7 +180,7 @@ export const PrimitiveStackSliceBuilder: React.FC<{ scene: StudioScene }> = ({ s
           flexDirection: 'row',
           alignItems: 'center',
           gap: 48,
-          transform: `translateY(${d.topTitle || d.topPill ? 24 : -14}px)`,
+          transform: `translateY(${d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0) ? 24 : -14}px)`,
         }}
       >
         {columns.map((col, cIdx) => {
@@ -271,21 +274,21 @@ export const PrimitiveStackSliceBuilder: React.FC<{ scene: StudioScene }> = ({ s
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 'auto' }}>
-                {col.layers.map((ly, lIdx) => {
+                {(col.layers || []).map((ly, lIdx) => {
                   const lyClause = ly.stepClause ?? 0;
-                  const lyF = lyClause === 0 ? 4 : getBeatFrame(scene, Math.min(lyClause, Math.max(0, scene.clauses.length - 1)), fps);
+                  const lyF = lyClause === 0 ? 4 : getBeatFrame(scene, Math.min(lyClause, Math.max(0, (scene.clauses || []).length - 1)), fps);
                   const lp = settle(spring({ frame: frame - lyF, fps, config: SPRING_SILKY }));
                   const focusW = getSmoothClauseValue(scene, frame, fps, (c) => (c === lyClause ? 1 : 0));
                   const shownW = getSmoothClauseValue(scene, frame, fps, (c) => (c >= lyClause ? (c === lyClause ? 1 : 0.82) : 0.08));
                   const isShown = frame >= lyF - 2;
-                  const cStyle = layerColorMap[ly.color || 'blue'];
+                  const cStyle = layerColorMap[ly.color || 'blue'] || layerColorMap.blue;
                   const liftY = isShown ? interpolate(lp, [0, 1], [24, -4 * focusW]) : 22;
 
                   return (
                     <div
                       key={lIdx}
                       style={{
-                        height: col.layers.length <= 2 ? 128 : 86,
+                        height: (col.layers || []).length <= 2 ? 128 : 86,
                         padding: '0 18px',
                         borderRadius: 14,
                         background: cStyle.bg,
@@ -571,10 +574,10 @@ export const PrimitiveDeepModuleBox: React.FC<{ scene: StudioScene }> = ({ scene
               justifyContent: 'center',
             }}
           >
-            {(rooms as Array<string | { title: string; sub?: string }>).map((rm, idx) => {
+            {(rooms as Array<string | { title?: string; label?: string; sub?: string }>).map((rm, idx) => {
               const rmP = settle(spring({ frame: frame - (step3F + idx * 3), fps, config: SPRING_SNAPPY }));
-              let mainLabel = typeof rm === 'string' ? rm : rm.title;
-              let subLabel = typeof rm === 'string' ? undefined : rm.sub;
+              let mainLabel = String(typeof rm === 'string' ? rm : rm?.title ?? rm?.label ?? '');
+              let subLabel = typeof rm === 'string' ? undefined : rm?.sub;
               if (typeof rm === 'string' && rm.includes(' · ')) {
                 const [p1Str, ...rest] = rm.split(' · ');
                 mainLabel = p1Str.trim();
@@ -656,13 +659,15 @@ export const PrimitiveOrgTreeRadiate: React.FC<{ scene: StudioScene }> = ({ scen
     : ['Card.tsx', 'Nav.tsx', 'Form.tsx', 'Modal.tsx', 'Input.tsx', 'utils.ts', 'config.ts', 'styles.ts', 'api.ts', 'hooks.ts'];
   const enterP = settle(spring({ frame, fps, config: SPRING_SNAPPY }));
   const lineTone = d.tone === 'emerald' ? TOKENS.emeraldMint : d.tone === 'amber' ? TOKENS.amber : TOKENS.coral;
+  const hubBg = d.tone === 'coral' ? TOKENS.coral : d.tone === 'emerald' ? TOKENS.emeraldMint : TOKENS.amber;
+  const spokeCount = Math.max(1, spokes.length);
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
       <div style={{ position: 'relative', width: 1400, height: 600, transform: 'translateY(22px)' }}>
         <svg width={1400} height={600} style={{ position: 'absolute', inset: 0 }}>
           {spokes.map((_, idx) => {
-            const angle = (idx / spokes.length) * Math.PI * 2 - Math.PI / 2;
+            const angle = (idx / spokeCount) * Math.PI * 2 - Math.PI / 2;
             const rx = 470;
             const ry = 215;
             const x2 = 700 + Math.cos(angle) * rx;
@@ -684,7 +689,7 @@ export const PrimitiveOrgTreeRadiate: React.FC<{ scene: StudioScene }> = ({ scen
         </svg>
 
         {spokes.map((label, idx) => {
-          const angle = (idx / spokes.length) * Math.PI * 2 - Math.PI / 2;
+          const angle = (idx / spokeCount) * Math.PI * 2 - Math.PI / 2;
           const x = 700 + Math.cos(angle) * 470;
           const y = 300 + Math.sin(angle) * 215;
           const sp = settle(spring({ frame: frame - idx * 3, fps, config: SPRING_SNAPPY }));
@@ -727,14 +732,14 @@ export const PrimitiveOrgTreeRadiate: React.FC<{ scene: StudioScene }> = ({ scen
             width: 310,
             height: 108,
             borderRadius: 18,
-            background: TOKENS.amber,
+            background: hubBg,
             color: '#141416',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             fontSize: 34,
             fontWeight: 900,
-            boxShadow: '0 0 45px rgba(254, 138, 0, 0.42)',
+            boxShadow: `0 0 45px ${hubBg}66`,
             transform: `scale(${enterP})`,
             padding: '0 18px',
             textAlign: 'center',
@@ -821,9 +826,13 @@ export const PrimitivePipelineTimelineFlow: React.FC<{ scene: StudioScene }> = (
               fontSize: 28,
               fontWeight: 900,
               color: TOKENS.coral,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 12,
             }}
           >
-            {d.failBanner || '⚠️ 僵化長流程致命傷：前序一步偏差，錯誤順著整條鏈路骨牌式傳染！'}
+            <StudioVectorIcon name="alert" color={TOKENS.coral} size={28} />
+            <span>{d.failBanner || '僵化长流程致命伤：前序一步偏差，错误顺着整条链路骨牌传染'}</span>
           </div>
         )}
       </div>
@@ -1126,10 +1135,12 @@ export const PrimitiveMultiPerspectiveRing: React.FC<{ scene: StudioScene }> = (
             <circle cx={260} cy={240} r={155} fill="none" stroke="#4D4D52" strokeWidth={2} strokeDasharray="7 7" />
           </svg>
           {nodes.slice(0, 5).map((nd, idx, arr) => {
-            const angle = (idx / arr.length) * Math.PI * 2 - Math.PI / 2;
+            const safeLen = Math.max(1, arr.length);
+            const angle = (idx / safeLen) * Math.PI * 2 - Math.PI / 2;
             const cx = 260 + Math.cos(angle) * 155;
             const cy = 240 + Math.sin(angle) * 155;
-            const isSpeaking = nd.label === activeSpeaker || idx === activeMsgIdx % arr.length;
+            const hasExactSpeakerMatch = arr.some((item) => item.label === activeSpeaker);
+            const isSpeaking = hasExactSpeakerMatch ? nd.label === activeSpeaker : idx === activeMsgIdx % safeLen;
             const col = nd.color || TOKENS.amber;
             return (
               <div

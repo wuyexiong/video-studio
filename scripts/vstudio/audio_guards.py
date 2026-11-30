@@ -4,6 +4,7 @@ import difflib
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -331,7 +332,9 @@ def is_healthy_clause_audio(
 
     has_en = bool(expected_text and re.search(r"[A-Za-z]", expected_text))
     if asr_engine is not None and expected_text and (n_units >= 5 or has_en):
-        tmp_chk = Path(f"/tmp/vstudio_asr_chk_{os.getpid()}.wav")
+        fd_tmp, tmp_name = tempfile.mkstemp(prefix="vstudio_asr_chk_", suffix=".wav")
+        os.close(fd_tmp)
+        tmp_chk = Path(tmp_name)
         try:
             sf.write(str(tmp_chk), wav_arr, sr, subtype="PCM_16")
             asr_res = asr_engine.transcribe(str(tmp_chk))

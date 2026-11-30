@@ -1,5 +1,7 @@
 """Multi-voice registry resolution, reference prompt fallback, server weight hot-swap, and RMS balancing."""
 
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import subprocess
@@ -10,10 +12,53 @@ import urllib.request
 from pathlib import Path
 import numpy as np
 
-from .config import PROMPT_DIR, VOICE_CLONE_ROOT, VOICE_PRESETS, VOICE_REGISTRY_PATH
+from .config import (
+    NO_PROXY_OPENER,
+    PROMPT_DIR,
+    TTS_SERVER_LOCK_PATH,
+    TTS_SERVER_STATE_PATH,
+    VOICE_CLONE_ROOT,
+    VOICE_PRESETS,
+    VOICE_REGISTRY_PATH,
+)
 
 
 _ACTIVE_SERVER_WEIGHTS: tuple[str, str] | None = None
+
+
+@contextmanager
+def tts_server_lock():
+    """Cross-process file lock protecting singleton 127.0.0.1:9880 weight swaps and /tts synthesis."""
+    TTS_SERVER_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(TTS_SERVER_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def _read_persisted_server_weights() -> tuple[str, str] | None:
+    if TTS_SERVER_STATE_PATH.is_file():
+        try:
+            obj = json.loads(TTS_SERVER_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(obj, dict) and obj.get("gpt_weights") and obj.get("sovits_weights"):
+                return (str(obj["gpt_weights"]), str(obj["sovits_weights"]))
+        except Exception:
+            pass
+    return None
+
+
+def _write_persisted_server_weights(pair: tuple[str, str]) -> None:
+    try:
+        tmp_p = TTS_SERVER_STATE_PATH.with_suffix(f".{os.getpid()}.tmp.json")
+        tmp_p.write_text(
+            json.dumps({"gpt_weights": pair[0], "sovits_weights": pair[1]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp_p.replace(TTS_SERVER_STATE_PATH)
+    except Exception:
+        pass
 
 
 def resolve_voice_aux_refs(vcfg: dict) -> list[str]:
@@ -103,6 +148,8 @@ def resolve_voice_preset(
             return vid, vcfg, cand, str(abs_p), p_obj.get("prompt_text", ""), p_obj.get("prompt_lang", "zh")
 
     # If no preset file exists on disk yet
+    if not presets:
+        raise ValueError(f"Voice '{vid}' has no presets configured in registry.")
     p_obj = presets.get(req_p) or next(iter(presets.values()))
     raw_p = p_obj.get("ref_audio_path", "")
     abs_p = Path(raw_p) if os.path.isabs(raw_p) else (VOICE_CLONE_ROOT / raw_p).resolve()
@@ -113,8 +160,11 @@ def ensure_voice_weights_on_server(vid: str, vcfg: dict) -> None:
     global _ACTIVE_SERVER_WEIGHTS
     gpt_rel = vcfg.get("gpt_weights", "")
     sov_rel = vcfg.get("sovits_weights", "")
+    if not gpt_rel or not sov_rel:
+        raise FileNotFoundError(f"Voice '{vid}' is missing gpt_weights or sovits_weights in registry.")
     pair = (gpt_rel, sov_rel)
-    if _ACTIVE_SERVER_WEIGHTS == pair:
+    persisted = _read_persisted_server_weights()
+    if _ACTIVE_SERVER_WEIGHTS == pair and (persisted is None or persisted == pair):
         return
 
     gpt_abs = (VOICE_CLONE_ROOT / gpt_rel).resolve()
@@ -132,11 +182,12 @@ def ensure_voice_weights_on_server(vid: str, vcfg: dict) -> None:
         ("/set_sovits_weights", sov_rel, "SoVITS"),
     ]:
         url = f"http://127.0.0.1:9880{ep}?weights_path={urllib.parse.quote(w_rel)}"
-        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=60) as resp:
+        with NO_PROXY_OPENER.open(urllib.request.Request(url, method="GET"), timeout=60) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
             if not body.get("skipped", False):
                 print(f"[VoiceClone] Hot-swapped {label} weights for '{vid}' -> {w_rel}")
     _ACTIVE_SERVER_WEIGHTS = pair
+    _write_persisted_server_weights(pair)
 
 
 def normalize_clause_rms(wav_arr: np.ndarray, target_rms: float = 0.085) -> np.ndarray:
@@ -158,7 +209,7 @@ def normalize_clause_rms(wav_arr: np.ndarray, target_rms: float = 0.085) -> np.n
 def ensure_tts_server() -> None:
     def is_up() -> bool:
         try:
-            urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:9880/", method="GET"), timeout=2)
+            NO_PROXY_OPENER.open(urllib.request.Request("http://127.0.0.1:9880/", method="GET"), timeout=2)
             return True
         except urllib.error.HTTPError:
             return True
@@ -167,17 +218,20 @@ def ensure_tts_server() -> None:
 
     if is_up():
         return
-    print("[VoiceClone] Starting background GPT-SoVITS service on 127.0.0.1:9880...")
-    with open("/tmp/gsv_api.log", "ab") as log_f:
-        subprocess.Popen(
-            ["/bin/bash", str(VOICE_CLONE_ROOT / "2_start_api.sh")],
-            stdout=log_f,
-            stderr=log_f,
-            start_new_session=True,
-        )
-    for _ in range(45):
-        time.sleep(1.0)
+    with tts_server_lock():
         if is_up():
-            print("[VoiceClone] API online!")
             return
+        print("[VoiceClone] Starting background GPT-SoVITS service on 127.0.0.1:9880...")
+        with open("/tmp/gsv_api.log", "ab") as log_f:
+            subprocess.Popen(
+                ["/bin/bash", str(VOICE_CLONE_ROOT / "2_start_api.sh")],
+                stdout=log_f,
+                stderr=log_f,
+                start_new_session=True,
+            )
+        for _ in range(45):
+            time.sleep(1.0)
+            if is_up():
+                print("[VoiceClone] API online!")
+                return
     raise RuntimeError("VoiceClone API failed to start on 127.0.0.1:9880. Check /tmp/gsv_api.log")

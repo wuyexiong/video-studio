@@ -12,8 +12,8 @@ import numpy as np
 import soundfile as sf
 from scipy import signal
 
-from .config import FFMPEG, sha256_str
-from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset
+from .config import FFMPEG, NO_PROXY_OPENER, sha256_str
+from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset, tts_server_lock
 from .text_norm import count_units, normalize_clause_entry, normalize_tts_text
 from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio
 
@@ -237,8 +237,6 @@ def synth_and_align_clause(
     aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
     asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
 
-    ensure_voice_weights_on_server(vid, vcfg)
-
     eos_punct = "." if eff_preset == "en" else "。"
     punct_text = clean_tts.rstrip("，,；; ") + ("" if clean_tts.rstrip().endswith(("。", "！", "？", ".", "!", "?")) else eos_punct)
     retry_configs = [
@@ -287,27 +285,32 @@ def synth_and_align_clause(
         }
         raw_tmp = cache_dir / f"raw_{key}.wav"
         pcm48_tmp = cache_dir / f"pcm48_{key}.wav"
-        req = urllib.request.Request(
-            "http://127.0.0.1:9880/tts",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            raw_tmp.write_bytes(resp.read())
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:9880/tts",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with tts_server_lock():
+                ensure_voice_weights_on_server(vid, vcfg)
+                with NO_PROXY_OPENER.open(req, timeout=180) as resp:
+                    raw_tmp.write_bytes(resp.read())
 
-        subprocess.run([
-            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
-        ], check=True)
-        raw_tmp.unlink(missing_ok=True)
+            subprocess.run([
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)
+            ], check=True)
+            raw_tmp.unlink(missing_ok=True)
 
-        wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
-        wav = wav - float(np.mean(wav)) if len(wav) else np.zeros(int(0.1 * sr), dtype=np.float32)
+            wav, _ = sf.read(str(pcm48_tmp), dtype="float32")
+            wav = wav - float(np.mean(wav)) if len(wav) else np.zeros(int(0.1 * sr), dtype=np.float32)
 
-        align_lang = "English" if cur_preset == "en" else "Chinese"
-        res = aligner_obj.align(pcm48_tmp, clean_tts, language=align_lang)
-        pcm48_tmp.unlink(missing_ok=True)
+            align_lang = "English" if cur_preset == "en" else "Chinese"
+            res = aligner_obj.align(pcm48_tmp, clean_tts, language=align_lang)
+        finally:
+            raw_tmp.unlink(missing_ok=True)
+            pcm48_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []
 
         win = max(1, int(0.005 * sr))
@@ -448,7 +451,6 @@ def synth_and_align_group(
     aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
     asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
 
-    ensure_voice_weights_on_server(vid, vcfg)
     payload = {
         "text": joined,
         "text_lang": resolved_lang,
@@ -478,8 +480,10 @@ def synth_and_align_group(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            raw_tmp.write_bytes(resp.read())
+        with tts_server_lock():
+            ensure_voice_weights_on_server(vid, vcfg)
+            with NO_PROXY_OPENER.open(req, timeout=180) as resp:
+                raw_tmp.write_bytes(resp.read())
         subprocess.run([
             FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(raw_tmp), "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(pcm48_tmp)

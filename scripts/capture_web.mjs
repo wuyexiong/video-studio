@@ -199,8 +199,9 @@ try {
     '-y', '-hide_banner', '-loglevel', 'error',
     '-framerate', String(fps),
     '-i', path.join(tmpDir, 'f_%05d.jpg'),
-    '-vf', `scale=${width}:${height}:flags=lanczos`,
+    '-vf', `scale=trunc(${width}/2)*2:trunc(${height}/2)*2:flags=lanczos`,
     '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
     outMp4,
   ]);
 

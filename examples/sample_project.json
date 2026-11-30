@@ -3,8 +3,8 @@
   "title": "Sample Multi-Chapter Video Project",
   "archetype": "teardown",
   "voice_mode": "clone",
-  "default_preset": "mix",
-  "speed_factor": 1.10,
+  "default_preset": "chat",
+  "speed_factor": 1.08,
   "fps": 30,
   "chapters": [
     {
@@ -13,7 +13,6 @@
         {
           "id": "s1",
           "primitive": "chapter_card",
-          "preset": "zh",
           "clauses": [
             {
               "tts_text": "为什么 90% 独立开发工具活不过第一周？",

@@ -11,9 +11,19 @@ import { SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, tonePalette } from '
 import { StudioVectorIcon } from './icons';
 import type { StudioScene } from './types';
 
-export function formatRollingMetric(raw: string, progress: number): string {
-  if (progress >= 0.99) return raw;
-  return raw.replace(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g, (match) => {
+import { staticFile } from 'remotion';
+
+export function safeStaticSrc(src?: string): string {
+  const clean = String(src ?? '').trim();
+  if (!clean) return '';
+  if (/^(https?:|data:|blob:)/i.test(clean)) return clean;
+  return staticFile(clean.replace(/^\.?\//, ''));
+}
+
+export function formatRollingMetric(raw: unknown, progress: number): string {
+  const str = String(raw ?? '');
+  if (!str || progress >= 0.99) return str;
+  return str.replace(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g, (match) => {
     const hasComma = match.includes(',');
     const clean = match.replace(/,/g, '');
     const num = parseFloat(clean);
@@ -39,7 +49,8 @@ export function resolveFocusedTarget(
   customFocus?: FocusTarget[]
 ): FocusTarget {
   if (Array.isArray(customFocus) && customFocus[clauseIdx] !== undefined) {
-    return customFocus[clauseIdx];
+    const raw = customFocus[clauseIdx];
+    return typeof raw === 'number' && raw < 0 ? 'overview' : raw;
   }
   if (numItems <= 0) return 0;
   if (numClauses === numItems + 1 && numItems >= 2) {
@@ -54,15 +65,17 @@ export function getSmoothClauseValue(
   fps: number,
   valueAtClause: (clauseIdx: number) => number
 ): number {
-  const n = Math.max(1, scene.clauses.length);
+  const clauses = Array.isArray(scene?.clauses) ? scene.clauses : [];
+  const n = Math.max(1, clauses.length);
   let val = valueAtClause(0);
   for (let k = 1; k < n; k++) {
     const prevV = valueAtClause(k - 1);
     const nextV = valueAtClause(k);
-    if (Math.abs(nextV - prevV) > 0.001) {
-      const triggerF = Math.max(2, Math.round((scene.clauses[k].start - scene.start - 0.04) * fps));
+    if (Math.abs(nextV - prevV) > 0.001 && clauses[k]) {
+      const triggerF = Math.max(2, Math.round((clauses[k].start - (scene.start || 0) - 0.04) * fps));
       if (frame >= triggerF) {
-        const sp = settle(spring({ frame: frame - triggerF, fps, config: SPRING_SILKY }));
+        const elapsed = frame - triggerF;
+        const sp = elapsed >= 45 ? 1 : settle(spring({ frame: elapsed, fps, config: SPRING_SILKY }));
         val += (nextV - prevV) * sp;
       }
     }
@@ -105,22 +118,58 @@ export const SceneStageTransition: React.FC<{ durationInFrames: number; children
 };
 
 export function getBeatFrame(scene: StudioScene, clauseIdx: number, fps: number, fallbackRatio = 0.48): number {
-  const cl = scene.clauses[clauseIdx];
-  if (cl) {
-    return Math.max(4, Math.round((cl.start - scene.start) * fps));
+  const clauses = Array.isArray(scene?.clauses) ? scene.clauses : [];
+  const cl = clauses[clauseIdx];
+  const scStart = Number.isFinite(scene?.start) ? scene.start : 0;
+  if (cl && Number.isFinite(cl.start)) {
+    return Math.max(4, Math.round((cl.start - scStart) * fps));
   }
-  return Math.max(8, Math.round(scene.duration * fallbackRatio * fps));
+  const safeDur =
+    Number.isFinite(scene?.duration) && scene.duration > 0
+      ? scene.duration
+      : Math.max(0.2, (Number.isFinite(scene?.end) ? scene.end : scStart + 3) - scStart);
+  return Math.max(8, Math.round(safeDur * fallbackRatio * fps));
 }
 
 export function getActiveClauseIdx(scene: StudioScene, frame: number, fps: number): number {
-  const absSec = scene.start + frame / fps;
+  const clauses = Array.isArray(scene?.clauses) ? scene.clauses : [];
+  const scStart = Number.isFinite(scene?.start) ? scene.start : 0;
+  const absSec = scStart + frame / fps;
   let active = 0;
-  for (let i = 0; i < scene.clauses.length; i++) {
-    if (absSec >= scene.clauses[i].start - 0.08) {
+  for (let i = 0; i < clauses.length; i++) {
+    if (clauses[i] && absSec >= clauses[i].start - 0.08) {
       active = i;
     }
   }
   return active;
+}
+
+export function hasSceneHeaderContent(data?: Record<string, unknown>): boolean {
+  if (!data) return false;
+  return Boolean(
+    data.topTitle ||
+      data.topPill ||
+      (Array.isArray(data.stepper) && data.stepper.length > 0)
+  );
+}
+
+export function computeSceneHeaderSafeTop(data?: Record<string, unknown>): number {
+  if (!hasSceneHeaderContent(data)) return 0;
+  const steps = Array.isArray(data?.stepper) ? data!.stepper : [];
+  const subSteps = Array.isArray(data?.subStepper) ? data!.subStepper : [];
+  const hasBrackets = Boolean(data?.stepperBracket) || Array.isArray(data?.stepperBrackets);
+  const isCircles =
+    data?.stepperStyle === 'circles' ||
+    hasBrackets ||
+    (data?.stepperStyle !== 'pills' && steps.length >= 4);
+  let h = 82;
+  if (steps.length > 0) {
+    h += isCircles ? (hasBrackets ? 128 : 104) : 60;
+    if (!isCircles && subSteps.length > 0) h += 56;
+  }
+  if (data?.topPill) h += 60;
+  if (data?.topTitle) h += 74;
+  return h;
 }
 
 // Universal Top Scene Thesis Header + Context Pill + Connected Multi-Stage Stepper Bar

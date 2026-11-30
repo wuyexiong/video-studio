@@ -2,7 +2,7 @@
 
 All renders in `video-studio` are 100% data-driven via a single `video_project.json` manifest placed in the user's active workspace. Do NOT copy `node_modules` or scaffold a React project in the user's workspace.
 
-> **Zero-Emoji & 100% Domain-Agnostic Rule**: Never put raw emoji inside `scene.data`. Pass semantic vector icon keys rendered by `<StudioVectorIcon />`: `"check"`, `"x"`, `"lock"`, `"git-branch"`, `"git-pr"`, `"trash"`, `"alert"`, `"sparkles"`, `"bot"`, `"eye"`, `"stopwatch"`, `"globe"`, `"globe-off"`, `"package"`, `"cog"`, `"scale"`, `"link"`, `"zap"`, `"user"`, `"shield"`, `"bug"`, `"cloud"`, `"monitor"`, `"folder"`, `"file"`, `"infinity"`, `"layers"`.
+> **Zero-Emoji & 100% Domain-Agnostic Rule**: Never put raw emoji inside `scene.data`. Pass semantic vector icon keys rendered by `<StudioVectorIcon />`: `"check"`, `"x"`, `"lock"`, `"git-branch"`, `"git-pr"`, `"trash"`, `"alert"`, `"sparkles"`, `"bot"`, `"eye"`, `"stopwatch"`, `"globe"`, `"globe-off"`, `"package"`, `"cog"`, `"scale"`, `"link"`, `"zap"`, `"user"`, `"shield"`, `"bug"`, `"cloud"`, `"monitor"`, `"folder"`, `"file"`, `"file-code"`, `"infinity"`, `"layers"`, `"chart"`, `"key"`, `"bell"`, `"moon"`.
 
 ---
 

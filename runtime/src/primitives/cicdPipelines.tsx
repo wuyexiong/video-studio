@@ -369,7 +369,7 @@ export const PrimitiveGitBranchMergeGraph: React.FC<{ scene: StudioScene }> = ({
                   style={{
                     padding: '4px 16px',
                     borderRadius: 999,
-                    background: isMerged ? TOKENS.emerald : '#198754',
+                    background: isMerged ? TOKENS.violet : TOKENS.emerald,
                     color: '#FFFFFF',
                     fontFamily: TOKENS.fontMono,
                     fontSize: 18,

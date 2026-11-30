@@ -2,7 +2,7 @@ import React from 'react';
 import { AbsoluteFill, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, settle } from '../theme/tokens';
 import { StudioVectorIcon } from '../core/icons';
-import { getBeatFrame } from '../core/motion';
+import { getBeatFrame, safeStaticSrc } from '../core/motion';
 import type { StudioScene } from '../core/types';
 
 // ============================================================================
@@ -874,7 +874,7 @@ export const PrimitiveSwissCheeseDefenseLayers: React.FC<{ scene: StudioScene }>
         >
           {d.imageFile && (
             <Img
-              src={staticFile(d.imageFile)}
+              src={safeStaticSrc(d.imageFile)}
               style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.34, filter: 'contrast(1.05)' }}
             />
           )}
@@ -933,14 +933,15 @@ export const PrimitiveSwissCheeseDefenseLayers: React.FC<{ scene: StudioScene }>
     );
   }
 
-  const layers: Array<{ label: string; gapXPct?: number }> = Array.isArray(d.layers)
-    ? d.layers
-    : [
-        { label: 'Layer 01', gapXPct: 30 },
-        { label: 'Layer 02', gapXPct: 48 },
-        { label: 'Layer 03', gapXPct: 26 },
-        { label: 'Layer 04', gapXPct: 42 },
-      ];
+  const layers: Array<{ label: string; gapXPct?: number }> =
+    Array.isArray(d.layers) && d.layers.length > 0
+      ? d.layers
+      : [
+          { label: 'Layer 01', gapXPct: 30 },
+          { label: 'Layer 02', gapXPct: 48 },
+          { label: 'Layer 03', gapXPct: 26 },
+          { label: 'Layer 04', gapXPct: 42 },
+        ];
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>

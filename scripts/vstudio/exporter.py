@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,88 @@ from .config import CAPTURE_SCRIPT, CHROME_PATH, FFMPEG, REMOTION_BIN, RUNTIME_D
 from .linter import describe_primitives, lint_project
 from .chapter_builders import _ffmpeg_concat_escape, build_chapters_clone_mode, build_chapters_dry_preview_mode, build_chapters_passthrough_mode, compute_voice_waveform_frames, export_srt, generate_qa_contact_sheet
 from .studio_daemon import launch_or_refresh_studio, list_active_studios, print_chapter_timeline_summary, stage_preview_bundle, stop_project_studio
+
+
+def quantize_chapter_flex_weights(durations_sec: list[float], buckets: int = 24) -> list[int]:
+    """
+    Quantize multi-chapter durations into coarse integer flex weights (default 24 buckets ~ 4% steps)
+    so minor spoken timing edits in Chapter 1 do NOT cascade-invalidate MP4 caches for Chapters 2..N.
+    """
+    if len(durations_sec) <= 1:
+        return [1] * len(durations_sec)
+    clamped = [max(0.1, float(d)) for d in durations_sec]
+    total = max(0.1, sum(clamped))
+    return [max(1, int(round((d / total) * buckets))) for d in clamped]
+
+
+def build_chapter_render_cache_key(
+    payload: dict,
+    stable_job_rel: str,
+    job_rel: str,
+    audio_filename: str,
+    runtime_src_hash: str,
+    render_scale: int = 1,
+    hardware_encoding: bool = False,
+    crf: int = 17,
+) -> str:
+    """
+    Compute a chapter-isolated MP4 render cache key:
+    - Strips cross-chapter `chapterStartOffsetSec`, `globalTotalDurationSec`, and raw `chapterDurationsSec`
+      so editing Chapter K never invalidates unaffected Chapters != K unless coarse flex proportions shift.
+    """
+    canonical_payload = dict(payload)
+    canonical_payload["chapterStartOffsetSec"] = 0.0
+    canonical_payload["globalTotalDurationSec"] = canonical_payload.get("chapterDurationSec", 0.0)
+    canonical_payload.pop("chapterDurationsSec", None)
+    props_json = json.dumps({"payload": canonical_payload}, ensure_ascii=False, sort_keys=True)
+    stable_props = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
+    scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
+    enc_sig = "|hw" if hardware_encoding else ("" if int(crf) == 17 else f"|crf={int(crf)}")
+    return sha256_str(stable_props + "|" + audio_filename + "|" + runtime_src_hash + scale_sig + enc_sig)
+
+
+def stage_scene_media_files(
+    staged_scenes: list[dict],
+    proj_dir: Path,
+    dst_dir: Path,
+    rel_prefix: str,
+) -> float:
+    """
+    Safely stage scene media assets (`videoFile`, `avatarFile`, `imageFile`) into `dst_dir`:
+    - Enforces workspace path-containment against `proj_dir`
+    - Gracefully clears missing asset paths to `""` with a warning instead of hanging Remotion `staticFile()`
+    """
+    resolved_proj = proj_dir.resolve()
+    latest_mtime = 0.0
+    for sc in staged_scenes:
+        d = sc.get("data")
+        if not isinstance(d, dict):
+            continue
+        for field in ("videoFile", "avatarFile", "imageFile"):
+            raw_ref = d.get(field)
+            if not raw_ref or not isinstance(raw_ref, str):
+                continue
+            if re.match(r"^(?:https?:|data:|blob:)", raw_ref, flags=re.IGNORECASE):
+                continue
+            src_f = (resolved_proj / raw_ref).resolve()
+            if not src_f.is_relative_to(resolved_proj):
+                raise ValueError(
+                    f"Security error: Scene '{sc.get('id')}' {field}={raw_ref!r} escapes project directory {resolved_proj}."
+                )
+            if src_f.is_file():
+                st = src_f.stat()
+                latest_mtime = max(latest_mtime, st.st_mtime)
+                dst_name = f"{src_f.stem}_{sha256_str(f'{src_f}|{st.st_size}')[:6]}{src_f.suffix}"
+                dst_p = dst_dir / dst_name
+                if not dst_p.is_file():
+                    shutil.copy2(src_f, dst_p)
+                d[field] = f"{rel_prefix}/{dst_name}"
+            else:
+                print(f"[Asset Warn] Scene '{sc.get('id')}' missing {field} ({src_f}); falling back to clean placeholder.")
+                d[field] = ""
+                if field == "videoFile" and not d.get("placeholderLabel"):
+                    d["placeholderLabel"] = f"Missing Asset · {Path(raw_ref).name}"
+    return latest_mtime
 
 
 def build_remotion_render_cmd(
@@ -113,8 +196,8 @@ def main():
                 )
         return
 
-    if not args.project or not args.out_dir:
-        parser.error("the following arguments are required: --project, --out-dir")
+    if not args.project or (not args.out_dir and not args.lint_only):
+        parser.error("the following arguments are required: --project (and --out-dir unless --lint-only)")
 
     if args.dry_preview and args.preview:
         raise ValueError("Choose either --dry-preview (silent fast layout check) or --preview (full voice+capture preview), not both.")
@@ -258,25 +341,17 @@ def main():
     try:
         job_pub_dir.mkdir(parents=True, exist_ok=True)
         chapter_jobs: list[dict] = []
+        all_ch_durs = [c_item["chapterDurationSec"] for c_item in chapters]
+        flex_weights = quantize_chapter_flex_weights(all_ch_durs)
 
         for ch in chapters:
             c_num = ch["chapterIndex"]
             audio_name = f"chap_{c_num:02d}.wav"
             shutil.copy2(ch["audioAbsPath"], job_pub_dir / audio_name)
 
-            # Stage any scene videoFile / avatarFile paths relative to project dir
+            # Stage any scene videoFile / avatarFile / imageFile paths relative to project dir
             staged_scenes = json.loads(json.dumps(ch["scenes"]))
-            latest_asset_mtime = 0.0
-            for sc in staged_scenes:
-                d = sc.get("data", {})
-                for field in ("videoFile", "avatarFile", "imageFile"):
-                    if d.get(field):
-                        src_f = (proj_dir / d[field]).resolve()
-                        if src_f.exists():
-                            latest_asset_mtime = max(latest_asset_mtime, src_f.stat().st_mtime)
-                            dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
-                            shutil.copy2(src_f, job_pub_dir / dst_name)
-                            d[field] = f"{job_rel}/{dst_name}"
+            latest_asset_mtime = stage_scene_media_files(staged_scenes, proj_dir, job_pub_dir, job_rel)
 
             waveform_frames = compute_voice_waveform_frames(ch["audioAbsPath"], fps=fps, n_bars=16)
 
@@ -288,7 +363,8 @@ def main():
                 "chapterStartOffsetSec": ch["chapterStartOffsetSec"],
                 "chapterDurationSec": ch["chapterDurationSec"],
                 "globalTotalDurationSec": ch["globalTotalDurationSec"],
-                "chapterDurationsSec": [c_item["chapterDurationSec"] for c_item in chapters],
+                "chapterDurationsSec": all_ch_durs,
+                "chapterFlexWeights": flex_weights,
                 "audioFile": f"{job_rel}/{audio_name}",
                 "showWaveform": bool(proj.get("show_waveform", True)),
                 "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
@@ -297,11 +373,15 @@ def main():
                 "captions": ch["captions"],
             }
             props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
-            stable_props_for_hash = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
-            scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
-            enc_sig = "|hw" if args.hardware_encoding else ("" if int(args.crf) == 17 else f"|crf={int(args.crf)}")
-            render_key = sha256_str(
-                stable_props_for_hash + "|" + Path(ch["audioAbsPath"]).name + "|" + runtime_src_hash + scale_sig + enc_sig
+            render_key = build_chapter_render_cache_key(
+                payload=payload,
+                stable_job_rel=stable_job_rel,
+                job_rel=job_rel,
+                audio_filename=Path(ch["audioAbsPath"]).name,
+                runtime_src_hash=runtime_src_hash,
+                render_scale=render_scale,
+                hardware_encoding=args.hardware_encoding,
+                crf=args.crf,
             )
             spec_tag = "16x9" if (render_scale == 1 and fps == 30) else f"{resolution}_{fps}fps"
             chap_mp4 = cache_dir / f"render_{slug}_{spec_tag}_ch{c_num:02d}_{render_key}.mp4"
@@ -372,16 +452,23 @@ def main():
         else:
             out_suffix = "16x9"
         final_mp4 = out_dir / f"{slug}_{out_suffix}.mp4"
+        master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
+        master_wav_all = cache_dir / f"master_{slug}_full.wav"
+        sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
         if len(chap_mp4s) == 1:
-            shutil.copy2(chap_mp4s[0], final_mp4)
+            subprocess.run([
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(chap_mp4s[0]),
+                "-i", str(master_wav_all),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", str(final_mp4)
+            ], check=True)
         else:
             # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
             # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
             concat_txt = cache_dir / f"concat_{slug}_{out_suffix}.txt"
             concat_txt.write_text("\n".join(f"file '{_ffmpeg_concat_escape(p)}'" for p in chap_mp4s) + "\n", encoding="utf-8")
-            master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
-            master_wav_all = cache_dir / f"master_{slug}_full.wav"
-            sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
             subprocess.run([
                 FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "concat", "-safe", "0", "-i", str(concat_txt),
