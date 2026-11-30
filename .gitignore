@@ -5,6 +5,8 @@ runtime/build/
 runtime/public/job_*/
 runtime/public/preview_*/
 runtime/public/preview_active.json
+runtime/.preview_ports.lock
+runtime/.preview_servers.json
 
 # Python & OS caches
 __pycache__/

@@ -169,6 +169,104 @@ class TestBuildVideoUnit(unittest.TestCase):
         escaped = bv._ffmpeg_concat_escape(Path("/tmp/it's_a_test/ch01.mp4"))
         self.assertEqual(escaped, "/tmp/it'\\''s_a_test/ch01.mp4")
 
+    def test_parse_remotion_studio_html_and_multi_agent_port_isolation(self) -> None:
+        import tempfile
+
+        double_encoded_html = (
+            '<html><body><script>window.remotion_projectName = "runtime";</script>'
+            '<script>window.remotion_inputProps = "{\\"slug\\":\\"appitstudio_mac_117k\\",'
+            '\\"projectTitle\\":\\"Appit 拆解\\",\\"publicRoot\\":\\"/tmp/pub_a\\",'
+            '\\"bundleVersion\\":\\"abc123def456\\",\\"mode\\":\\"preview\\"}";</script></body></html>'
+        )
+        parsed = bv.parse_remotion_studio_html(double_encoded_html, port=3310)
+        self.assertEqual(parsed["status"], "remotion")
+        self.assertEqual(parsed["slug"], "appitstudio_mac_117k")
+        self.assertEqual(parsed["projectTitle"], "Appit 拆解")
+        self.assertEqual(parsed["publicRoot"], "/tmp/pub_a")
+        self.assertEqual(parsed["bundleVersion"], "abc123def456")
+
+        non_remotion_html = "<html><body><h1>Vite App</h1></body></html>"
+        self.assertEqual(bv.parse_remotion_studio_html(non_remotion_html, port=3310)["status"], "other")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            pub_dir = tmp_root / "public"
+            ws_a = tmp_root / "ws_appit"
+            ws_b = tmp_root / "ws_chatbox"
+            ws_c = tmp_root / "ws_chatbox_clone"
+            ws_a.mkdir()
+            ws_b.mkdir()
+            ws_c.mkdir()
+
+            # Cross-workspace slug collision protection
+            key_b = bv.resolve_preview_key("same_slug", ws_b, public_root=pub_dir)
+            self.assertEqual(key_b, "preview_same_slug")
+            (pub_dir / key_b).mkdir(parents=True)
+            (pub_dir / key_b / "preview_bundle.json").write_text(
+                json.dumps({"projectDir": str(ws_b.resolve())}),
+                encoding="utf-8",
+            )
+            self.assertEqual(bv.resolve_preview_key("same_slug", ws_b, public_root=pub_dir), "preview_same_slug")
+            key_c = bv.resolve_preview_key("same_slug", ws_c, public_root=pub_dir)
+            self.assertNotEqual(key_c, key_b)
+            self.assertTrue(key_c.startswith("preview_same_slug_"))
+
+            # Multi-agent port selection: 3310 occupied by legacy appitstudio -> ws_b auto-picks 3311
+            port_states = {
+                3310: {
+                    "status": "remotion",
+                    "port": 3310,
+                    "slug": "appitstudio_mac_117k",
+                    "previewKey": "",
+                    "projectDir": "",
+                    "projectTitle": "Appit",
+                },
+                3311: {"status": "free", "port": 3311},
+                3312: {"status": "free", "port": 3312},
+            }
+            p_auto, running_auto, conflict_auto = bv.choose_studio_port_from_states(
+                proj_dir=ws_b,
+                slug="chat_ai_teardown",
+                preview_key="preview_chat_ai_teardown",
+                requested_port=None,
+                cached_port=None,
+                inspector=lambda p: port_states.get(p, {"status": "free", "port": p}),
+            )
+            self.assertEqual((p_auto, running_auto, conflict_auto), (3311, False, None))
+
+            # Explicit --preview-port 3310 when 3310 belongs to another project -> shifts to 3311 with conflict_info
+            p_shift, running_shift, conflict_shift = bv.choose_studio_port_from_states(
+                proj_dir=ws_b,
+                slug="chat_ai_teardown",
+                preview_key="preview_chat_ai_teardown",
+                requested_port=3310,
+                cached_port=None,
+                inspector=lambda p: port_states.get(p, {"status": "free", "port": p}),
+            )
+            self.assertEqual(p_shift, 3311)
+            self.assertFalse(running_shift)
+            self.assertIsNotNone(conflict_shift)
+            self.assertEqual(conflict_shift["slug"], "appitstudio_mac_117k")
+
+            # Once ws_b is running on 3311, re-running --preview reuses 3311 instead of opening 3312
+            port_states[3311] = {
+                "status": "remotion",
+                "port": 3311,
+                "slug": "chat_ai_teardown",
+                "previewKey": "preview_chat_ai_teardown",
+                "projectDir": str(ws_b.resolve()),
+                "projectTitle": "Chat AI 深度取证拆解",
+            }
+            p_reuse, running_reuse, conflict_reuse = bv.choose_studio_port_from_states(
+                proj_dir=ws_b,
+                slug="chat_ai_teardown",
+                preview_key="preview_chat_ai_teardown",
+                requested_port=None,
+                cached_port=None,
+                inspector=lambda p: port_states.get(p, {"status": "free", "port": p}),
+            )
+            self.assertEqual((p_reuse, running_reuse, conflict_reuse), (3311, True, None))
+
 
 if __name__ == "__main__":
     unittest.main()

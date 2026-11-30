@@ -73,28 +73,35 @@ Key authoring rules for **3~15 Minute Long Videos**:
 ### Step 3: Three-Stage Progressive Preview & Master Export Engine
 Run [build_video.py](./scripts/build_video.py) with full local permissions (Metal GPU for `Qwen3-ForcedAligner`, localhost `9880` VoiceClone API, and the system Chrome renderer).
 
-Unless the user explicitly asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in `Remotion Studio` (`StudioFullPreview` at `http://localhost:3310`) before encoding long H.264 MP4s**:
+Unless the user explicitly asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in `Remotion Studio` (`StudioFullPreview`, auto-isolated on `http://localhost:3310+`) before encoding long H.264 MP4s**:
+
+- **Multi-Agent / Multi-Project Isolation (Automatic)**:
+  - Each project stages its preview audio & media into its own workspace-isolated `--public-dir` (`./video_output/.vstudio_cache/studio_public/preview_<slug>/`) with content-hashed asset filenames and a `bundleVersion` token, and launches a detached background `Remotion Studio` daemon bound to its own dedicated port (`3310`, `3311`, `3312`, ...).
+  - If port `3310` is already serving another agent's video project, `build_video.py` probes `window.remotion_inputProps` (bypassing system HTTP proxies) under an exclusive `fcntl.flock` lock, automatically assigns the next free port (e.g. `http://localhost:3313`), and writes `./video_output/preview_server.json` + `./video_output/preview_url.txt` so subsequent `--preview` runs on the same project hot-reload that exact port in `< 200ms` with zero cross-project interference or `runtime/public/` bloat.
+  - Always report the **actual `[Studio Ready]` / `[Live Reload]` URL** printed by `build_video.py` (never hardcode `http://localhost:3310` in your reply when auto-assigned to `3311+`). Use `--list-studios` to inspect all active preview ports or `--stop-studio` to stop only the current project's preview server.
 
 - **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, `< 2s`, zero TTS/GPU)**:
-  Estimates clause durations at `~345 CPM` + semantic pauses and opens/hot-reloads full-video timeline in `Remotion Studio` with named chapter & scene subtitle tracks:
+  Estimates clause durations at `~345 CPM` + semantic pauses and starts/hot-reloads an isolated `Remotion Studio` daemon with named chapter & scene subtitle tracks:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --dry-preview
+    --dry-preview \
+    --no-open
   ```
 - **Stage 3B — Full Real-Voice & 60fps Capture Browser Preview (`--preview`, `~1 min`, skips MP4 encoding)**:
-  Synthesizes cloned voiceover + Qwen3 alignment + `60fps` Chrome web captures + `.srt`, stages assets into `runtime/public/preview_<slug>/`, and launches/hot-reloads `Remotion Studio` (`http://localhost:3310`) for full-video review. Re-running `--preview` while `Remotion Studio` is open hot-reloads edits in `< 2s`!
+  Synthesizes cloned voiceover + Qwen3 alignment + `60fps` Chrome web captures + `.srt`, stages isolated assets into `runtime/public/preview_<slug>/preview_bundle.json`, starts/hot-reloads the project's dedicated `Remotion Studio` background server (`http://localhost:3310+`), and exits cleanly once live:
   ```bash
   /opt/homebrew/Cellar/rapid-mlx/1.0.2/libexec/bin/python \
     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
     --voice hahaxiong \
-    --preview
+    --preview \
+    --no-open
   ```
-  *(Pass `--no-open` to start the preview server without opening a new browser window, or `--no-studio` to only stage/refresh preview JSON & assets on disk.)*
+  *(Omit `--no-open` if you want Chrome to pop open a new tab automatically; pass `--no-studio` to stage files without starting a server, `--foreground-studio` for blocking interactive mode, `--list-studios` to list active ports, or `--stop-studio` to stop this project's server.)*
 - **Stage 3C — Final Master MP4 Export (`--export` or default, 100% cache reuse after `--preview`)**:
   Once approved, run with `--export` (or Mode B `--voice-file ./my_raw_recording.m4a`) to render chapters and stitch losslessly:
   ```bash

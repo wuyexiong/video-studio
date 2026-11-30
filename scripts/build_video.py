@@ -16,11 +16,13 @@ Key Architecture for 15s Shorts up to 15-Minute Deep-Dive Videos:
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal as py_signal
 import socket
 import subprocess
 import time
@@ -2154,9 +2156,17 @@ def build_chapters_dry_preview_mode(
     return chapters_out
 
 
+PREVIEW_BASE_PORT = 3310
+PREVIEW_MAX_SCAN = 50
+PREVIEW_LOCK_PATH = RUNTIME_DIR / ".preview_ports.lock"
+PREVIEW_REGISTRY_PATH = RUNTIME_DIR / ".preview_servers.json"
+_REMOTION_INPUT_PROPS_RE = re.compile(r"window\.remotion_inputProps\s*=\s*(.+?);</script>", re.DOTALL)
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with socket.create_connection((host, int(port)), timeout=0.4):
+        with socket.create_connection((host, int(port)), timeout=0.08):
             return True
     except OSError:
         return False
@@ -2167,6 +2177,163 @@ def atomic_write_json(target_path: Path, data: dict) -> None:
     tmp_p = target_path.with_suffix(f".{os.getpid()}.tmp.json")
     tmp_p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_p.replace(target_path)
+
+
+def parse_remotion_studio_html(html_text: str, port: int = 0) -> dict:
+    """Extract active project metadata from Remotion Studio's index.html payload."""
+    m = _REMOTION_INPUT_PROPS_RE.search(html_text or "")
+    if m:
+        raw_expr = m.group(1).strip()
+        try:
+            decoded = json.loads(raw_expr)
+            if isinstance(decoded, str):
+                decoded = json.loads(decoded)
+            if isinstance(decoded, dict):
+                return {
+                    "status": "remotion",
+                    "port": int(port),
+                    "slug": str(decoded.get("slug") or ""),
+                    "previewKey": str(decoded.get("previewKey") or ""),
+                    "projectDir": str(decoded.get("projectDir") or ""),
+                    "projectTitle": str(decoded.get("projectTitle") or ""),
+                    "publicRoot": str(decoded.get("publicRoot") or ""),
+                    "bundleVersion": str(decoded.get("bundleVersion") or ""),
+                }
+        except Exception:
+            pass
+    if "window.remotion_" in (html_text or ""):
+        return {
+            "status": "remotion",
+            "port": int(port),
+            "slug": "",
+            "previewKey": "",
+            "projectDir": "",
+            "projectTitle": "",
+            "publicRoot": "",
+            "bundleVersion": "",
+        }
+    return {"status": "other", "port": int(port)}
+
+
+def inspect_studio_port(port: int, host: str = "127.0.0.1") -> dict:
+    """Probe a local port (bypassing any system HTTP proxy) to check if it serves a Remotion project."""
+    if not is_port_listening(port, host=host):
+        return {"status": "free", "port": int(port)}
+    try:
+        req = urllib.request.Request(f"http://{host}:{int(port)}/", method="GET")
+        with _NO_PROXY_OPENER.open(req, timeout=0.8) as resp:
+            html_text = resp.read().decode("utf-8", errors="ignore")
+        return parse_remotion_studio_html(html_text, port=int(port))
+    except Exception:
+        return {"status": "other", "port": int(port)}
+
+
+def _port_matches_project(port_info: dict, proj_dir: Path, slug: str, preview_key: str) -> bool:
+    if port_info.get("status") != "remotion":
+        return False
+    p_dir = port_info.get("projectDir", "")
+    if p_dir:
+        try:
+            same_dir = Path(p_dir).resolve() == proj_dir.resolve()
+        except Exception:
+            same_dir = p_dir == str(proj_dir.resolve())
+        if not same_dir:
+            return False
+        p_key = port_info.get("previewKey", "")
+        return (not p_key) or (p_key == preview_key)
+    # Backward-compatible match for pre-upgrade Studio processes that only embedded 'slug'
+    return bool(slug and port_info.get("slug") == slug)
+
+
+def resolve_preview_key(slug: str, proj_dir: Path, public_root: Path | None = None) -> str:
+    """
+    Generate an isolated `public/preview_<key>` folder name for a project.
+    Uses clean `preview_<slug>` by default, and automatically appends a 6-char path hash
+    if another workspace directory already claimed the same slug.
+    """
+    pub_dir = public_root or (RUNTIME_DIR / "public")
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", slug or "project").strip("_") or "project"
+    base_key = f"preview_{safe_slug}"
+    resolved_dir = str(proj_dir.resolve())
+    existing_bundle = pub_dir / base_key / "preview_bundle.json"
+    if existing_bundle.is_file():
+        try:
+            meta = json.loads(existing_bundle.read_text(encoding="utf-8"))
+            owner_dir = str(meta.get("projectDir") or "")
+            if owner_dir and Path(owner_dir).resolve() != Path(resolved_dir):
+                return f"{base_key}_{sha256_str(resolved_dir)[:6]}"
+        except Exception:
+            pass
+    return base_key
+
+
+def _load_preview_registry() -> dict:
+    if PREVIEW_REGISTRY_PATH.is_file():
+        try:
+            data = json.loads(PREVIEW_REGISTRY_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_preview_registry(reg: dict) -> None:
+    atomic_write_json(PREVIEW_REGISTRY_PATH, reg)
+
+
+def choose_studio_port_from_states(
+    proj_dir: Path,
+    slug: str,
+    preview_key: str,
+    requested_port: int | None,
+    cached_port: int | None,
+    inspector,
+    base_port: int = PREVIEW_BASE_PORT,
+    max_scan: int = PREVIEW_MAX_SCAN,
+) -> tuple[int, bool, dict | None]:
+    """
+    Pure port-selection policy (unit-testable via custom `inspector(port)`):
+    Returns `(selected_port, already_running_this_project, conflict_info_if_shifted)`.
+    """
+    # 1. Fast-path: check cached port for this exact project
+    if cached_port is not None and (requested_port is None or requested_port == cached_port):
+        c_info = inspector(int(cached_port))
+        if _port_matches_project(c_info, proj_dir, slug, preview_key):
+            return int(cached_port), True, None
+
+    conflict_info: dict | None = None
+    if requested_port is not None:
+        r_info = inspector(int(requested_port))
+        if _port_matches_project(r_info, proj_dir, slug, preview_key):
+            return int(requested_port), True, None
+        if r_info.get("status") == "free":
+            return int(requested_port), False, None
+        conflict_info = r_info
+
+    # 2. Scan port pool to either reuse an existing Studio serving this project or pick the lowest free port
+    first_free: int | None = None
+    for p in range(int(base_port), int(base_port) + int(max_scan)):
+        if requested_port is not None and p == int(requested_port) and conflict_info is not None:
+            continue
+        info = inspector(p)
+        if _port_matches_project(info, proj_dir, slug, preview_key):
+            return p, True, conflict_info
+        if first_free is None and info.get("status") == "free":
+            first_free = p
+
+    if first_free is not None:
+        return first_free, False, conflict_info
+    raise RuntimeError(f"No free preview ports available in range {base_port}..{base_port + max_scan - 1}.")
+
+
+def list_active_studios(base_port: int = PREVIEW_BASE_PORT, max_scan: int = PREVIEW_MAX_SCAN) -> list[dict]:
+    active = []
+    for p in range(int(base_port), int(base_port) + int(max_scan)):
+        info = inspect_studio_port(p)
+        if info.get("status") == "remotion":
+            active.append(info)
+    return active
 
 
 def print_chapter_timeline_summary(chapters: list[dict], mode_label: str) -> None:
@@ -2183,6 +2350,44 @@ def print_chapter_timeline_summary(chapters: list[dict], mode_label: str) -> Non
         print(f"    Ch {ch['chapterIndex']:02d} | {mm:02d}:{ss:02d} ({st:6.2f}s – {st + dur:6.2f}s) | {n_sc:2d} scenes | {ch['chapterTitle']}")
 
 
+def resolve_project_public_root(proj_dir: Path, out_dir: Path, slug: str) -> Path:
+    """
+    Determine the isolated `--public-dir` root for this project's Remotion Studio.
+    - New Studio servers stage inside `<out_dir>/.vstudio_cache/studio_public` so concurrent projects
+      never bloat shared `runtime/public/` or trigger cross-agent filesystem watcher storms.
+    - If a legacy Studio server for this project is already running without `publicRoot`, keep staging
+      into `runtime/public` so its open tab continues hot-reloading seamlessly without restart.
+    """
+    default_isolated = (out_dir / ".vstudio_cache" / "studio_public").resolve()
+    candidate_ports: list[int] = []
+    local_srv = out_dir / "preview_server.json"
+    if local_srv.is_file():
+        try:
+            p = int(json.loads(local_srv.read_text(encoding="utf-8")).get("port"))
+            candidate_ports.append(p)
+        except Exception:
+            pass
+    reg = _load_preview_registry()
+    dir_key = str(proj_dir.resolve())
+    if dir_key in reg:
+        try:
+            p = int(reg[dir_key].get("port"))
+            if p not in candidate_ports:
+                candidate_ports.append(p)
+        except Exception:
+            pass
+    for p in range(PREVIEW_BASE_PORT, PREVIEW_BASE_PORT + PREVIEW_MAX_SCAN):
+        if p not in candidate_ports:
+            candidate_ports.append(p)
+
+    for p in candidate_ports:
+        info = inspect_studio_port(p)
+        if _port_matches_project(info, proj_dir, slug, info.get("previewKey") or f"preview_{slug}"):
+            pub_r = info.get("publicRoot") or ""
+            return Path(pub_r).resolve() if pub_r else (RUNTIME_DIR / "public").resolve()
+    return default_isolated
+
+
 def stage_preview_bundle(
     proj: dict,
     proj_dir: Path,
@@ -2191,28 +2396,38 @@ def stage_preview_bundle(
     slug: str,
     fps: int,
     mode_name: str,
-) -> Path:
+) -> tuple[Path, Path, str, Path]:
     """
-    Persistently stage chapter WAVs & visual media into runtime/public/preview_<slug>/
-    and atomically update both <out_dir>/preview_<slug>_props.json and runtime/public/preview_active.json
-    so Remotion Studio previews all chapters seamlessly and hot-reloads in <1s on subsequent edits!
+    Persistently stage chapter WAVs & visual media into isolated `<public_root>/<preview_key>/`
+    with mtime+size content-hashed asset filenames (preventing stale browser `<audio>`/`<video>` caching)
+    and atomically write:
+      1. `<public_root>/<preview_key>/preview_bundle.json` (per-project preview payload)
+      2. `<out_dir>/preview_<slug>_studio_props.json` (lightweight startup & `bundleVersion` hot-reload trigger)
+      3. `<out_dir>/preview_<slug>_props.json` (full chapter+waveform bundle for tooling & inspection)
     """
-    preview_rel = f"preview_{slug}"
-    preview_pub_dir = RUNTIME_DIR / "public" / preview_rel
+    public_root = resolve_project_public_root(proj_dir, out_dir, slug)
+    preview_rel = resolve_preview_key(slug, proj_dir, public_root=public_root)
+    preview_pub_dir = public_root / preview_rel
     preview_pub_dir.mkdir(parents=True, exist_ok=True)
 
     total_ch = len(chapters)
     all_ch_durs = [c_item["chapterDurationSec"] for c_item in chapters]
     chapter_payloads: list[dict] = []
+    keep_files: set[str] = {"preview_bundle.json"}
 
     for ch in chapters:
         c_num = ch["chapterIndex"]
         audio_abs = ch.get("audioAbsPath", "")
         audio_rel_path = ""
         if audio_abs and Path(audio_abs).is_file():
-            audio_name = f"chap_{c_num:02d}.wav"
+            a_path = Path(audio_abs)
+            a_st = a_path.stat()
+            a_sig = sha256_str(f"{a_path}|{a_st.st_size}|{a_st.st_mtime_ns}")[:8]
+            audio_name = f"chap_{c_num:02d}_{a_sig}.wav"
             dst_wav = preview_pub_dir / audio_name
-            shutil.copy2(audio_abs, dst_wav)
+            if not dst_wav.is_file():
+                shutil.copy2(audio_abs, dst_wav)
+            keep_files.add(audio_name)
             audio_rel_path = f"{preview_rel}/{audio_name}"
             waveform_frames = compute_voice_waveform_frames(audio_abs, fps=fps, n_bars=16)
         else:
@@ -2229,8 +2444,13 @@ def stage_preview_bundle(
                     continue
                 src_f = (proj_dir / raw_ref).resolve()
                 if src_f.is_file():
-                    dst_name = f"{src_f.stem}_{sha256_str(str(src_f))[:6]}{src_f.suffix}"
-                    shutil.copy2(src_f, preview_pub_dir / dst_name)
+                    f_st = src_f.stat()
+                    f_sig = sha256_str(f"{src_f}|{f_st.st_size}|{f_st.st_mtime_ns}")[:8]
+                    dst_name = f"{src_f.stem}_{f_sig}{src_f.suffix}"
+                    dst_f = preview_pub_dir / dst_name
+                    if not dst_f.is_file():
+                        shutil.copy2(src_f, dst_f)
+                    keep_files.add(dst_name)
                     d[field] = f"{preview_rel}/{dst_name}"
                 else:
                     # Graceful placeholder during --dry-preview before Chrome captures run
@@ -2255,55 +2475,268 @@ def stage_preview_bundle(
             "captions": ch["captions"],
         })
 
-    full_bundle = {
+    # Prune superseded hashed WAV/MP4 copies inside this project's isolated preview folder
+    for existing_f in preview_pub_dir.iterdir():
+        if existing_f.is_file() and existing_f.name not in keep_files:
+            existing_f.unlink(missing_ok=True)
+
+    resolved_proj_dir = str(proj_dir.resolve())
+    project_title = proj.get("title", slug)
+    bundle_version = sha256_str(
+        json.dumps({"mode": mode_name, "title": project_title, "chapters": chapter_payloads}, ensure_ascii=False, sort_keys=True)
+    )[:12]
+    identity_meta = {
         "slug": slug,
-        "projectTitle": proj.get("title", slug),
+        "previewKey": preview_rel,
+        "projectDir": resolved_proj_dir,
+        "projectTitle": project_title,
+        "publicRoot": str(public_root),
+        "bundleVersion": bundle_version,
         "mode": mode_name,
+    }
+    full_bundle = {
+        **identity_meta,
         "chapters": chapter_payloads,
         "payload": chapter_payloads[0] if chapter_payloads else {},
     }
 
     preview_props_path = out_dir / f"preview_{slug}_props.json"
-    active_pub_json = RUNTIME_DIR / "public" / "preview_active.json"
+    studio_props_path = out_dir / f"preview_{slug}_studio_props.json"
+    per_project_pub_json = preview_pub_dir / "preview_bundle.json"
+
+    # Write preview_bundle.json BEFORE bumping studio_props_path (bundleVersion) so 100ms watchFile sees ready bundle!
+    atomic_write_json(per_project_pub_json, full_bundle)
     atomic_write_json(preview_props_path, full_bundle)
-    atomic_write_json(active_pub_json, full_bundle)
-    return preview_props_path
+    atomic_write_json(studio_props_path, identity_meta)
+    return preview_props_path, studio_props_path, preview_rel, public_root
+
+
+def _kill_port_listeners(port: int) -> bool:
+    killed = False
+    try:
+        res = subprocess.run(
+            ["/usr/sbin/lsof", "-ti", f"TCP:{int(port)}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in (res.stdout or "").splitlines():
+            line = line.strip()
+            if line.isdigit():
+                try:
+                    os.kill(int(line), py_signal.SIGTERM)
+                    killed = True
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return killed
+
+
+def stop_project_studio(proj_dir: Path, out_dir: Path, slug: str) -> bool:
+    """Stop only the Remotion Studio instance belonging to this project, leaving other agents' ports untouched."""
+    stopped = False
+    PREVIEW_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(PREVIEW_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        reg = _load_preview_registry()
+        dir_key = str(proj_dir.resolve())
+        entry = reg.get(dir_key) or {}
+        pid = entry.get("pid")
+        cand_ports: list[int] = []
+        if entry.get("port"):
+            cand_ports.append(int(entry["port"]))
+        for p in range(PREVIEW_BASE_PORT, PREVIEW_BASE_PORT + PREVIEW_MAX_SCAN):
+            if p not in cand_ports:
+                cand_ports.append(p)
+
+        for port in cand_ports:
+            info = inspect_studio_port(int(port))
+            if _port_matches_project(info, proj_dir, slug, info.get("previewKey") or f"preview_{slug}"):
+                if pid:
+                    try:
+                        os.killpg(os.getpgid(int(pid)), py_signal.SIGTERM)
+                        stopped = True
+                    except Exception:
+                        try:
+                            os.kill(int(pid), py_signal.SIGTERM)
+                            stopped = True
+                        except Exception:
+                            pass
+                if _kill_port_listeners(int(port)):
+                    stopped = True
+        reg.pop(dir_key, None)
+        _save_preview_registry(reg)
+    for fn in ("preview_server.json", "preview_url.txt"):
+        (out_dir / fn).unlink(missing_ok=True)
+    return stopped
 
 
 def launch_or_refresh_studio(
     preview_props_path: Path,
-    port: int = 3310,
+    studio_props_path: Path,
+    proj_dir: Path,
+    out_dir: Path,
+    slug: str,
+    preview_key: str,
+    public_root: Path,
+    project_title: str,
+    requested_port: int | None = None,
     no_studio: bool = False,
     no_open: bool = False,
-) -> None:
-    url = f"http://localhost:{port}"
+    foreground: bool = False,
+) -> int | None:
+    use_custom_pub = public_root.resolve() != (RUNTIME_DIR / "public").resolve()
+    pub_flag_str = f" --public-dir={public_root}" if use_custom_pub else ""
     if no_studio:
-        print(f"==> [Preview Staged] Props written to: {preview_props_path}")
-        print(f"    To inspect interactively: {REMOTION_BIN} studio src/index.ts --port={port} --props={preview_props_path}")
-        return
+        hint_port = requested_port or PREVIEW_BASE_PORT
+        print(f"==> [Preview Staged] Bundle written to: {public_root / preview_key / 'preview_bundle.json'}")
+        print(f"    Props written to: {preview_props_path}")
+        print(
+            f"    To launch Studio manually: (cd {RUNTIME_DIR} && {REMOTION_BIN} studio src/index.ts "
+            f"--port={hint_port}{pub_flag_str} --props={studio_props_path})"
+        )
+        return None
 
-    if is_port_listening(port):
-        print(f"==> [Live Reload] Remotion Studio is already running at {url}!")
-        print("    Updated preview props & assets in-place — your open browser tab has hot-reloaded automatically.")
-        return
+    PREVIEW_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(PREVIEW_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
 
-    cmd = [
-        str(REMOTION_BIN),
-        "studio",
-        "src/index.ts",
-        f"--port={port}",
-        f"--props={preview_props_path}",
-    ]
-    if no_open:
-        cmd.append("--no-open")
-    print(f"==> Starting Remotion Studio full-video preview at {url} (Ctrl+C to stop)...")
-    subprocess.run(cmd, cwd=str(RUNTIME_DIR), check=True)
+        reg = _load_preview_registry()
+        dir_key = str(proj_dir.resolve())
+        cached_port = None
+        local_srv_file = out_dir / "preview_server.json"
+        local_url_file = out_dir / "preview_url.txt"
+        if local_srv_file.is_file():
+            try:
+                cached_port = int(json.loads(local_srv_file.read_text(encoding="utf-8")).get("port"))
+            except Exception:
+                cached_port = None
+        if cached_port is None and dir_key in reg:
+            try:
+                cached_port = int(reg[dir_key].get("port"))
+            except Exception:
+                cached_port = None
+
+        port, already_running, conflict_info = choose_studio_port_from_states(
+            proj_dir=proj_dir,
+            slug=slug,
+            preview_key=preview_key,
+            requested_port=requested_port,
+            cached_port=cached_port,
+            inspector=inspect_studio_port,
+        )
+        url = f"http://localhost:{port}"
+
+        if conflict_info is not None:
+            other_owner = conflict_info.get("projectTitle") or conflict_info.get("slug") or "another service"
+            print(
+                f"==> [Port Conflict Avoided] Port {requested_port} is busy serving '{other_owner}'; "
+                f"isolated '{slug}' onto port {port} ({url})."
+            )
+        elif requested_port is None and port != PREVIEW_BASE_PORT and not already_running:
+            print(
+                f"==> [Multi-Agent Isolation] Port {PREVIEW_BASE_PORT} is occupied by another project; "
+                f"auto-assigned isolated port {port} ({url}) for '{slug}'."
+            )
+
+        if already_running:
+            srv_meta = {
+                "port": port,
+                "url": url,
+                "slug": slug,
+                "previewKey": preview_key,
+                "publicRoot": str(public_root),
+                "projectDir": dir_key,
+                "projectTitle": project_title,
+                "propsPath": str(studio_props_path),
+                "updatedAt": round(time.time(), 2),
+                "pid": reg.get(dir_key, {}).get("pid"),
+            }
+            reg[dir_key] = srv_meta
+            _save_preview_registry(reg)
+            atomic_write_json(local_srv_file, srv_meta)
+            local_url_file.write_text(f"{url}\n", encoding="utf-8")
+            print(f"==> [Live Reload] Remotion Studio for '{slug}' is already running at {url}!")
+            print(f"    Updated {preview_key}/preview_bundle.json — open tab hot-reloaded in <200ms with zero impact on other ports.")
+            return port
+
+        cmd = [
+            str(REMOTION_BIN),
+            "studio",
+            "src/index.ts",
+            f"--port={port}",
+            f"--props={studio_props_path}",
+        ]
+        if use_custom_pub:
+            cmd.append(f"--public-dir={public_root}")
+        if no_open:
+            cmd.append("--no-open")
+
+        if foreground:
+            # Release lock right before blocking in interactive foreground mode
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            local_url_file.write_text(f"{url}\n", encoding="utf-8")
+            print(f"==> Starting Remotion Studio foreground preview for '{slug}' at {url} (Ctrl+C to stop)...")
+            subprocess.run(cmd, cwd=str(RUNTIME_DIR), check=True)
+            return port
+
+        log_dir = out_dir / ".vstudio_cache"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f"remotion_studio_{port}.log"
+        log_f = open(log_path, "ab")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(RUNTIME_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=log_f,
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            log_f.close()
+
+        # Hold the port lock briefly until the new Studio binds TCP so simultaneous agents never race on the same port
+        ready = False
+        for _ in range(80):
+            if proc.poll() is not None:
+                tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1200:] if log_path.is_file() else ""
+                raise RuntimeError(f"Remotion Studio failed to start on port {port} (exit {proc.returncode}):\n{tail}")
+            if is_port_listening(port):
+                ready = True
+                break
+            time.sleep(0.15)
+
+        if not ready:
+            raise RuntimeError(f"Timed out waiting for Remotion Studio to listen on {url}. Check {log_path}")
+
+        srv_meta = {
+            "port": port,
+            "url": url,
+            "pid": proc.pid,
+            "slug": slug,
+            "previewKey": preview_key,
+            "publicRoot": str(public_root),
+            "projectDir": dir_key,
+            "projectTitle": project_title,
+            "propsPath": str(studio_props_path),
+            "logPath": str(log_path),
+            "updatedAt": round(time.time(), 2),
+        }
+        reg[dir_key] = srv_meta
+        _save_preview_registry(reg)
+        atomic_write_json(local_srv_file, srv_meta)
+        local_url_file.write_text(f"{url}\n", encoding="utf-8")
+        print(f"==> [Studio Ready] Dedicated Remotion Studio for '{slug}' ({project_title}) live at: {url} (PID {proc.pid})")
+        return port
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Real-Time Studio Preview)")
-    parser.add_argument("--project", required=True, help="Path to video_project.json")
-    parser.add_argument("--out-dir", required=True, help="Output directory for MP4, SRT, and preview props")
+    parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Isolated Multi-Project Studio Preview)")
+    parser.add_argument("--project", required=False, help="Path to video_project.json")
+    parser.add_argument("--out-dir", required=False, help="Output directory for MP4, SRT, and preview props")
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. hahaxiong, female_01, 女声)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
@@ -2314,13 +2747,32 @@ def main():
     parser.add_argument("--lint-only", action="store_true")
     parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
     parser.add_argument("--dry-preview", action="store_true", help="Gate 1 (<2s): Silent layout & pacing preview in Remotion Studio (skips TTS, captures & MP4 render)")
-    parser.add_argument("--preview", action="store_true", help="Gate 2 (~1m): Synthesize voice + align + capture web streams, then preview full video in Remotion Studio without MP4 encoding")
+    parser.add_argument("--preview", action="store_true", help="Gate 2 (~1m): Synthesize voice + align + capture web streams, then preview full video in isolated Remotion Studio without MP4 encoding")
     parser.add_argument("--export", action="store_true", help="Gate 3: Render & losslessly stitch final 16:9 MP4 master (default when --dry-preview/--preview are omitted)")
-    parser.add_argument("--preview-port", type=int, default=3310, help="Local port for Remotion Studio preview server (default: 3310)")
+    parser.add_argument("--preview-port", type=int, default=None, help="Optional preferred port for Remotion Studio; auto-assigns an isolated port starting from 3310 if omitted or occupied by another project")
+    parser.add_argument("--foreground-studio", action="store_true", help="Run Remotion Studio in foreground blocking mode instead of detached background daemon")
+    parser.add_argument("--list-studios", action="store_true", help="List all active Remotion Studio preview servers across ports 3310..3359 and exit")
+    parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
     parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
     parser.add_argument("--no-open", action="store_true", help="Start Remotion Studio server without auto-opening a browser window")
     parser.add_argument("--force-render", action="store_true")
     args = parser.parse_args()
+
+    if args.list_studios:
+        studios = list_active_studios()
+        if not studios:
+            print("No active Remotion Studio preview servers found on ports 3310..3359.")
+        else:
+            print(f"Active Remotion Studio Preview Servers ({len(studios)}):")
+            for s in studios:
+                print(
+                    f"  http://localhost:{s['port']} | slug={s.get('slug') or '?'} | "
+                    f"title={s.get('projectTitle') or '-'} | dir={s.get('projectDir') or '(legacy)'}"
+                )
+        return
+
+    if not args.project or not args.out_dir:
+        parser.error("the following arguments are required: --project, --out-dir")
 
     if args.dry_preview and args.preview:
         raise ValueError("Choose either --dry-preview (silent fast layout check) or --preview (full voice+capture preview), not both.")
@@ -2328,6 +2780,13 @@ def main():
     proj_path = Path(args.project).resolve()
     proj_dir = proj_path.parent
     proj = json.loads(proj_path.read_text(encoding="utf-8"))
+    slug = proj.get("slug", proj_path.stem)
+
+    if args.stop_studio:
+        out_dir_stop = Path(args.out_dir).resolve()
+        was_stopped = stop_project_studio(proj_dir, out_dir_stop, slug)
+        print(f"==> [{'Stopped' if was_stopped else 'No Running Studio Found'}] Project '{slug}' ({proj_dir})")
+        return
 
     warnings = lint_project(proj, strict_sync=args.strict_sync, voice_override=args.voice)
     for w in warnings:
@@ -2340,7 +2799,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / ".vstudio_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    slug = proj.get("slug", proj_path.stem)
+    project_title = proj.get("title", slug)
     speed = args.speed or float(proj.get("speed_factor", 1.06))
     fps = int(args.fps or proj.get("fps", 30))
     resolution = (args.resolution or proj.get("resolution") or "1080p").lower()
@@ -2350,7 +2809,7 @@ def main():
     if args.dry_preview:
         chapters = build_chapters_dry_preview_mode(proj, speed_default=speed, fps=fps)
         print_chapter_timeline_summary(chapters, "DRY-PREVIEW (Silent Layout Check)")
-        preview_props_path = stage_preview_bundle(
+        preview_props_path, studio_props_path, preview_key, public_root = stage_preview_bundle(
             proj=proj,
             proj_dir=proj_dir,
             out_dir=out_dir,
@@ -2361,9 +2820,17 @@ def main():
         )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
-            port=args.preview_port,
+            studio_props_path=studio_props_path,
+            proj_dir=proj_dir,
+            out_dir=out_dir,
+            slug=slug,
+            preview_key=preview_key,
+            public_root=public_root,
+            project_title=project_title,
+            requested_port=args.preview_port,
             no_studio=args.no_studio,
             no_open=args.no_open,
+            foreground=args.foreground_studio,
         )
         return
 
@@ -2408,7 +2875,7 @@ def main():
     # Gate 2: Full Audio + Captures Real-Time Browser Preview (--preview, zero MP4 encoding wait!)
     if args.preview and not args.export:
         print_chapter_timeline_summary(chapters, "FULL PREVIEW (Real Voice + 60fps Captures)")
-        preview_props_path = stage_preview_bundle(
+        preview_props_path, studio_props_path, preview_key, public_root = stage_preview_bundle(
             proj=proj,
             proj_dir=proj_dir,
             out_dir=out_dir,
@@ -2419,16 +2886,25 @@ def main():
         )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
-            port=args.preview_port,
+            studio_props_path=studio_props_path,
+            proj_dir=proj_dir,
+            out_dir=out_dir,
+            slug=slug,
+            preview_key=preview_key,
+            public_root=public_root,
+            project_title=project_title,
+            requested_port=args.preview_port,
             no_studio=args.no_studio,
             no_open=args.no_open,
+            foreground=args.foreground_studio,
         )
         return
 
-    # 3. Stage media into runtime/public/job_<slug>_<pid>/ & render each chapter chunk in 16:9 (1920x1080)
+    # 3. Stage media into per-process isolated `--public-dir` (zero shared runtime/public bloat!) & render in 16:9
     stable_job_rel = f"job_{slug}"
     job_rel = f"job_{slug}_{os.getpid()}"
-    job_pub_dir = RUNTIME_DIR / "public" / job_rel
+    export_pub_root = cache_dir / f"export_public_{os.getpid()}"
+    job_pub_dir = export_pub_root / job_rel
     runtime_src_hash = compute_runtime_source_hash()
 
     total_ch = len(chapters)
@@ -2492,6 +2968,7 @@ def main():
                 print(f"[Render {res_desc} @ {fps}fps] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
                 render_cmd = [
                     str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),
+                    f"--public-dir={export_pub_root}",
                     f"--props={props_file}",
                     f"--browser-executable={CHROME_PATH}",
                     "--codec=h264", "--pixel-format=yuv420p",
@@ -2537,8 +3014,8 @@ def main():
 
         print(f"==> Finished {out_suffix} Master Video ({chapters[0]['globalTotalDurationSec']}s): {final_mp4}")
     finally:
-        # Clean temporary staged job assets inside skill runtime
-        shutil.rmtree(job_pub_dir, ignore_errors=True)
+        # Clean temporary per-process export public root
+        shutil.rmtree(export_pub_root, ignore_errors=True)
 
 
 if __name__ == "__main__":
