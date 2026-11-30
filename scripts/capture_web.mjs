@@ -28,13 +28,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
-const RUNTIME_DIR = path.resolve(import.meta.dirname, '../runtime');
+const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+const RUNTIME_DIR = path.resolve(SCRIPT_DIR, '../runtime');
 const requireFromRuntime = createRequire(path.join(RUNTIME_DIR, 'package.json'));
 const { chromium } = requireFromRuntime('playwright-core');
 
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const FFMPEG_PATH = '/opt/homebrew/bin/ffmpeg';
+const CHROME_PATH = process.env.VSTUDIO_CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const FFMPEG_PATH = process.env.VSTUDIO_FFMPEG || '/opt/homebrew/bin/ffmpeg';
 
 const specIdx = process.argv.indexOf('--spec');
 if (specIdx === -1 || !process.argv[specIdx + 1]) {
@@ -60,21 +62,48 @@ function easeInOutCubic(p) {
   return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
 }
 
+function matchesNoProxy(hostname, noProxyRaw) {
+  if (!noProxyRaw || !hostname) return false;
+  const host = hostname.toLowerCase();
+  for (const entry of noProxyRaw.split(',')) {
+    const token = entry.trim().toLowerCase().replace(/:\d+$/, '');
+    if (!token) continue;
+    if (token === '*') return true;
+    const bare = token.startsWith('.') ? token.slice(1) : token;
+    if (host === bare || host.endsWith('.' + bare)) return true;
+  }
+  return false;
+}
+
 function detectProxyServer(targetUrl, explicitProxy) {
   if (explicitProxy) return explicitProxy;
-  if (!targetUrl || /^(file:|https?:\/\/(localhost|127\.0\.0\.1))/i.test(targetUrl)) {
+  if (!targetUrl || /^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|::1))/i.test(targetUrl)) {
     return null;
+  }
+  try {
+    const parsed = new URL(targetUrl);
+    const noProxy = process.env.NO_PROXY || process.env.no_proxy || '';
+    if (matchesNoProxy(parsed.hostname, noProxy)) return null;
+  } catch {
+    // ignore URL parse error for non-standard targets
   }
   const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
   if (envProxy) return envProxy;
   if (process.platform === 'darwin') {
     try {
       const out = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 2000 });
-      const en = out.match(/HTTPEnable\s*:\s*(\d+)/)?.[1];
-      const host = out.match(/HTTPProxy\s*:\s*([^\s]+)/)?.[1];
-      const port = out.match(/HTTPPort\s*:\s*(\d+)/)?.[1];
-      if (en === '1' && host && port) {
-        return `http://${host}:${port}`;
+      const checks = [
+        ['HTTPEnable', 'HTTPProxy', 'HTTPPort', 'http'],
+        ['HTTPSEnable', 'HTTPSProxy', 'HTTPSPort', 'http'],
+        ['SOCKSEnable', 'SOCKSProxy', 'SOCKSPort', 'socks5'],
+      ];
+      for (const [enKey, hostKey, portKey, scheme] of checks) {
+        const en = out.match(new RegExp(`${enKey}\\s*:\\s*(\\d+)`))?.[1];
+        const host = out.match(new RegExp(`${hostKey}\\s*:\\s*([^\\s]+)`))?.[1];
+        const port = out.match(new RegExp(`${portKey}\\s*:\\s*(\\d+)`))?.[1];
+        if (en === '1' && host && port) {
+          return `${scheme}://${host}:${port}`;
+        }
       }
     } catch {
       // ignore if scutil unavailable in sandbox
@@ -103,9 +132,8 @@ try {
   });
 
   const page = await context.newPage();
-  await page.goto(spec.url, { waitUntil: 'networkidle', timeout: 30000 }).catch(async () => {
-    await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  });
+  await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForLoadState('networkidle', { timeout: spec.networkIdleTimeoutMs ?? 5000 }).catch(() => {});
   await page.waitForTimeout(spec.initialWaitMs ?? 500);
 
   const clicked = new Set();
@@ -123,7 +151,7 @@ try {
       }
     }
 
-    // Smooth scroll between startRatio (default 0.08) and endRatio (default 0.65 if sliders exist, else 0.90)
+    // Smooth scroll between startRatio (default 0.08) and endRatio (default 0.55 if sliders exist, else 0.88)
     const scrollStartR = spec.scrollStartRatio ?? 0.08;
     const scrollEndR = spec.scrollEndRatio ?? (sliders.length > 0 ? 0.55 : 0.88);
     if (ratio <= scrollStartR) {
@@ -131,6 +159,8 @@ try {
     } else if (ratio <= scrollEndR) {
       const sp = easeInOutCubic((ratio - scrollStartR) / Math.max(0.01, scrollEndR - scrollStartR));
       await page.evaluate((y) => window.scrollTo(0, y), startY + (endY - startY) * sp);
+    } else {
+      await page.evaluate((y) => window.scrollTo(0, y), endY);
     }
 
     // Execute live slider drags

@@ -39,10 +39,10 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_DIR = SKILL_ROOT / "runtime"
 CAPTURE_SCRIPT = SKILL_ROOT / "scripts" / "capture_web.mjs"
 REMOTION_BIN = RUNTIME_DIR / "node_modules" / ".bin" / "remotion"
-CHROME_PATH = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-FFMPEG = "/opt/homebrew/bin/ffmpeg"
+CHROME_PATH = os.environ.get("VSTUDIO_CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+FFMPEG = os.environ.get("VSTUDIO_FFMPEG", "/opt/homebrew/bin/ffmpeg")
 
-VOICE_CLONE_ROOT = Path("/Users/hahaxiong/Toos/VoiceClone")
+VOICE_CLONE_ROOT = Path(os.environ.get("VSTUDIO_VOICE_ROOT", "/Users/hahaxiong/Toos/VoiceClone")).expanduser()
 VOICE_REGISTRY_PATH = VOICE_CLONE_ROOT / "voices" / "registry.json"
 PROMPT_DIR = VOICE_CLONE_ROOT / "voices" / "hahaxiong" / "04_reference_prompt"
 VOICE_PRESETS = {
@@ -172,7 +172,7 @@ def ensure_voice_weights_on_server(vid: str, vcfg: dict) -> None:
             f"Voice '{vid}' ({vcfg.get('name')}) weights not found on disk yet:\n"
             f"  GPT   : {gpt_abs} ({'OK' if gpt_abs.is_file() else 'MISSING'})\n"
             f"  SoVITS: {sov_abs} ({'OK' if sov_abs.is_file() else 'MISSING'})\n"
-            f"Train '{vid}' in WebUI first, then run: /Users/hahaxiong/Toos/VoiceClone/3_test_tts.py --bind-voice {vid}"
+            f"Train '{vid}' in WebUI first, then run: {VOICE_CLONE_ROOT / '3_test_tts.py'} --bind-voice {vid}"
         )
 
     for ep, w_rel, label in [
@@ -397,11 +397,15 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
     prev_prim = None
     for c_idx, ch in enumerate(chapters, 1):
         scenes = ch.get("scenes", [])
+        if not scenes:
+            raise ValueError(f"[Chapter {c_idx}] Must contain non-empty 'scenes' array.")
         if len(scenes) > 12:
             warnings.append(
                 f"[Chapter {c_idx}] Has {len(scenes)} scenes (>12). Split into 45-60s chapters for faster incremental rendering."
             )
         for sc in scenes:
+            if not sc.get("clauses"):
+                raise ValueError(f"Scene '{sc.get('id')}' in Chapter {c_idx} must contain non-empty 'clauses' array.")
             if sc.get("voice"):
                 svid, svcfg = resolve_voice_entry(sc.get("voice"), reg)
                 if not (VOICE_CLONE_ROOT / svcfg.get("gpt_weights", "")).is_file():
@@ -466,13 +470,13 @@ def ensure_tts_server() -> None:
     if is_up():
         return
     print("[VoiceClone] Starting background GPT-SoVITS service on 127.0.0.1:9880...")
-    log_f = open("/tmp/gsv_api.log", "ab")
-    subprocess.Popen(
-        ["/bin/bash", "/Users/hahaxiong/Toos/VoiceClone/2_start_api.sh"],
-        stdout=log_f,
-        stderr=log_f,
-        start_new_session=True,
-    )
+    with open("/tmp/gsv_api.log", "ab") as log_f:
+        subprocess.Popen(
+            ["/bin/bash", str(VOICE_CLONE_ROOT / "2_start_api.sh")],
+            stdout=log_f,
+            stderr=log_f,
+            start_new_session=True,
+        )
     for _ in range(45):
         time.sleep(1.0)
         if is_up():
@@ -696,16 +700,17 @@ def is_healthy_clause_audio(
             return False, f"mid_clause_stall(gap={worst_gap:.2f}s after {worst_tok!r})"
 
     if asr_engine is not None and expected_text and n_units >= 5:
+        tmp_chk = Path(f"/tmp/vstudio_asr_chk_{os.getpid()}.wav")
         try:
-            tmp_chk = Path(f"/tmp/vstudio_asr_chk_{os.getpid()}.wav")
             sf.write(str(tmp_chk), wav_arr, sr, subtype="PCM_16")
             asr_res = asr_engine.transcribe(str(tmp_chk))
-            tmp_chk.unlink(missing_ok=True)
             heard_units = count_units(asr_res.text or "")
             if heard_units < max(3, int(round(n_units * 0.78))):
                 return False, f"asr_word_drop(heard={heard_units}/{n_units}: {asr_res.text!r})"
         except Exception:
             pass
+        finally:
+            tmp_chk.unlink(missing_ok=True)
     return True, "ok"
 
 
@@ -1118,14 +1123,16 @@ def synth_and_align_group(
             i_lo = int(lo_s * sr)
             i_hi = max(i_lo + win_5ms, int(hi_s * sr))
             region = wav[i_lo:i_hi]
-            n_w = max(1, len(region) // win_5ms)
-            rms_w = np.sqrt(np.mean(region[:n_w * win_5ms].reshape(n_w, win_5ms) ** 2, axis=1) + 1e-12)
-            best_s = lo_s + (int(np.argmin(rms_w)) + 0.5) * 0.005
+            n_w = len(region) // win_5ms
+            if n_w < 1:
+                best_s = max(0.0, min(total_sec, 0.5 * (prev_ed + next_st)))
+            else:
+                rms_w = np.sqrt(np.mean(region[:n_w * win_5ms].reshape(n_w, win_5ms) ** 2, axis=1) + 1e-12)
+                best_s = lo_s + (int(np.argmin(rms_w)) + 0.5) * 0.005
             boundaries.append(best_s)
         boundaries.append(min(total_sec, max(float(buckets[-1][-1]["end"]), ac_off_g) + 0.095))
 
-        results = []
-        meta_items = []
+        staged_outputs = []
         for k, b_segs in enumerate(buckets):
             c0 = boundaries[k]
             c1 = max(c0 + 0.25, boundaries[k + 1])
@@ -1153,6 +1160,11 @@ def synth_and_align_group(
             ok, _ = is_healthy_clause_audio(sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k])
             if not ok:
                 return None
+            staged_outputs.append((k, sub_wav, sub_dur, sub_chars))
+
+        results = []
+        meta_items = []
+        for k, sub_wav, sub_dur, sub_chars in staged_outputs:
             wav_name = f"group_{g_key}_{k:02d}.wav"
             wp = cache_dir / wav_name
             sf.write(str(wp), sub_wav, sr, subtype="PCM_16")
@@ -1471,7 +1483,62 @@ def build_chapters_clone_mode(
     return chapters_out
 
 
-def build_chapters_passthrough_mode(proj: dict, raw_voice_path: Path, cache_dir: Path) -> list[dict]:
+def _ffmpeg_concat_escape(p: Path) -> str:
+    return str(p).replace("'", "'\\''")
+
+
+def _partition_aligned_segments(raw_segs: list[dict], texts: list[str]) -> list[list[dict]]:
+    """Partition ForcedAligner segments across clauses by cumulative spoken-character weight to prevent drift."""
+    if not texts:
+        return []
+    if not raw_segs:
+        return [[] for _ in texts]
+
+    target_weights = [
+        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", normalize_tts_text(t))))
+        for t in texts
+    ]
+    seg_weights = [
+        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", str(sg.get("text", "")))))
+        for sg in raw_segs
+    ]
+    total_target_w = max(1, sum(target_weights))
+    total_seg_w = max(1, sum(seg_weights))
+
+    buckets: list[list[dict]] = []
+    seg_idx = 0
+    cum_target_w = 0
+    cum_seg_w = 0
+    n_texts = len(texts)
+    n_segs = len(raw_segs)
+
+    for b_i, tw in enumerate(target_weights):
+        if b_i == n_texts - 1:
+            buckets.append(raw_segs[seg_idx:])
+            break
+        cum_target_w += tw
+        goal_seg_w = total_seg_w * (cum_target_w / float(total_target_w))
+        remaining_clauses = n_texts - 1 - b_i
+        b_segs: list[dict] = []
+        while seg_idx < n_segs:
+            if len(b_segs) >= 1 and (n_segs - seg_idx) <= remaining_clauses:
+                break
+            if len(b_segs) >= 1 and cum_seg_w >= goal_seg_w:
+                break
+            b_segs.append(raw_segs[seg_idx])
+            cum_seg_w += seg_weights[seg_idx]
+            seg_idx += 1
+        buckets.append(b_segs)
+
+    return buckets
+
+
+def build_chapters_passthrough_mode(
+    proj: dict,
+    raw_voice_path: Path,
+    cache_dir: Path,
+    fps: int = 30,
+) -> list[dict]:
     """
     Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
     Auto-trims stutters/dead-air (>550ms -> 280ms breath), masters to -16.5 LUFS (LRA 3.5 LU),
@@ -1511,48 +1578,70 @@ def build_chapters_passthrough_mode(proj: dict, raw_voice_path: Path, cache_dir:
     aligned = aligner.align(clean_full, full_script, language=align_lang)
     items = aligned.segments or []
 
-    # Map aligned tokens sequentially back onto clauses by character count
-    cursor = 0
+    # Map aligned tokens back onto clauses by proportional cumulative character weight
+    buckets = _partition_aligned_segments(items, [item[3] for item in flat_clauses])
     clause_spans = {}
-    for ch_i, sc_i, cl_i, tts_txt, disp_txt, _ in flat_clauses:
-        n_tok = max(1, count_units(tts_txt))
-        sub = items[cursor: cursor + n_tok]
-        cursor += len(sub)
+    prev_ed = 0.0
+    for (ch_i, sc_i, cl_i, tts_txt, disp_txt, _), sub in zip(flat_clauses, buckets):
         if sub:
             st = float(sub[0]["start"])
-            ed = float(sub[-1]["end"])
+            ed = max(st, float(sub[-1]["end"]))
             chars = [{"text": x["text"], "start": float(x["start"]), "end": float(x["end"])} for x in sub]
+            prev_ed = ed
         else:
-            st = ed = total_audio_sec
+            st = ed = prev_ed
             chars = []
         clause_spans[(ch_i, sc_i, cl_i)] = (st, ed, tts_txt, disp_txt, chars)
 
+    def _chapter_first_start(ch_idx_lookup: int) -> float | None:
+        ch_obj = chapters_in[ch_idx_lookup]
+        for s_i, sc_obj in enumerate(ch_obj.get("scenes", [])):
+            for c_i in range(len(sc_obj.get("clauses", []))):
+                span = clause_spans.get((ch_idx_lookup, s_i, c_i))
+                if span is not None:
+                    return span[0]
+        return None
+
     chapters_out = []
     chapters_in = proj["chapters"]
+    global_offset = 0.0
+    samples_per_frame = max(1, sr // max(1, fps))
+
     for ch_i, ch in enumerate(chapters_in):
         sc_list = ch.get("scenes", [])
-        first_st = clause_spans[(ch_i, 0, 0)][0]
-        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, first_st - 0.12)
+        first_st = _chapter_first_start(ch_i)
+        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, (first_st if first_st is not None else global_offset) - 0.12)
         if ch_i < len(chapters_in) - 1:
-            next_st = clause_spans[(ch_i + 1, 0, 0)][0]
-            ch_end_abs = max(ch_start_abs + 0.5, next_st - 0.12)
+            next_st = _chapter_first_start(ch_i + 1)
+            ch_end_abs = max(ch_start_abs + 0.5, (next_st - 0.12) if next_st is not None else (ch_start_abs + 0.5))
         else:
-            ch_end_abs = total_audio_sec
+            ch_end_abs = max(ch_start_abs + 0.5, total_audio_sec)
 
-        s0 = int(ch_start_abs * sr)
-        s1 = min(len(full_audio), int(ch_end_abs * sr))
-        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}.wav"
-        sf.write(str(ch_wav), full_audio[s0:s1], sr, subtype="PCM_16")
-        ch_dur = round((s1 - s0) / float(sr), 3)
+        s0 = max(0, min(len(full_audio), int(ch_start_abs * sr)))
+        s1 = max(s0, min(len(full_audio), int(ch_end_abs * sr)))
+        ch_arr = full_audio[s0:s1].copy()
+        if len(ch_arr) == 0:
+            ch_arr = np.zeros(samples_per_frame, dtype=np.float32)
+        rem = len(ch_arr) % samples_per_frame
+        if rem != 0:
+            ch_arr = np.concatenate([ch_arr, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+
+        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}')}.wav"
+        if not ch_wav.exists():
+            sf.write(str(ch_wav), ch_arr, sr, subtype="PCM_16")
+        ch_dur = round(len(ch_arr) / float(sr), 3)
 
         scenes_payload = []
         captions_payload = []
         for sc_i, sc in enumerate(sc_list):
             clauses_out = []
-            for cl_i, _ in enumerate(sc.get("clauses", [])):
-                st, ed, tts_t, disp_t, chs = clause_spans[(ch_i, sc_i, cl_i)]
+            for cl_i, cl in enumerate(sc.get("clauses", [])):
+                span = clause_spans.get((ch_i, sc_i, cl_i))
+                if span is None:
+                    continue
+                st, ed, tts_t, disp_t, chs = span
                 rel_st = round(max(0.0, st - ch_start_abs), 3)
-                rel_ed = round(min(ch_dur, ed - ch_start_abs), 3)
+                rel_ed = round(min(ch_dur, max(rel_st, ed - ch_start_abs)), 3)
                 rel_chs = [
                     {"text": x["text"], "start": round(max(0.0, x["start"] - ch_start_abs), 3), "end": round(min(ch_dur, x["end"] - ch_start_abs), 3)}
                     for x in chs
@@ -1569,9 +1658,10 @@ def build_chapters_passthrough_mode(proj: dict, raw_voice_path: Path, cache_dir:
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
-            sc_rel_start = 0.0 if sc_i == 0 else clauses_out[0]["start"]
+            sc_rel_start = 0.0 if sc_i == 0 else (clauses_out[0]["start"] if clauses_out else 0.0)
             if sc_i < len(sc_list) - 1:
-                next_cl_st = max(0.0, clause_spans[(ch_i, sc_i + 1, 0)][0] - ch_start_abs)
+                next_span = clause_spans.get((ch_i, sc_i + 1, 0))
+                next_cl_st = max(sc_rel_start, next_span[0] - ch_start_abs) if next_span else sc_rel_start
                 sc_rel_end = round(next_cl_st, 3)
             else:
                 sc_rel_end = ch_dur
@@ -1588,13 +1678,17 @@ def build_chapters_passthrough_mode(proj: dict, raw_voice_path: Path, cache_dir:
         chapters_out.append({
             "chapterIndex": ch_i + 1,
             "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
-            "chapterStartOffsetSec": round(ch_start_abs, 3),
+            "chapterStartOffsetSec": round(global_offset, 3),
             "chapterDurationSec": ch_dur,
-            "globalTotalDurationSec": round(total_audio_sec, 3),
             "audioAbsPath": str(ch_wav),
             "scenes": scenes_payload,
             "captions": captions_payload,
         })
+        global_offset += ch_dur
+
+    total_global_sec = round(global_offset, 3)
+    for ch_o in chapters_out:
+        ch_o["globalTotalDurationSec"] = total_global_sec
     return chapters_out
 
 
@@ -2051,7 +2145,7 @@ def main():
     if voice_file or proj.get("voice_mode") == "passthrough":
         if not voice_file:
             raise ValueError("Passthrough mode requires --voice-file or 'raw_voice_path' in project JSON.")
-        chapters = build_chapters_passthrough_mode(proj, (proj_dir / voice_file).resolve(), cache_dir)
+        chapters = build_chapters_passthrough_mode(proj, (proj_dir / voice_file).resolve(), cache_dir, fps=fps)
     else:
         chapters = build_chapters_clone_mode(proj, cache_dir, speed_default=speed, fps=fps, voice_override=args.voice)
 
@@ -2184,7 +2278,7 @@ def main():
             # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
             # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
             concat_txt = cache_dir / f"concat_{slug}_16x9.txt"
-            concat_txt.write_text("\n".join(f"file '{p}'" for p in chap_mp4s) + "\n", encoding="utf-8")
+            concat_txt.write_text("\n".join(f"file '{_ffmpeg_concat_escape(p)}'" for p in chap_mp4s) + "\n", encoding="utf-8")
             master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
             master_wav_all = cache_dir / f"master_{slug}_full.wav"
             sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")

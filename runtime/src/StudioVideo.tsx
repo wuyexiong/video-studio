@@ -27,9 +27,20 @@ import {
   SkillEditorLintCleanupMode,
   StudioVectorIcon,
   SynergyPuzzleExtendedModes,
+  isStudioVectorIconKey,
 } from './CicdGeneralizedPrimitives';
+import {
+  SPRING_BOUNCE,
+  SPRING_PUZZLE,
+  SPRING_SILKY,
+  SPRING_SNAPPY,
+  TOKENS,
+  Tone,
+  settle,
+  tonePalette,
+} from './theme/tokens';
 
-export type Tone = 'neutral' | 'amber' | 'emerald' | 'coral';
+export type { Tone };
 
 export type PrimitiveType =
   | 'chapter_card'
@@ -114,44 +125,6 @@ export interface ChapterRenderPayload {
   waveform?: number[][];
   scenes: StudioScene[];
   captions: ClauseTiming[];
-}
-
-const TOKENS = {
-  canvas: '#262626',
-  card: '#323232',
-  cardElevated: '#3B3B3D',
-  paper: '#F7F6F2',
-  paperInk: '#161618',
-  border: '#3D3D3D',
-  ink: '#FFFFFF',
-  inkSecondary: '#A3A3A3',
-  inkMuted: '#7A7A7A',
-  amber: '#FE8A00',
-  amberSoft: 'rgba(254, 138, 0, 0.14)',
-  amberBorder: 'rgba(254, 138, 0, 0.50)',
-  emerald: '#139F6B',
-  emeraldMint: '#17B7A6',
-  emeraldSoft: 'rgba(19, 159, 107, 0.15)',
-  emeraldBorder: 'rgba(23, 183, 166, 0.48)',
-  coral: '#E05549',
-  coralSoft: 'rgba(224, 85, 73, 0.14)',
-  coralBorder: 'rgba(224, 85, 73, 0.48)',
-  slate: '#5E7898',
-  slateLight: '#8BB6EE',
-  slateFill: '#3B4252',
-  violet: '#7C5BFD',
-  subtitleBg: 'rgba(9, 9, 9, 0.94)',
-  fontSans: '"Noto Sans TC", "PingFang TC", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", -apple-system, sans-serif',
-  fontMono: '"JetBrains Mono", "SF Mono", "Menlo", "Noto Sans Mono CJK SC", ui-monospace, monospace',
-};
-
-const SPRING_SNAPPY = { damping: 28, stiffness: 185, mass: 0.85, overshootClamping: true };
-const SPRING_SILKY = { damping: 32, stiffness: 145, mass: 0.92, overshootClamping: true };
-const SPRING_BOUNCE = { damping: 26, stiffness: 190, mass: 0.82, overshootClamping: true };
-const SPRING_PUZZLE = { damping: 24, stiffness: 210, mass: 0.8, overshootClamping: false };
-
-function settle(p: number): number {
-  return p >= 0.995 ? 1 : p;
 }
 
 function formatRollingMetric(raw: string, progress: number): string {
@@ -246,19 +219,6 @@ const SceneStageTransition: React.FC<{ durationInFrames: number; children: React
     </AbsoluteFill>
   );
 };
-
-function tonePalette(tone: Tone = 'neutral') {
-  if (tone === 'amber') {
-    return { fg: TOKENS.amber, bg: TOKENS.amberSoft, border: TOKENS.amberBorder };
-  }
-  if (tone === 'emerald') {
-    return { fg: TOKENS.emerald, bg: TOKENS.emeraldSoft, border: TOKENS.emeraldBorder };
-  }
-  if (tone === 'coral') {
-    return { fg: TOKENS.coral, bg: TOKENS.coralSoft, border: TOKENS.coralBorder };
-  }
-  return { fg: TOKENS.ink, bg: TOKENS.card, border: TOKENS.border };
-}
 
 function getBeatFrame(scene: StudioScene, clauseIdx: number, fps: number, fallbackRatio = 0.48): number {
   const cl = scene.clauses[clauseIdx];
@@ -2959,13 +2919,15 @@ const PrimitiveSplitTreeChatDispatch: React.FC<{ scene: StudioScene }> = ({ scen
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 24, fontWeight: 800, color: TOKENS.inkSecondary, marginBottom: 18 }}>
-            <span>📁</span>
+            <StudioVectorIcon name="folder" color={TOKENS.inkSecondary} size={22} />
             <span>{d.rootLabel || '共用工作區 · Shared Workspace'}</span>
           </div>
 
           <div style={{ paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontFamily: TOKENS.fontMono, fontSize: 23, fontWeight: 700, color: TOKENS.ink }}>
-              ▾ 📂 {d.workspaceName || 'workspace'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: TOKENS.fontMono, fontSize: 23, fontWeight: 700, color: TOKENS.ink }}>
+              <span>▾</span>
+              <StudioVectorIcon name="folder" color={TOKENS.amber} size={20} />
+              <span>{d.workspaceName || 'workspace'}</span>
             </div>
 
             {folders.map((fd, idx) => {
@@ -2990,8 +2952,10 @@ const PrimitiveSplitTreeChatDispatch: React.FC<{ scene: StudioScene }> = ({ scen
                     transform: `translateY(${interpolate(fp, [0, 1], [14, 0])}px)`,
                   }}
                 >
-                  <span style={{ fontFamily: TOKENS.fontMono, fontSize: 23, fontWeight: 700, color: isLit ? TOKENS.amber : TOKENS.ink }}>
-                    ▸ 📁 {fd.name}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontFamily: TOKENS.fontMono, fontSize: 23, fontWeight: 700, color: isLit ? TOKENS.amber : TOKENS.ink }}>
+                    <span>▸</span>
+                    <StudioVectorIcon name="folder" color={isLit ? TOKENS.amber : TOKENS.inkSecondary} size={19} />
+                    <span>{fd.name}</span>
                   </span>
                   <span
                     style={{
@@ -3088,9 +3052,9 @@ const PrimitiveAnnotatedUiTour: React.FC<{ scene: StudioScene }> = ({ scene }) =
   }> = Array.isArray(d.zones)
     ? d.zones
     : [
-        { badge: '1', title: '左側：模組與清單導覽', subtitle: '分類分組與常用釘選', items: ['★ 核心入口釘選', '📂 專案工作區分組', '⚡ 快速切換通道'], stepClause: 0 },
+        { badge: '1', title: '左側：模組與清單導覽', subtitle: '分類分組與常用釘選', items: ['★ 核心入口釘選', '專案工作區分組', '快速切換通道'], stepClause: 0 },
         { badge: '2', title: '中間：核心互動主畫布', subtitle: '指令輸入與關鍵確認卡', items: ['即時呈現執行狀態', '主動推薦下一步動作', '敏感變更前跳出預覽卡'], stepClause: 1 },
-        { badge: '3', title: '右側：狀態 · 資源庫 · 監控', subtitle: '展開檢視底層細節', items: ['⏰ 自動化排程與觸發器', '📚 專案知識與檔案庫', '🖥️ 即時運行環境預覽'], stepClause: 2 },
+        { badge: '3', title: '右側：狀態 · 資源庫 · 監控', subtitle: '展開檢視底層細節', items: ['自動化排程與觸發器', '專案知識與檔案庫', '即時運行環境預覽'], stepClause: 2 },
       ];
 
   const activeClause = getActiveClauseIdx(scene, frame, fps);
@@ -3623,8 +3587,9 @@ const PrimitiveDefenseBoundaryFlow: React.FC<{ scene: StudioScene }> = ({ scene 
               {d.arch1Desc || '確認你是誰（例如 Google 登入）'}
             </div>
           </div>
-          <div style={{ padding: '10px 30px', borderRadius: 999, background: TOKENS.card, border: `1.5px solid ${TOKENS.amberBorder}`, fontSize: 24, fontWeight: 800, color: TOKENS.amber }}>
-            {d.arch1Footer || '🔑 第一道門：進門的資格'}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '10px 30px', borderRadius: 999, background: TOKENS.card, border: `1.5px solid ${TOKENS.amberBorder}`, fontSize: 24, fontWeight: 800, color: TOKENS.amber }}>
+            <StudioVectorIcon name="key" color={TOKENS.amber} size={22} />
+            <span>{d.arch1Footer || '第一道門：進門的資格'}</span>
           </div>
         </div>
 
@@ -3657,8 +3622,9 @@ const PrimitiveDefenseBoundaryFlow: React.FC<{ scene: StudioScene }> = ({ scene 
               {d.arch2Desc || '檢查這筆資料屬不屬於你'}
             </div>
           </div>
-          <div style={{ padding: '10px 30px', borderRadius: 999, background: TOKENS.card, border: `1.5px solid ${TOKENS.emeraldBorder}`, fontSize: 24, fontWeight: 800, color: TOKENS.emerald }}>
-            {d.arch2Footer || '🛡️ 第二道門：進門後能碰什麼？'}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '10px 30px', borderRadius: 999, background: TOKENS.card, border: `1.5px solid ${TOKENS.emeraldBorder}`, fontSize: 24, fontWeight: 800, color: TOKENS.emerald }}>
+            <StudioVectorIcon name="shield" color={TOKENS.emerald} size={22} />
+            <span>{d.arch2Footer || '第二道門：進門後能碰什麼？'}</span>
           </div>
         </div>
       </div>
@@ -3681,10 +3647,10 @@ const PrimitiveRowPermissionTable: React.FC<{ scene: StudioScene }> = ({ scene }
   }> = Array.isArray(d.rows)
     ? d.rows
     : [
-        { icon: '🚶', role: '路人訪客', sub: '未註冊', allowed: ['公開首頁'], blocked: ['影片 / 專案', '系統後台'], stepClause: 0 },
-        { icon: '🙂', role: '免費用戶', sub: '已註冊', allowed: ['自己的短影片'], blocked: ['別人的專案', '付費功能', '後台'], stepClause: 1 },
-        { icon: '💎', role: '付費用戶', sub: '已買點數', allowed: ['自己的長影片', '付費點數'], blocked: ['系統後台'], stepClause: 2 },
-        { icon: '🛠️', role: '管理員', sub: '最高權限', allowed: ['後台數據', '伺服器設定'], blocked: [], stepClause: 3 },
+        { icon: 'user', role: '路人訪客', sub: '未註冊', allowed: ['公開首頁'], blocked: ['影片 / 專案', '系統後台'], stepClause: 0 },
+        { icon: 'eye', role: '免費用戶', sub: '已註冊', allowed: ['自己的短影片'], blocked: ['別人的專案', '付費功能', '後台'], stepClause: 1 },
+        { icon: 'sparkles', role: '付費用戶', sub: '已買點數', allowed: ['自己的長影片', '付費點數'], blocked: ['系統後台'], stepClause: 2 },
+        { icon: 'cog', role: '管理員', sub: '最高權限', allowed: ['後台數據', '伺服器設定'], blocked: [], stepClause: 3 },
       ];
 
   const activeClause = getActiveClauseIdx(scene, frame, fps);
@@ -3733,7 +3699,29 @@ const PrimitiveRowPermissionTable: React.FC<{ scene: StudioScene }> = ({ scene }
             >
               {/* Col 1: Role */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                <span style={{ fontSize: 32 }}>{rw.icon || '👤'}</span>
+                {!rw.icon || isStudioVectorIconKey(rw.icon) ? (
+                  <div
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 12,
+                      background: isCurrent ? TOKENS.amberSoft : TOKENS.cardElevated,
+                      border: `1px solid ${isCurrent ? TOKENS.amberBorder : TOKENS.border}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <StudioVectorIcon
+                      name={rw.icon || 'user'}
+                      color={isCurrent ? TOKENS.amber : TOKENS.inkSecondary}
+                      size={24}
+                    />
+                  </div>
+                ) : (
+                  <span style={{ fontSize: 32 }}>{rw.icon}</span>
+                )}
                 <div>
                   <div style={{ fontSize: 30, fontWeight: 900, color: TOKENS.ink }}>{rw.role}</div>
                   {rw.sub && <div style={{ fontSize: 18, fontWeight: 700, color: TOKENS.inkSecondary }}>{rw.sub}</div>}
@@ -4356,7 +4344,11 @@ const PrimitiveMultiPerspectiveRing: React.FC<{ scene: StudioScene }> = ({ scene
                     boxShadow: isSpeaking ? `0 0 32px ${col}` : 'none',
                   }}
                 >
-                  {nd.icon || idx + 1}
+                  {nd.icon && isStudioVectorIconKey(nd.icon) ? (
+                    <StudioVectorIcon name={nd.icon} color={isSpeaking ? '#141416' : col} size={34} />
+                  ) : (
+                    nd.icon || idx + 1
+                  )}
                 </div>
                 <span style={{ padding: '4px 14px', borderRadius: 999, background: TOKENS.card, fontSize: 18, fontWeight: 800, color: TOKENS.ink, whiteSpace: 'nowrap' }}>
                   {nd.label}
@@ -4790,16 +4782,19 @@ const PrimitiveIdleWasteVsEventWake: React.FC<{ scene: StudioScene }> = ({ scene
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 22 }}>
-            <div style={{ padding: '14px 26px', borderRadius: 14, background: '#1D1D20', border: `1.5px solid ${TOKENS.border}`, fontSize: 24, fontWeight: 800, color: TOKENS.inkSecondary }}>
-              💤 {d.sleepLabel || '平時完全休眠 (0 消耗)'}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '14px 26px', borderRadius: 14, background: '#1D1D20', border: `1.5px solid ${TOKENS.border}`, fontSize: 24, fontWeight: 800, color: TOKENS.inkSecondary }}>
+              <StudioVectorIcon name="moon" color={TOKENS.inkSecondary} size={22} />
+              <span>{d.sleepLabel || '平時完全休眠 (0 消耗)'}</span>
             </div>
             <span style={{ fontSize: 32, color: TOKENS.amber, fontWeight: 900 }}>──→</span>
-            <div style={{ padding: '14px 28px', borderRadius: 14, background: TOKENS.amber, color: '#141416', fontSize: 25, fontWeight: 900, boxShadow: '0 0 28px rgba(254,138,0,0.45)' }}>
-              🔔 {d.triggerLabel || '外部事件 / Webhook 觸發'}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '14px 28px', borderRadius: 14, background: TOKENS.amber, color: '#141416', fontSize: 25, fontWeight: 900, boxShadow: '0 0 28px rgba(254,138,0,0.45)' }}>
+              <StudioVectorIcon name="bell" color="#141416" size={23} />
+              <span>{d.triggerLabel || '外部事件 / Webhook 觸發'}</span>
             </div>
             <span style={{ fontSize: 32, color: TOKENS.emeraldMint, fontWeight: 900 }}>──→</span>
-            <div style={{ padding: '14px 28px', borderRadius: 14, background: TOKENS.emerald, color: TOKENS.ink, fontSize: 25, fontWeight: 900 }}>
-              ⚡ {d.wakeLabel || '1 秒喚醒精準執行'}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, padding: '14px 28px', borderRadius: 14, background: TOKENS.emerald, color: TOKENS.ink, fontSize: 25, fontWeight: 900 }}>
+              <StudioVectorIcon name="zap" color={TOKENS.ink} size={23} />
+              <span>{d.wakeLabel || '1 秒喚醒精準執行'}</span>
             </div>
           </div>
         </div>
@@ -4840,8 +4835,9 @@ const PrimitiveBinaryDecisionTree: React.FC<{ scene: StudioScene }> = ({ scene }
           </div>
 
           <div style={{ background: TOKENS.card, border: `2px solid ${showRight ? TOKENS.amber : TOKENS.border}`, borderRadius: 20, padding: '28px 34px', display: 'flex', flexDirection: 'column', gap: 12, opacity: showRight ? rightP : 0.2 }}>
-            <span style={{ alignSelf: 'flex-start', padding: '4px 16px', borderRadius: 999, background: TOKENS.amberSoft, color: TOKENS.amber, fontSize: 19, fontWeight: 800 }}>
-              ⚡ {d.rightBranchLabel || '不確定 · 需要抓盲點'}
+            <span style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 16px', borderRadius: 999, background: TOKENS.amberSoft, color: TOKENS.amber, fontSize: 19, fontWeight: 800 }}>
+              <StudioVectorIcon name="zap" color={TOKENS.amber} size={17} />
+              <span>{d.rightBranchLabel || '不確定 · 需要抓盲點'}</span>
             </span>
             <div style={{ fontSize: 32, fontWeight: 900, color: TOKENS.ink }}>{d.rightTitle || '多視角交叉評估決策'}</div>
             <div style={{ fontSize: 22, fontWeight: 600, color: TOKENS.inkSecondary }}>{d.rightDetail || '暴露跨領域盲點，但算力與時間成本較高'}</div>

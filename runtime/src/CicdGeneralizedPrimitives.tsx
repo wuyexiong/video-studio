@@ -10,45 +10,8 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import type { StudioScene, Tone } from './StudioVideo';
-
-const TOKENS = {
-  canvas: '#262626',
-  card: '#323232',
-  cardCode: '#2B2B2B',
-  cardElevated: '#3B3B3D',
-  border: '#3D3D3D',
-  borderCrisp: '#454549',
-  dashed: '#595959',
-  ink: '#FFFFFF',
-  inkSecondary: '#A3A3A3',
-  inkMuted: '#7A7A7A',
-  amber: '#FE8A00',
-  amberSoft: 'rgba(254, 138, 0, 0.14)',
-  amberBorder: 'rgba(254, 138, 0, 0.52)',
-  emerald: '#139F6B',
-  emeraldMint: '#17B7A6',
-  emeraldNeon: '#1EC286',
-  emeraldSoft: 'rgba(19, 159, 107, 0.16)',
-  emeraldBorder: 'rgba(23, 183, 166, 0.48)',
-  coral: '#E05549',
-  coralSoft: 'rgba(224, 85, 73, 0.16)',
-  coralBorder: 'rgba(224, 85, 73, 0.52)',
-  slate: '#6E82A2',
-  slateLight: '#93B0D8',
-  slateFill: '#243758',
-  fontSans:
-    '"Noto Sans TC", "PingFang TC", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", -apple-system, sans-serif',
-  fontMono: '"JetBrains Mono", "SF Mono", "Menlo", "Noto Sans Mono CJK SC", ui-monospace, monospace',
-};
-
-const SPRING_SNAPPY = { damping: 28, stiffness: 185, mass: 0.85, overshootClamping: true };
-const SPRING_SILKY = { damping: 32, stiffness: 145, mass: 0.92, overshootClamping: true };
-const SPRING_BOUNCE = { damping: 22, stiffness: 210, mass: 0.78, overshootClamping: false };
-
-function settle(p: number): number {
-  return p >= 0.995 ? 1 : p;
-}
+import type { StudioScene } from './StudioVideo';
+import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, tonePalette } from './theme/tokens';
 
 function getBeatFrame(scene: StudioScene, clauseIdx: number, fps: number, fallbackRatio = 0.48): number {
   const cl = scene.clauses[clauseIdx];
@@ -69,11 +32,42 @@ function getActiveClauseIdx(scene: StudioScene, frame: number, fps: number): num
   return active;
 }
 
-function tonePalette(tone: Tone = 'neutral') {
-  if (tone === 'amber') return { fg: TOKENS.amber, bg: TOKENS.amberSoft, border: TOKENS.amberBorder };
-  if (tone === 'emerald') return { fg: TOKENS.emeraldMint, bg: TOKENS.emeraldSoft, border: TOKENS.emeraldBorder };
-  if (tone === 'coral') return { fg: TOKENS.coral, bg: TOKENS.coralSoft, border: TOKENS.coralBorder };
-  return { fg: TOKENS.ink, bg: TOKENS.card, border: TOKENS.border };
+export const STUDIO_VECTOR_ICON_KEYS: ReadonlySet<string> = new Set([
+  'check', 'pass', 'ok',
+  'x', 'close', 'fail', 'error',
+  'lock',
+  'git-branch', 'branch',
+  'git-pr', 'pr', 'pull-request',
+  'trash', 'garbage', 'delete',
+  'alert', 'warning', 'danger',
+  'sparkles', 'ai',
+  'bot', 'agent', 'robot',
+  'eye',
+  'stopwatch', 'timer', 'clock',
+  'globe', 'web', 'browser',
+  'globe-off', 'no-browser',
+  'package', 'box', 'bundle',
+  'cog', 'gear', 'build',
+  'scale', 'judge', 'balance',
+  'link', 'connector',
+  'zap', 'bolt', 'auto',
+  'user', 'person', 'human',
+  'shield',
+  'bug',
+  'cloud',
+  'monitor', 'pc', 'desktop',
+  'folder',
+  'file', 'code', 'file-code',
+  'infinity', 'loop',
+  'layers',
+  'key',
+  'bell',
+  'moon', 'sleep',
+]);
+
+export function isStudioVectorIconKey(name?: string): boolean {
+  if (!name) return false;
+  return STUDIO_VECTOR_ICON_KEYS.has(String(name).trim().toLowerCase());
 }
 
 // ============================================================================
@@ -321,6 +315,29 @@ export const StudioVectorIcon: React.FC<{
     return (
       <svg {...common}>
         <path d="M18.2 8.8C16.5 8.8 15.1 10 12 13.2C8.9 16.4 7.5 17.6 5.8 17.6C3.7 17.6 2.2 15.9 2.2 13.2C2.2 10.5 3.7 8.8 5.8 8.8C7.5 8.8 8.9 10 12 13.2C15.1 16.4 16.5 17.6 18.2 17.6C20.3 17.6 21.8 15.9 21.8 13.2C21.8 10.5 20.3 8.8 18.2 8.8Z" stroke={color} strokeWidth={strokeWidth + 0.3} strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (k === 'key') {
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="14" r="4" stroke={color} strokeWidth={strokeWidth} />
+        <path d="M11 11L19.5 4.5M16.5 7L19 9.5M14 9L16 11" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (k === 'bell') {
+    return (
+      <svg {...common}>
+        <path d="M6.5 10C6.5 6.96 8.96 4.5 12 4.5C15.04 4.5 17.5 6.96 17.5 10C17.5 14 19.5 16 19.5 16H4.5C4.5 16 6.5 14 6.5 10Z" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" />
+        <path d="M10 19C10.4 19.9 11.1 20.5 12 20.5C12.9 20.5 13.6 19.9 14 19" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (k === 'moon' || k === 'sleep') {
+    return (
+      <svg {...common}>
+        <path d="M19.5 14.2A7.5 7.5 0 0 1 9.8 4.5A7.5 7.5 0 1 0 19.5 14.2Z" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" />
       </svg>
     );
   }
