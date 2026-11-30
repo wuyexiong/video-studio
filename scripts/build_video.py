@@ -266,39 +266,64 @@ def count_cjk(s: str) -> int:
 
 # True letter-by-letter initialisms that SHOULD be spelled out as individual letters (e.g. IDE -> I D E, API -> A P I)
 _LETTER_ACRONYMS = {
-    "AI", "AGI", "API", "SDK", "CLI", "IDE", "MCP", "LLM", "VLM", "GPU", "CPU", "TPU", "NPU",
-    "UI", "UX", "QA", "PR", "CI", "CD", "KV", "TTS", "ASR", "OCR", "URL", "URI", "SSH", "SSL",
-    "TLS", "DNS", "CDN", "TCP", "UDP", "HTTP", "HTTPS", "HTML", "CSS", "SQL", "ORM", "JWT",
-    "AWS", "GCP", "NPM", "PNPM", "MLX", "MPS", "FP16", "BF16", "INT8", "INT4", "GGUF",
-    "SEO", "ROI", "ARR", "MRR", "LTV", "CAC", "CPC", "CPM", "CTR", "MVP", "GTM", "OS", "IO",
+    "AI", "AGI", "API", "SDK", "CLI", "GUI", "IDE", "MCP", "LLM", "VLM", "GPT", "BPE",
+    "GPU", "CPU", "TPU", "NPU", "UI", "UX", "QA", "PR", "MR", "DR", "CI", "CD", "KV",
+    "KB", "MB", "GB", "TB", "PB", "TTS", "ASR", "OCR", "URL", "URI", "SSH", "SSL", "TLS",
+    "DNS", "CDN", "TCP", "UDP", "HTTP", "HTTPS", "HTML", "CSS", "SQL", "ORM", "JWT",
+    "SVG", "PNG", "JPG", "GIF", "PDF", "CSV", "ZIP", "EXE", "DLL", "ASM", "CPP", "VLC",
+    "MPV", "VGA", "RGB", "FPS", "YMM", "AVX", "RTK", "AWS", "GCP", "NPM", "PNPM", "MLX",
+    "MPS", "FP", "BF", "INT", "GGUF", "SEO", "ASO", "PLG", "SLG", "PMF", "DAU", "MAU",
+    "GMV", "IAP", "IAA", "CPA", "CPS", "CPL", "KOL", "KOC", "UGC", "PGC", "AIGC", "CTA",
+    "CRM", "ERP", "CMS", "SKU", "SOP", "OKR", "FAQ", "ROI", "ARR", "MRR", "LTV", "CAC",
+    "CPC", "CPM", "CTR", "MVP", "GTM", "AFF", "CJ", "WP", "YC", "CEO", "CTO", "CFO",
+    "COO", "ADHD", "MIT", "VPN", "VPS", "NAS", "USB", "SSD", "HDD", "OS", "IO", "IP", "ID",
 }
 
-# Mixed-case / uppercase tech terms stored as whole-word entries in engdict-hot.rep (must be lowercased
-# so GPT-SoVITS expend.py does NOT tear internal capitals apart into single letters like JSON -> J S O N!)
+# Mixed-case / uppercase product & tech terms stored as whole-word entries in engdict-hot.rep
+# (must be lowercased so GPT-SoVITS expend.py does NOT tear internal capitals into single letters!)
 _HOT_WHOLE_WORDS = {
-    "json", "jsonl", "yaml", "toml", "cuda", "onnx", "saas", "paas", "iaas", "lora", "qlora",
-    "arxiv", "latex", "sovits", "vllm", "nextjs", "nodejs", "vuejs", "sveltekit", "fastapi",
+    "json", "jsonl", "yaml", "toml", "cuda", "onnx", "saas", "paas", "iaas", "rag", "lora", "qlora",
+    "arxiv", "latex", "sovits", "vllm", "nextjs", "nodejs", "vuejs", "threejs", "sveltekit", "fastapi",
     "pytorch", "numpy", "scipy", "typescript", "javascript", "postgresql", "sqlite", "mongodb",
-    "tailwind", "cloudflare", "supabase", "playwright", "producthunt", "llamaindex", "huggingface",
-    "deepseek", "chatgpt", "openai", "macbook", "github", "youtube", "tiktok", "bilibili",
-    "windsurf", "neovim", "vscode", "swiftui", "comfyui", "nspanel", "webgl", "webrtc",
-    "websocket", "passkey", "vinext", "ffmpeg", "ffprobe", "kubectl",
+    "tailwind", "shadcn", "aceternity", "cloudflare", "supabase", "playwright", "producthunt",
+    "llamaindex", "huggingface", "deepseek", "chatgpt", "openai", "macbook", "github", "youtube",
+    "tiktok", "bilibili", "windsurf", "neovim", "vscode", "swiftui", "winui", "comfyui", "nspanel",
+    "webgl", "webrtc", "websocket", "webm", "passkey", "vinext", "ffmpeg", "ffprobe", "kubectl",
+    "readme", "tmux", "matmul", "futex", "simd", "epyc", "apic", "opencv", "qimgv", "proxmox",
+    "wifi", "plaud", "notta", "clova", "langogo", "nicebuild", "izyrec", "slidebox", "chatbox",
+    "codeway", "agensi", "vsub", "crayo", "submagic", "vocallab", "nanom", "learna", "appit",
+    "dockflow", "extradock", "lnkflow", "spaceplanner", "roomsketcher", "homestyler", "opengame",
+    "tidebreaker", "sceneai", "bloopai", "identifai", "shopify", "lemonsqueezy", "squeezy",
+    "gumroad", "appsumo", "revenuecat", "adsense", "awin", "partnerstack", "hubspot", "mailerlite",
+    "mailchimp", "activecampaign", "convertkit", "klaviyo", "beehiiv", "substack", "typefully",
+    "webflow", "framer", "elementor", "fiverr", "upwork", "envato", "semrush", "ahrefs",
+    "similarweb", "dataforseo", "datafast", "plausible", "posthog", "mixpanel", "amplitude",
+    "hotjar", "intercom", "zendesk", "zapier", "airtable", "clickup", "trustmrr", "linkedin",
+    "ebay", "capcut", "digitalocean", "namecheap", "racknerd", "kinsta", "tailscale", "coolify",
+    "dokploy", "elevenlabs", "inworld", "soniox", "deepgram", "cartesia", "deepinfra", "fal",
+    "openrouter", "runpod", "heygen", "suno", "udio", "dify", "coze", "manus", "trae", "whisperkit",
+    "photokit", "arpu", "roas", "qwen",
 }
 
-_PRESERVE_EXACT_CASE = {"macOS", "iCloud", "iPhone", "iPad"}
+_PRESERVE_EXACT_CASE = {"macOS", "iCloud", "iPhone", "iPad", "iOS"}
+
+
+def _fmt_num_str(val: float) -> str:
+    return str(int(round(val))) if abs(val - round(val)) < 1e-6 else f"{val:g}"
 
 
 def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     """
-    Clean bilingual CJK + English tech text & numeric symbols for GPT-SoVITS without altering display_text:
+    Clean bilingual CJK + English product/tech text & numeric symbols for GPT-SoVITS without altering display_text:
     1. Strip thousand-separator commas inside digits ('1,000' -> '1000') so TTS never pauses mid-number.
-    2. Expand '$N' / '€N' / 'Nx' shorthand naturally ('$1,000万' -> '1000万美元', '3.2x' -> '3.2倍').
-    3. Normalize dotted JS frameworks ('Next.js' -> 'nextjs') & code file extensions ('SKILL.md' -> 'skill dot M D')
-       so embedded dots never trigger false sentence-end pauses and ALL-CAPS filenames aren't spelled letter-by-letter.
-    4. Lowercase whole-word tech brands ('JSON' -> 'json', 'SaaS' -> 'saas', 'LoRA' -> 'lora') so GPT-SoVITS
-       expend.py does not split internal capitals before looking up engdict-hot.rep, while keeping true acronyms
-       ('IDE', 'API', 'MCP', 'KV') uppercase for crisp letter-by-letter pronunciation.
-    5. Split unknown CamelCase identifiers ('SwipeWipe' -> 'Swipe Wipe') & hyphen/underscore CLI tokens.
+    2. Expand '$5M'/'$1.5B'/'$50K', '$N', 'Nx' multipliers, 'WxH' dimensions ('1920x1080' -> '1920乘1080'),
+       and physical/time units ('50ms' -> '50毫秒', '3mm' -> '3毫米', '28g' -> '28克', '30s' -> '30秒', '16px' -> '16像素').
+    3. Normalize Wi-Fi, B2B/B2C, dotted JS frameworks ('Next.js' -> 'nextjs'), code filenames ('SKILL.md', 'llama.cpp'),
+       and SaaS domains ('sea.plaud.ai' -> 'sea 点 plaud 点 AI', 'usehub.dev' -> 'usehub 点 dev').
+    4. Lowercase whole-word product/tech brands ('JSON', 'SaaS', 'PLAUD', 'README') while preserving true acronyms
+       ('IDE', 'API', 'MCP', 'MB', 'KB') for crisp letter-by-letter reading.
+    5. Separate letter-digit boundaries ('L1' -> 'L 1', 'Q8' -> 'Q 8', '20MB' -> '20 MB', 'Qwen3' -> 'qwen 3')
+       so GPT-SoVITS expend.py never glues digits onto letters ('L1' != 'Lone', 'Q8' != 'Qeight').
     6. Insert clean space boundaries between CJK characters and ASCII words/digits.
     """
     t = raw.strip()
@@ -307,33 +332,77 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     # 1. Remove thousand commas inside numbers: 1,000,000 -> 1000000
     while re.search(r"(\d),(\d{3})(?!\d)", t):
         t = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", t)
-    # 2. Currency $N / €N / £N and multiplier Nx in zh/mix/chat mode
+
+    # Pre-normalize Wi-Fi & B2B/B2C/C2C/D2C/O2O before hyphen or digit rules
+    t = re.sub(r"(?<![A-Za-z])Wi-?Fi(?![A-Za-z])", "wifi", t, flags=re.IGNORECASE)
+    t = re.sub(r"(?<![A-Za-z])([BCD]2[BC]|O2O)(?![A-Za-z0-9])", lambda m: f"{m.group(1)[0].upper()} to {m.group(1)[2].upper()}", t, flags=re.IGNORECASE)
+
+    # 2. Currency, financial magnitudes ($22M, $1.5B, $50K), dimensions (1920x1080), multipliers (3.2x), & units
     if lang != "en":
+        t = re.sub(r"\$(\d+(?:\.\d+)?)\s*[Bb](?![A-Za-z])", lambda m: f"{_fmt_num_str(float(m.group(1)) * 10)}亿美元", t)
+        t = re.sub(r"\$(\d+(?:\.\d+)?)\s*[Mm](?![A-Za-z])", lambda m: f"{_fmt_num_str(float(m.group(1)) * 100)}万美元", t)
+        t = re.sub(
+            r"\$(\d+(?:\.\d+)?)\s*[Kk](?![A-Za-z])",
+            lambda m: f"{_fmt_num_str(float(m.group(1)) / 10)}万美元" if float(m.group(1)) >= 10 else f"{_fmt_num_str(float(m.group(1)) * 1000)}美元",
+            t,
+        )
         t = re.sub(r"\$(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2美元", t)
         t = re.sub(r"€(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2欧元", t)
         t = re.sub(r"£(\d+(?:\.\d+)?)\s*([万亿千百十多余]*)", r"\1\2英镑", t)
+
+        # WxH dimensions / matrix blocks (1920x1080, 6x16, 140x36), excluding hex 0x...
+        t = re.sub(r"(?<![A-Za-z0-9])(?!0[xX])(\d+)\s*[xX×]\s*(\d+)(?![A-Za-z0-9])", r"\1乘\2", t)
+        # Multipliers: 3x, 3.2x -> 3.2倍
         t = re.sub(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[xX](?![A-Za-z0-9])", r"\1倍", t)
 
-    # 3. Dotted JS frameworks & tech filenames (use ASCII boundaries since CJK chars count as \w in Python 3!)
-    t = re.sub(r"(?<![A-Za-z0-9])(Next|Node|Vue)\.js(?![A-Za-z0-9])", lambda m: f"{m.group(1).lower()}js", t, flags=re.IGNORECASE)
+        # Physical / time / UI units attached to numbers (keep uppercase G/K/M/B intact as data units!)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*ms(?![A-Za-z0-9])", r"\1毫秒", t, flags=re.IGNORECASE)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*mm(?![A-Za-z0-9])", r"\1毫米", t)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*cm(?![A-Za-z0-9])", r"\1厘米", t)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*km(?![A-Za-z0-9])", r"\1公里", t, flags=re.IGNORECASE)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*kg(?![A-Za-z0-9])", r"\1公斤", t, flags=re.IGNORECASE)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*g(?![A-Za-z0-9])", r"\1克", t)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*px(?![A-Za-z0-9])", r"\1像素", t, flags=re.IGNORECASE)
+        t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*fps(?![A-Za-z0-9])", r"\1帧", t, flags=re.IGNORECASE)
+        t = re.sub(r"(?<![A-Za-z.])(\d+)\s*s(?![A-Za-z0-9])", r"\1秒", t)
+
+    # 3. Dotted JS frameworks, code/binary files, & SaaS product domains
+    t = re.sub(r"(?<![A-Za-z0-9])(Next|Node|Vue|Three)\.js(?![A-Za-z0-9])", lambda m: f"{m.group(1).lower()}js", t, flags=re.IGNORECASE)
 
     dot_word = "dot" if lang == "en" else "点"
+    _WORD_EXTS = {"json", "jsonl", "yaml", "toml", "html", "com", "dev", "app", "co", "org", "net", "art", "pro"}
 
-    def _expand_dotted_file(m: re.Match) -> str:
-        stem, ext = m.group(1), m.group(2).lower()
-        stem_clean = stem if stem.upper() in _LETTER_ACRONYMS else (stem.lower() if stem.isupper() else stem)
-        ext_spoken = ext if ext in {"json", "jsonl", "yaml", "toml", "html", "sql"} else " ".join(ext.upper())
-        return f"{stem_clean} {dot_word} {ext_spoken}"
+    def _norm_stem(stem: str) -> str:
+        if stem.upper() in _LETTER_ACRONYMS:
+            return stem.upper()
+        if stem.lower() in _HOT_WHOLE_WORDS or stem.isupper():
+            return stem.lower()
+        return stem
+
+    def _expand_dotted_chain(m: re.Match) -> str:
+        parts = m.group(0).split(".")
+        spoken_parts = [_norm_stem(parts[0])]
+        for seg in parts[1:-1]:
+            spoken_parts.append(_norm_stem(seg))
+        ext = parts[-1]
+        el = ext.lower()
+        if el in _WORD_EXTS:
+            spoken_parts.append(el)
+        elif el.upper() in _LETTER_ACRONYMS:
+            spoken_parts.append(el.upper())
+        else:
+            spoken_parts.append(" ".join(ext.upper()))
+        return f" {dot_word} ".join(spoken_parts)
 
     t = re.sub(
-        r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)\.(js|ts|tsx|mjs|cjs|py|sh|md|json|jsonl|yaml|yml|toml|sql|css|html)(?![A-Za-z0-9])",
-        _expand_dotted_file,
+        r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*)\.(js|ts|tsx|mjs|cjs|py|sh|md|json|jsonl|yaml|yml|toml|sql|css|html|cpp|hpp|c|h|rs|go|asm|dll|exe|dmg|apk|svg|png|pdf|com|ai|io|dev|app|co|org|net|art|pro)(?![A-Za-z0-9])",
+        _expand_dotted_chain,
         t,
         flags=re.IGNORECASE,
     )
     t = re.sub(
-        r"(?<![A-Za-z0-9])\.(env|sh|md|py|ts|js)(?![A-Za-z0-9])",
-        lambda m: f"{dot_word} env" if m.group(1).lower() == "env" else f"{dot_word} " + " ".join(m.group(1).upper()),
+        r"(?<![A-Za-z0-9])\.(env|net|sh|md|py|ts|js)(?![A-Za-z0-9])",
+        lambda m: f"{dot_word} {m.group(1).lower()}" if m.group(1).lower() in {"env", "net"} else f"{dot_word} " + " ".join(m.group(1).upper()),
         t,
         flags=re.IGNORECASE,
     )
@@ -349,8 +418,8 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
 
     t = re.sub(r"([A-Za-z][a-z]{1,})([A-Z][A-Za-z0-9]+)", _split_camel, t)
 
-    # Convert remaining ALL-CAPS pronounceable words / hot-dict brands (e.g. JSON, SAAS, LORA, SKILL, ALLOW) to lowercase
-    # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, KV)
+    # Convert remaining ALL-CAPS pronounceable words / hot-dict brands (e.g. JSON, SAAS, PLAUD, README) to lowercase
+    # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, KV, MB, GB)
     def _norm_ascii_token(m: re.Match) -> str:
         w = m.group(0)
         if w in _PRESERVE_EXACT_CASE or len(w) <= 1:
@@ -363,8 +432,21 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
 
     t = re.sub(r"(?<![A-Za-z])[A-Za-z][A-Za-z0-9]*(?![A-Za-z])", _norm_ascii_token, t)
 
-    # 5. Hyphenated / underscored ASCII tech identifiers -> space
-    t = re.sub(r"([A-Za-z])[-_]([A-Za-z0-9])", r"\1 \2", t)
+    # 5. Hyphenated / underscored / slashed ASCII tech identifiers -> space
+    t = re.sub(r"([A-Za-z0-9])[-_/]([A-Za-z0-9])", r"\1 \2", t)
+
+    # Separate letter-digit & digit-letter boundaries (e.g. L1 -> L 1, Q8 -> Q 8, 20MB -> 20 MB, Qwen3 -> qwen 3)
+    # while keeping English ordinals (1st, 2nd, 3rd, 21st) intact!
+    t = re.sub(r"([A-Za-z]+)(\d)", lambda m: f"{m.group(1).upper() if len(m.group(1)) == 1 else m.group(1)} {m.group(2)}", t)
+    t = re.sub(
+        r"(\d)([A-Za-z]+)",
+        lambda m: m.group(0) if m.group(2).lower() in {"st", "nd", "rd", "th"} else f"{m.group(1)} {m.group(2)}",
+        t,
+    )
+
+    # Re-normalize any newly separated stem tokens (e.g. 'Qwen 3' -> 'qwen 3')
+    t = re.sub(r"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])", _norm_ascii_token, t)
+
     # 6. Space CJK <-> ASCII boundaries for cleaner bilingual phoneme transitions
     t = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1 \2", t)
     t = re.sub(r"([A-Za-z0-9])([\u4e00-\u9fff])", r"\1 \2", t)

@@ -57,7 +57,7 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(bv.normalize_tts_text("macOS 和 iPhone", lang="zh"), "macOS 和 iPhone")
         self.assertEqual(
             bv.normalize_tts_text("用Next.js编辑SKILL.md提速3.2x，支持1920x1080。", lang="zh"),
-            "用 nextjs 编辑 skill 点 M D 提速 3.2 倍，支持 1920x1080。",
+            "用 nextjs 编辑 skill 点 M D 提速 3.2 倍，支持 1920 乘 1080。",
         )
         self.assertEqual(
             bv.normalize_tts_text("连接Supabase和FastAPI读取config.json和.env配置，兼容SaaS与LoRA与IDE", lang="zh"),
@@ -66,6 +66,10 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(
             bv.normalize_tts_text("Edit SKILL.md and .env", lang="en"),
             "Edit skill dot M D and dot env",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("PLAUD重28g厚3mm，50ms唤醒Wi-Fi，融完$22M，跑Qwen3-0.6B Q8常驻L1与20MB，打开sea.plaud.ai和llama.cpp", lang="zh"),
+            "plaud 重 28 克厚 3 毫米，50 毫秒唤醒 wifi，融完 2200 万美元，跑 qwen 3 0.6 B Q 8 常驻 L 1 与 20 MB，打开 sea 点 plaud 点 AI 和 llama 点 CPP",
         )
 
     def test_coherent_scene_clause_grouping_and_join(self) -> None:
