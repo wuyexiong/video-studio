@@ -2946,6 +2946,52 @@ def launch_or_refresh_studio(
         return port
 
 
+def build_remotion_render_cmd(
+    remotion_bin: Path,
+    comp_id: str,
+    chap_mp4: Path,
+    export_pub_root: Path,
+    props_file: Path,
+    chrome_path: str,
+    render_scale: int = 1,
+    crf: int = 17,
+    hardware_encoding: bool = False,
+    concurrency: str | None = None,
+    verbose_render: bool = False,
+) -> list[str]:
+    """
+    Build Remotion chapter render CLI arguments.
+    Defaults to software `libx264 --crf=17` (with B-frames + static macroblock skip) across both 1080p and 4K,
+    keeping 6-7 min 4K60 editorial videos around ~80-110 MB instead of 600-720 MB VideoToolbox CBR bloat.
+    """
+    cmd = [
+        str(remotion_bin),
+        "render",
+        "src/index.ts",
+        comp_id,
+        str(chap_mp4),
+        f"--public-dir={export_pub_root}",
+        f"--props={props_file}",
+        f"--browser-executable={chrome_path}",
+        "--codec=h264",
+        "--pixel-format=yuv420p",
+    ]
+    if not verbose_render:
+        cmd.append("--log=error")
+    if render_scale == 2:
+        cmd.append("--scale=2")
+    if hardware_encoding:
+        cmd.extend([
+            "--hardware-acceleration=if-possible",
+            "--video-bitrate=16M" if render_scale == 2 else "--video-bitrate=8M",
+        ])
+    else:
+        cmd.append(f"--crf={int(crf)}")
+    if concurrency:
+        cmd.append(f"--concurrency={concurrency}")
+    return cmd
+
+
 def main():
     parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Isolated Multi-Project Studio Preview)")
     parser.add_argument("--project", required=False, help="Path to video_project.json")
@@ -3179,20 +3225,19 @@ def main():
             if args.force_render or not chap_mp4.exists() or asset_updated:
                 res_desc = "3840x2160 4K" if render_scale == 2 else "1920x1080"
                 print(f"[Render {res_desc} @ {fps}fps] Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)...")
-                render_cmd = [
-                    str(REMOTION_BIN), "render", "src/index.ts", comp_id, str(chap_mp4),
-                    f"--public-dir={export_pub_root}",
-                    f"--props={props_file}",
-                    f"--browser-executable={CHROME_PATH}",
-                    "--codec=h264", "--pixel-format=yuv420p",
-                    "--hardware-acceleration=if-possible",
-                ]
-                if render_scale == 2:
-                    render_cmd.extend(["--scale=2", "--video-bitrate=32M"])
-                else:
-                    render_cmd.append("--crf=17")
-                if args.concurrency:
-                    render_cmd.append(f"--concurrency={args.concurrency}")
+                render_cmd = build_remotion_render_cmd(
+                    remotion_bin=REMOTION_BIN,
+                    comp_id=comp_id,
+                    chap_mp4=chap_mp4,
+                    export_pub_root=export_pub_root,
+                    props_file=props_file,
+                    chrome_path=CHROME_PATH,
+                    render_scale=render_scale,
+                    crf=args.crf,
+                    hardware_encoding=args.hardware_encoding,
+                    concurrency=args.concurrency,
+                    verbose_render=args.verbose_render,
+                )
                 subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
             else:
                 print(f"[Cache Hit {spec_tag}] Chapter {c_num}/{total_ch} unchanged -> skipping render!")

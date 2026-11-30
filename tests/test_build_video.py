@@ -296,6 +296,37 @@ class TestBuildVideoUnit(unittest.TestCase):
         coart_warns = bv.audit_bilingual_prosody("ch1_s1", "给 AI 配一套，跟 Claude 一起在 X 上发帖", "给 AI 配一套，跟 Claude 一起在 X 上发帖")
         self.assertEqual(len([w for w in coart_warns if "[Coarticulation Risk]" in w]), 3)
 
+    def test_4k_render_cmd_defaults_to_compact_crf_not_videotoolbox_32m_bloat(self) -> None:
+        cmd_4k = bv.build_remotion_render_cmd(
+            remotion_bin=Path("/bin/remotion"),
+            comp_id="Studio16x9",
+            chap_mp4=Path("/tmp/ch01.mp4"),
+            export_pub_root=Path("/tmp/pub"),
+            props_file=Path("/tmp/props.json"),
+            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            render_scale=2,
+            crf=17,
+            hardware_encoding=False,
+            concurrency="10",
+        )
+        self.assertIn("--scale=2", cmd_4k)
+        self.assertIn("--crf=17", cmd_4k)
+        self.assertNotIn("--video-bitrate=32M", cmd_4k)
+        self.assertNotIn("--hardware-acceleration=if-possible", cmd_4k)
+
+        cmd_4k_hw = bv.build_remotion_render_cmd(
+            remotion_bin=Path("/bin/remotion"),
+            comp_id="Studio16x9",
+            chap_mp4=Path("/tmp/ch01.mp4"),
+            export_pub_root=Path("/tmp/pub"),
+            props_file=Path("/tmp/props.json"),
+            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            render_scale=2,
+            hardware_encoding=True,
+        )
+        self.assertIn("--hardware-acceleration=if-possible", cmd_4k_hw)
+        self.assertNotIn("--crf=17", cmd_4k_hw)
+
 
 if __name__ == "__main__":
     unittest.main()
