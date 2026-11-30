@@ -127,9 +127,10 @@ def build_remotion_render_cmd(
     ]
     if not use_prebuilt_bundle:
         cmd.append(f"--public-dir={export_pub_root}")
+    cmd.append(f"--props={props_file}")
+    if chrome_path:
+        cmd.append(f"--browser-executable={chrome_path}")
     cmd.extend([
-        f"--props={props_file}",
-        f"--browser-executable={chrome_path}",
         "--codec=h264",
         "--pixel-format=yuv420p",
     ])
@@ -154,7 +155,7 @@ def main():
     parser.add_argument("--project", required=False, help="Path to video_project.json")
     parser.add_argument("--out-dir", required=False, help="Output directory for MP4, SRT, and preview props")
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
-    parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. hahaxiong, female_01, 女声)")
+    parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. default, narrator, female_01, 女声)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")

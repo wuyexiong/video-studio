@@ -6,12 +6,32 @@ Implementation is modularized across `scripts/vstudio/` while re-exporting 100% 
 public and internal symbols here for seamless CLI and unit-test compatibility.
 """
 
+import json
+import os
 import sys
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+
+if __name__ == "__main__":
+    try:
+        import numpy  # noqa: F401
+    except ModuleNotFoundError:
+        _root = Path(__file__).resolve().parent.parent
+        _cand_py = os.environ.get("VSTUDIO_PYTHON")
+        if not _cand_py:
+            _local_cfg_p = _root / ".vstudio.local.json"
+            if _local_cfg_p.is_file():
+                try:
+                    _cand_py = json.loads(_local_cfg_p.read_text(encoding="utf-8")).get("python_bin")
+                except Exception:
+                    _cand_py = None
+        if not _cand_py and (_root / ".venv" / "bin" / "python").is_file():
+            _cand_py = str(_root / ".venv" / "bin" / "python")
+        if _cand_py and Path(_cand_py).is_file() and Path(_cand_py).resolve() != Path(sys.executable).resolve():
+            os.execv(_cand_py, [_cand_py, *sys.argv])
 
 from vstudio.config import (
     SKILL_ROOT,
@@ -20,6 +40,8 @@ from vstudio.config import (
     REMOTION_BIN,
     CHROME_PATH,
     FFMPEG,
+    DEFAULT_VOICE_ID,
+    TTS_API_URL,
     VOICE_CLONE_ROOT,
     VOICE_REGISTRY_PATH,
     PROMPT_DIR,
@@ -27,6 +49,9 @@ from vstudio.config import (
     VALID_PRIMITIVES,
     EMOJI_RE,
     NUMBER_CHARS,
+    detect_binary,
+    detect_chrome_executable,
+    load_local_config,
     sha256_str,
     compute_runtime_source_hash,
 )
@@ -142,6 +167,11 @@ __all__ = [
     "REMOTION_BIN",
     "CHROME_PATH",
     "FFMPEG",
+    "DEFAULT_VOICE_ID",
+    "TTS_API_URL",
+    "detect_binary",
+    "detect_chrome_executable",
+    "load_local_config",
     "VOICE_CLONE_ROOT",
     "VOICE_REGISTRY_PATH",
     "PROMPT_DIR",

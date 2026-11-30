@@ -1,7 +1,8 @@
-"""Environment paths, voice preset constants, primitive registry, and runtime source hashing."""
+"""Environment paths, local config resolution, cross-platform binary discovery, and runtime source hashing."""
 
-import os
 import hashlib
+import json
+import os
 import re
 import shutil
 import urllib.request
@@ -23,16 +24,100 @@ CAPTURE_SCRIPT = SKILL_ROOT / "scripts" / "capture_web.mjs"
 REMOTION_BIN = RUNTIME_DIR / "node_modules" / ".bin" / "remotion"
 
 
-CHROME_PATH = os.environ.get("VSTUDIO_CHROME_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+def load_local_config(skill_root: Path = SKILL_ROOT) -> dict:
+    """Load optional user/machine config from $VSTUDIO_CONFIG, .vstudio.local.json, or ~/.config/video-studio/config.json."""
+    candidates: list[Path] = []
+    env_cfg = os.environ.get("VSTUDIO_CONFIG")
+    if env_cfg:
+        candidates.append(Path(env_cfg).expanduser())
+    candidates.append(skill_root / ".vstudio.local.json")
+    try:
+        candidates.append(Path.home() / ".config" / "video-studio" / "config.json")
+    except Exception:
+        pass
+
+    for cfg_path in candidates:
+        try:
+            if cfg_path.is_file():
+                obj = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(obj, dict):
+                    return obj
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
-FFMPEG = os.environ.get("VSTUDIO_FFMPEG") or shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+LOCAL_CONFIG = load_local_config()
 
 
-LSOF_BIN = os.environ.get("VSTUDIO_LSOF") or shutil.which("lsof") or "/usr/sbin/lsof"
+def detect_binary(name: str, fallback_paths: tuple[str, ...] = (), explicit: str | None = None) -> str:
+    """Resolve an executable via explicit override, PATH lookup, or standard platform install paths."""
+    if explicit:
+        return explicit
+    found = shutil.which(name)
+    if found:
+        return found
+    for cand in fallback_paths:
+        try:
+            if Path(cand).is_file():
+                return cand
+        except OSError:
+            continue
+    return name
+
+
+def detect_chrome_executable(explicit: str | None = None) -> str:
+    """Auto-detect a local Chrome/Chromium executable across macOS, Linux, and Windows."""
+    override = explicit or os.environ.get("VSTUDIO_CHROME_PATH") or LOCAL_CONFIG.get("chrome_path")
+    if override:
+        return str(override)
+
+    for cmd_name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge"):
+        found = shutil.which(cmd_name)
+        if found:
+            return found
+
+    platform_candidates = (
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    )
+    for cand in platform_candidates:
+        try:
+            if Path(cand).is_file():
+                return cand
+        except OSError:
+            continue
+    return ""
+
+
+CHROME_PATH = detect_chrome_executable()
+
+
+FFMPEG = detect_binary(
+    "ffmpeg",
+    fallback_paths=("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"),
+    explicit=os.environ.get("VSTUDIO_FFMPEG") or LOCAL_CONFIG.get("ffmpeg_path"),
+)
+
+
+LSOF_BIN = detect_binary(
+    "lsof",
+    fallback_paths=("/usr/sbin/lsof", "/usr/bin/lsof"),
+    explicit=os.environ.get("VSTUDIO_LSOF") or LOCAL_CONFIG.get("lsof_path"),
+)
 
 
 NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+TTS_API_URL = str(os.environ.get("VSTUDIO_TTS_URL") or LOCAL_CONFIG.get("tts_api_url") or "http://127.0.0.1:9880").rstrip("/")
 
 
 TTS_SERVER_LOCK_PATH = Path(os.environ.get("VSTUDIO_TTS_LOCK_PATH", "/tmp/vstudio_gsv_9880.lock"))
@@ -41,37 +126,60 @@ TTS_SERVER_LOCK_PATH = Path(os.environ.get("VSTUDIO_TTS_LOCK_PATH", "/tmp/vstudi
 TTS_SERVER_STATE_PATH = Path(os.environ.get("VSTUDIO_TTS_STATE_PATH", "/tmp/vstudio_gsv_9880_state.json"))
 
 
-VOICE_CLONE_ROOT = Path(os.environ.get("VSTUDIO_VOICE_ROOT", "/Users/hahaxiong/Toos/VoiceClone")).expanduser()
+DEFAULT_VOICE_ID = str(os.environ.get("VSTUDIO_DEFAULT_VOICE") or LOCAL_CONFIG.get("default_voice") or "default").strip()
 
 
-VOICE_REGISTRY_PATH = VOICE_CLONE_ROOT / "voices" / "registry.json"
+VOICE_CLONE_ROOT = Path(
+    os.environ.get("VSTUDIO_VOICE_ROOT") or LOCAL_CONFIG.get("voice_clone_root") or "~/VoiceClone"
+).expanduser()
 
 
-PROMPT_DIR = VOICE_CLONE_ROOT / "voices" / "hahaxiong" / "04_reference_prompt"
+VOICE_REGISTRY_PATH = Path(
+    os.environ.get("VSTUDIO_VOICE_REGISTRY")
+    or LOCAL_CONFIG.get("voice_registry_path")
+    or (VOICE_CLONE_ROOT / "voices" / "registry.json")
+).expanduser()
 
 
-VOICE_PRESETS = {
-    "chat": (
-        str(PROMPT_DIR / "myvoice_v2_best_chat.wav"),
-        "咱们不妨换个角度来算一笔账，看看那些真正赚到钱的超级个体，都是怎么分配精力的。",
-        "zh",
-    ),
-    "mix": (
-        str(PROMPT_DIR / "myvoice_v2_best_mix.wav"),
-        "做海外 SaaS 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。",
-        "zh",
-    ),
-    "zh": (
-        str(PROMPT_DIR / "myvoice_v2_best_zh.wav"),
-        "真正聪明的创作者，懂得把重复枯燥的体力活全部交给自动化流程去处理。",
-        "zh",
-    ),
-    "en": (
-        str(PROMPT_DIR / "myvoice_v2_best_en.wav"),
-        "Everything runs right on my MacBook, so your data stays safe and private.",
-        "en",
-    ),
-}
+PROMPT_DIR = Path(
+    LOCAL_CONFIG.get("prompt_dir") or (VOICE_CLONE_ROOT / "voices" / DEFAULT_VOICE_ID / "04_reference_prompt")
+).expanduser()
+
+
+def _build_voice_presets() -> dict[str, tuple[str, str, str]]:
+    raw = LOCAL_CONFIG.get("voice_presets")
+    if isinstance(raw, dict) and raw:
+        parsed: dict[str, tuple[str, str, str]] = {}
+        for k, v in raw.items():
+            if isinstance(v, (list, tuple)) and len(v) == 3:
+                parsed[str(k)] = (str(v[0]), str(v[1]), str(v[2]))
+        if parsed:
+            return parsed
+    return {
+        "chat": (
+            str(PROMPT_DIR / "ref_chat.wav"),
+            "咱们不妨换个角度来算一笔账，看看那些真正跑通闭环的独立产品，都是怎么分配精力的。",
+            "zh",
+        ),
+        "mix": (
+            str(PROMPT_DIR / "ref_mix.wav"),
+            "做海外 SaaS 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。",
+            "zh",
+        ),
+        "zh": (
+            str(PROMPT_DIR / "ref_zh.wav"),
+            "真正聪明的创作者，懂得把重复枯燥的体力活全部交给自动化流程去处理。",
+            "zh",
+        ),
+        "en": (
+            str(PROMPT_DIR / "ref_en.wav"),
+            "Everything runs locally on your machine, so your data stays fast and private.",
+            "en",
+        ),
+    }
+
+
+VOICE_PRESETS = _build_voice_presets()
 
 
 VALID_PRIMITIVES = {

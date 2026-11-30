@@ -1,0 +1,35 @@
+{
+  "python_bin": "",
+  "voice_clone_root": "~/VoiceClone",
+  "default_voice": "default",
+  "tts_api_url": "http://127.0.0.1:9880",
+  "chrome_path": "",
+  "ffmpeg_path": "",
+  "fallback_voice_registry": {
+    "default_voice": "default",
+    "voices": {
+      "default": {
+        "name": "Primary Narrator",
+        "gender": "neutral",
+        "status": "ready",
+        "aliases": ["default", "narrator", "我", "男声", "默认"],
+        "gpt_weights": "GPT_weights_v2ProPlus/default-e15.ckpt",
+        "sovits_weights": "SoVITS_weights_v2ProPlus/default_e12_s120.pth",
+        "default_preset": "chat",
+        "aux_ref_audio_paths": [],
+        "presets": {
+          "chat": {
+            "ref_audio_path": "voices/default/04_reference_prompt/ref_chat.wav",
+            "prompt_text": "咱们不妨换个角度来算一笔账，看看那些真正跑通闭环的独立产品，都是怎么分配精力的。",
+            "prompt_lang": "zh"
+          },
+          "mix": {
+            "ref_audio_path": "voices/default/04_reference_prompt/ref_mix.wav",
+            "prompt_text": "做海外 SaaS 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。",
+            "prompt_lang": "zh"
+          }
+        }
+      }
+    }
+  }
+}

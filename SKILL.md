@@ -18,9 +18,9 @@ Turn any research artifact, product teardown HTML, YouTube transcript, GitHub re
 ## 1. Non-Negotiable Redlines & Machine Environment
 
 1. **System Safety Redlines**:
-   - NEVER modify or uninstall `/opt/homebrew/bin/python3`.
-   - NEVER delete, rename, or overwrite weights or reference prompts inside `/Users/hahaxiong/Toos/VoiceClone/`.
-   - Skill root is `/Users/hahaxiong/development/opensource/video-studio`. Always run scripts from this real path via `/opt/homebrew/opt/rapid-mlx/libexec/bin/python` (needs local permissions for Apple Metal GPU, localhost `9880` TTS, and `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`; never download duplicate Chromium/FFmpeg binaries).
+   - NEVER modify or uninstall system or package-manager Python installations (e.g. `/usr/bin/python3` or Homebrew `python3`).
+   - NEVER delete, rename, or overwrite trained model weights or reference prompts inside `VSTUDIO_VOICE_ROOT` (configured via `.vstudio.local.json`, `~/.config/video-studio/config.json`, or `~/VoiceClone/`).
+   - Resolve `<SKILL_ROOT>` to the real directory containing this `SKILL.md`. Always invoke `<SKILL_ROOT>/scripts/build_video.py` directly (it automatically dispatches to `python_bin` in `.vstudio.local.json` / `$VSTUDIO_PYTHON` / `.venv`, uses local Chrome/Chromium and system FFmpeg, and never downloads duplicate browser/FFmpeg binaries).
 2. **5 Visual, Copy & Vocal Anti-Patterns (Strictly Banned)**:
    - **NO `#0f172a` cyber-blue neon glassmorphism cards**: Canvas is locked to neutral warm charcoal `#262626` (`≥72%` whitespace) + `#323232` `1px` `#3D3D3D` hairline cards + `≤4%` `#FE8A00` warm amber accent + `#090909` borderless subtitle capsule (`show_waveform: true`, `subtitle_font_size: 56`).
    - **NO verbose prose paragraphs on Remotion cards (`6-8-12 Minimal Copy Diet`) & NO fake `.sh` terminals**: Spoken `clauses` carry causal prose; on-screen `scene.data` carries **only distilled keywords, contrast tags, and hard metrics** (`badge / pill / stepper / rooms <= 6` CJK chars, `title <= 8` CJK chars, `subtitle / detail / note <= 12` CJK chars, total canvas `<= 45` CJK chars/scene — enforced by `--lint-only`). Reserve `terminal_code_live` and `skill_editor_spotlight` strictly for real CLI commands, code, configs, or `SKILL.md` prompts.
@@ -40,16 +40,13 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
 1. Read [primitives-and-schema.md](./references/primitives-and-schema.md) (~180 lines) for top-level JSON structure, compact `clauses` shorthand, universal scene header (`topTitle` / `stepper`), and the **40-Primitive Semantic Index Table**.
 2. Query **only** the exact `scene.data` JSON schemas for the primitives you selected (avoiding loading all 40 schemas into context):
    ```bash
-   /opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+   python3 <SKILL_ROOT>/scripts/build_video.py \
      --describe-primitives chapter_card,focus_hud_demo,flow_3node,matrix_compare
    ```
 3. Keep `"default_preset": "chat"` consistent across scenes, write plain strings inside `clauses[]` unless brand phonetic respelling or speaker override is needed, and lint before rendering:
    ```bash
-   /opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-     /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+   python3 <SKILL_ROOT>/scripts/build_video.py \
      --project ./video_project.json \
-     --out-dir ./video_output \
      --lint-only
    ```
 
@@ -58,8 +55,7 @@ Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previe
 
 - **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, `< 2s`, zero TTS/GPU)**:
   ```bash
-  /opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+  python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
     --dry-preview \
@@ -67,22 +63,20 @@ Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previe
   ```
 - **Stage 3B — Full Real-Voice & 60fps Capture Browser Preview (`--preview`, `~1 min`, skips MP4 encoding)**:
   ```bash
-  /opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+  python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice hahaxiong \
+    --voice default \
     --preview \
     --no-open
   ```
   *(Pass `--list-studios` to inspect active ports or `--stop-studio` to stop this project's server.)*
 - **Stage 3C — Final Master MP4 Export (`--export` or default, 100% cache reuse + auto QA contact sheet)**:
   ```bash
-  /opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-    /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+  python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice hahaxiong \
+    --voice default \
     --export
   ```
   *(For raw human voice passthrough Mode B, pass `--voice-file ./my_raw_recording.m4a`.)*

@@ -90,9 +90,9 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(joined, "大模型塞得下百万字，为什么还是会失忆？很多人以为变笨了。其实是缓存满了。")
 
         reg_mock = {
-            "default_voice": "hahaxiong",
+            "default_voice": "narrator",
             "voices": {
-                "hahaxiong": {"default_preset": "chat", "presets": {"chat": {}, "mix": {}, "zh": {}}},
+                "narrator": {"default_preset": "chat", "presets": {"chat": {}, "mix": {}, "zh": {}}},
                 "female_01": {"default_preset": "mix", "presets": {"mix": {}}},
             },
         }
@@ -103,7 +103,7 @@ class TestBuildVideoUnit(unittest.TestCase):
             {"display_text": "但扒开底层的注意力矩阵就会发现，"},
             {"display_text": "真正吃空算力的罪魁祸首其实是键值缓存。"},
         ]
-        groups_zh = bv._plan_scene_clause_groups(pure_zh_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        groups_zh = bv._plan_scene_clause_groups(pure_zh_5, sc_voice="narrator", preset=None, reg=reg_mock)
         self.assertEqual(len(groups_zh), 1)
         self.assertEqual(groups_zh[0][0], [0, 1, 2, 3, 4])
         self.assertEqual(groups_zh[0][3], "chat")
@@ -116,7 +116,7 @@ class TestBuildVideoUnit(unittest.TestCase):
             {"display_text": "但扒开底层的注意力矩阵就会发现，"},
             {"display_text": "真正吃空算力的罪魁祸首其实是 KV Cache。"},
         ]
-        groups_hyb = bv._plan_scene_clause_groups(hybrid_5, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        groups_hyb = bv._plan_scene_clause_groups(hybrid_5, sc_voice="narrator", preset=None, reg=reg_mock)
         self.assertEqual([g[0] for g in groups_hyb], [[0], [1, 2, 3], [4]])
         self.assertTrue(all(g[3] == "chat" for g in groups_hyb))
 
@@ -125,7 +125,7 @@ class TestBuildVideoUnit(unittest.TestCase):
             {"display_text": "第二句还是主讲。"},
             {"display_text": "第三句切换副播提问？", "voice": "female_01"},
         ]
-        groups_mv = bv._plan_scene_clause_groups(mixed_voice_clauses, sc_voice="hahaxiong", preset=None, reg=reg_mock)
+        groups_mv = bv._plan_scene_clause_groups(mixed_voice_clauses, sc_voice="narrator", preset=None, reg=reg_mock)
         self.assertEqual([g[0] for g in groups_mv], [[0, 1], [2]])
 
     def test_compute_semantic_pause_ms_simplified_and_traditional(self) -> None:
@@ -305,7 +305,7 @@ class TestBuildVideoUnit(unittest.TestCase):
             chap_mp4=Path("/tmp/ch01.mp4"),
             export_pub_root=Path("/tmp/pub"),
             props_file=Path("/tmp/props.json"),
-            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            chrome_path="/usr/bin/chromium",
             render_scale=2,
             crf=17,
             hardware_encoding=False,
@@ -322,7 +322,7 @@ class TestBuildVideoUnit(unittest.TestCase):
             chap_mp4=Path("/tmp/ch01.mp4"),
             export_pub_root=Path("/tmp/pub"),
             props_file=Path("/tmp/props.json"),
-            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            chrome_path="/usr/bin/chromium",
             render_scale=2,
             hardware_encoding=True,
         )
@@ -335,12 +335,13 @@ class TestBuildVideoUnit(unittest.TestCase):
             chap_mp4=Path("/tmp/ch02.mp4"),
             export_pub_root=Path("/tmp/pub"),
             props_file=Path("/tmp/props2.json"),
-            chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            chrome_path="",
             entry_point="/tmp/prebuilt_bundle",
             use_prebuilt_bundle=True,
         )
         self.assertEqual(cmd_bundled[2], "/tmp/prebuilt_bundle")
         self.assertNotIn("--public-dir=/tmp/pub", cmd_bundled)
+        self.assertFalse(any(a.startswith("--browser-executable=") for a in cmd_bundled))
         self.assertIn("--quiet", cmd_bundled)
         self.assertIn("--log=error", cmd_bundled)
 

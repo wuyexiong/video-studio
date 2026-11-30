@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from .config import FFMPEG, sha256_str
+from .config import DEFAULT_VOICE_ID, FFMPEG, sha256_str
 from .voice_registry import load_voice_registry
 from .text_norm import count_units, normalize_project_clauses, normalize_tts_text
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
@@ -35,7 +35,7 @@ def build_chapters_clone_mode(
 ) -> list[dict]:
     normalize_project_clauses(proj)
     reg = load_voice_registry()
-    default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", "hahaxiong")
+    default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", DEFAULT_VOICE_ID)
     tts_rt = _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
 
     sr = 48000
@@ -622,7 +622,7 @@ def build_chapters_dry_preview_mode(
     """
     normalize_project_clauses(proj)
     chapters_in = proj.get("chapters", [])
-    default_voice = (proj.get("default_voice") or proj.get("voice") or "hahaxiong").strip()
+    default_voice = (proj.get("default_voice") or proj.get("voice") or DEFAULT_VOICE_ID).strip()
     chapters_out = []
     global_offset = 0.0
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Universal 60fps Retina Chrome Dynamic Web Capture for video-studio.
- * Uses local /Applications/Google Chrome.app + /opt/homebrew/bin/ffmpeg (zero Chromium download).
+ * Auto-discovers local Chrome/Chromium and system FFmpeg across macOS, Linux, and Windows.
  *
  * Usage:
  *   node capture_web.mjs --spec capture_spec.json
@@ -31,12 +31,67 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
-const RUNTIME_DIR = path.resolve(SCRIPT_DIR, '../runtime');
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
+const RUNTIME_DIR = path.resolve(REPO_ROOT, 'runtime');
 const requireFromRuntime = createRequire(path.join(RUNTIME_DIR, 'package.json'));
 const { chromium } = requireFromRuntime('playwright-core');
 
-const CHROME_PATH = process.env.VSTUDIO_CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const FFMPEG_PATH = process.env.VSTUDIO_FFMPEG || '/opt/homebrew/bin/ffmpeg';
+function loadLocalConfig() {
+  const cfgPath = process.env.VSTUDIO_CONFIG || path.join(REPO_ROOT, '.vstudio.local.json');
+  try {
+    if (fs.existsSync(cfgPath)) {
+      return JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    }
+  } catch {
+    // ignore malformed or unreadable optional config
+  }
+  return {};
+}
+
+function whichSync(binName) {
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFileSync(cmd, [binName], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return out.split(/\r?\n/)[0] || '';
+  } catch {
+    return '';
+  }
+}
+
+function detectChromePath(localCfg) {
+  const explicit = process.env.VSTUDIO_CHROME_PATH || localCfg.chrome_path;
+  if (explicit) return explicit;
+  for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'msedge']) {
+    const found = whichSync(bin);
+    if (found) return found;
+  }
+  const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || '';
+}
+
+function detectFfmpegPath(localCfg) {
+  const explicit = process.env.VSTUDIO_FFMPEG || localCfg.ffmpeg_path;
+  if (explicit) return explicit;
+  const inPath = whichSync('ffmpeg');
+  if (inPath) return inPath;
+  for (const cand of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return 'ffmpeg';
+}
+
+const LOCAL_CFG = loadLocalConfig();
+const CHROME_PATH = detectChromePath(LOCAL_CFG);
+const FFMPEG_PATH = detectFfmpegPath(LOCAL_CFG);
 
 const specIdx = process.argv.indexOf('--spec');
 if (specIdx === -1 || !process.argv[specIdx + 1]) {
@@ -119,7 +174,7 @@ let context = null;
 
 try {
   browser = await chromium.launch({
-    executablePath: CHROME_PATH,
+    ...(CHROME_PATH ? { executablePath: CHROME_PATH } : {}),
     headless: true,
     args: ['--font-render-hinting=none', '--force-color-profile=srgb'],
   });

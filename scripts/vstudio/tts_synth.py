@@ -12,7 +12,7 @@ import numpy as np
 import soundfile as sf
 from scipy import signal
 
-from .config import FFMPEG, NO_PROXY_OPENER, sha256_str
+from .config import FFMPEG, NO_PROXY_OPENER, TTS_API_URL, sha256_str
 from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset, tts_server_lock
 from .text_norm import count_units, normalize_clause_entry, normalize_tts_text
 from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio
@@ -287,7 +287,7 @@ def synth_and_align_clause(
         pcm48_tmp = cache_dir / f"pcm48_{key}.wav"
         try:
             req = urllib.request.Request(
-                "http://127.0.0.1:9880/tts",
+                f"{TTS_API_URL}/tts",
                 data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -475,7 +475,7 @@ def synth_and_align_group(
     pcm48_tmp = cache_dir / f"pcm48_grp_{g_key}.wav"
     try:
         req = urllib.request.Request(
-            "http://127.0.0.1:9880/tts",
+            f"{TTS_API_URL}/tts",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",

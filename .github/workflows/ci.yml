@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, 40-Primitive SSR & Chromium Smoke, and Python Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: runtime/package-lock.json
+
+      - name: Install Remotion runtime dependencies
+        working-directory: runtime
+        run: npm ci
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package (editable)
+        run: pip install -e .
+
+      - name: Run TypeScript strict typecheck
+        working-directory: runtime
+        run: npm run typecheck
+
+      - name: Run 40-primitive Catalog Zod + Multi-Frame SSR + Fuzz tests
+        working-directory: runtime
+        run: npm test
+
+      - name: Run real headless Chromium renderStill pixel smoke suite
+        working-directory: runtime
+        run: npm run test:still
+
+      - name: Run Python unit, schema parity, cache & portability tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify vstudio CLI entrypoint on sample project
+        run: vstudio --project examples/sample_project.json --lint-only

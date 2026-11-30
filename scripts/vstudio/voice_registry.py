@@ -13,8 +13,11 @@ from pathlib import Path
 import numpy as np
 
 from .config import (
+    DEFAULT_VOICE_ID,
+    LOCAL_CONFIG,
     NO_PROXY_OPENER,
     PROMPT_DIR,
+    TTS_API_URL,
     TTS_SERVER_LOCK_PATH,
     TTS_SERVER_STATE_PATH,
     VOICE_CLONE_ROOT,
@@ -28,7 +31,7 @@ _ACTIVE_SERVER_WEIGHTS: tuple[str, str] | None = None
 
 @contextmanager
 def tts_server_lock():
-    """Cross-process file lock protecting singleton 127.0.0.1:9880 weight swaps and /tts synthesis."""
+    """Cross-process file lock protecting singleton TTS server weight swaps and /tts synthesis."""
     TTS_SERVER_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(TTS_SERVER_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
@@ -76,21 +79,25 @@ def resolve_voice_aux_refs(vcfg: dict) -> list[str]:
 def load_voice_registry() -> dict:
     if VOICE_REGISTRY_PATH.is_file():
         return json.loads(VOICE_REGISTRY_PATH.read_text(encoding="utf-8"))
+    local_fb = LOCAL_CONFIG.get("fallback_voice_registry")
+    if isinstance(local_fb, dict) and isinstance(local_fb.get("voices"), dict):
+        return local_fb
+    vid = DEFAULT_VOICE_ID or "default"
     return {
-        "default_voice": "hahaxiong",
+        "default_voice": vid,
         "voices": {
-            "hahaxiong": {
-                "name": "哈哈熊（主力男声）",
-                "gender": "male",
+            vid: {
+                "name": "Default Narrator",
+                "gender": "neutral",
                 "status": "ready",
-                "aliases": ["hahaxiong", "my_voice", "my_voice_v2", "male", "default", "我", "我的声音", "男声", "默认"],
-                "gpt_weights": "GPT_weights_v2ProPlus/my_voice_v2-e15.ckpt",
-                "sovits_weights": "SoVITS_weights_v2ProPlus/my_voice_v2_e12_s120.pth",
+                "aliases": list(dict.fromkeys([vid, "default", "narrator", "male", "我", "我的声音", "男声", "默认"])),
+                "gpt_weights": "GPT_weights_v2ProPlus/default-e15.ckpt",
+                "sovits_weights": "SoVITS_weights_v2ProPlus/default_e12_s120.pth",
                 "default_preset": "chat",
                 "aux_ref_audio_paths": [
-                    str(PROMPT_DIR / "myvoice_v2_aux_01.wav"),
-                    str(PROMPT_DIR / "myvoice_v2_aux_02.wav"),
-                    str(PROMPT_DIR / "myvoice_v2_aux_03.wav"),
+                    str(PROMPT_DIR / "ref_aux_01.wav"),
+                    str(PROMPT_DIR / "ref_aux_02.wav"),
+                    str(PROMPT_DIR / "ref_aux_03.wav"),
                 ],
                 "presets": {
                     k: {"ref_audio_path": v[0], "prompt_text": v[1], "prompt_lang": v[2]}
@@ -104,7 +111,7 @@ def load_voice_registry() -> dict:
 def resolve_voice_entry(query: str | None = None, reg: dict | None = None) -> tuple[str, dict]:
     reg = reg or load_voice_registry()
     voices = reg.get("voices", {})
-    target = (query or reg.get("default_voice") or "hahaxiong").strip()
+    target = (query or reg.get("default_voice") or DEFAULT_VOICE_ID or "default").strip()
     if target in voices:
         return target, voices[target]
     t_low = target.lower()
@@ -147,7 +154,6 @@ def resolve_voice_preset(
                 print(f"[VoiceClone] Preset '{req_p}' not configured for voice '{vid}'; falling back to '{cand}'.")
             return vid, vcfg, cand, str(abs_p), p_obj.get("prompt_text", ""), p_obj.get("prompt_lang", "zh")
 
-    # If no preset file exists on disk yet
     if not presets:
         raise ValueError(f"Voice '{vid}' has no presets configured in registry.")
     p_obj = presets.get(req_p) or next(iter(presets.values()))
@@ -174,14 +180,14 @@ def ensure_voice_weights_on_server(vid: str, vcfg: dict) -> None:
             f"Voice '{vid}' ({vcfg.get('name')}) weights not found on disk yet:\n"
             f"  GPT   : {gpt_abs} ({'OK' if gpt_abs.is_file() else 'MISSING'})\n"
             f"  SoVITS: {sov_abs} ({'OK' if sov_abs.is_file() else 'MISSING'})\n"
-            f"Train '{vid}' in WebUI first, then run: {VOICE_CLONE_ROOT / '3_test_tts.py'} --bind-voice {vid}"
+            f"Configure VSTUDIO_VOICE_ROOT / voices/registry.json (or use --voice-file passthrough mode)."
         )
 
     for ep, w_rel, label in [
         ("/set_gpt_weights", gpt_rel, "GPT"),
         ("/set_sovits_weights", sov_rel, "SoVITS"),
     ]:
-        url = f"http://127.0.0.1:9880{ep}?weights_path={urllib.parse.quote(w_rel)}"
+        url = f"{TTS_API_URL}{ep}?weights_path={urllib.parse.quote(w_rel)}"
         with NO_PROXY_OPENER.open(urllib.request.Request(url, method="GET"), timeout=60) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
             if not body.get("skipped", False):
@@ -209,7 +215,7 @@ def normalize_clause_rms(wav_arr: np.ndarray, target_rms: float = 0.085) -> np.n
 def ensure_tts_server() -> None:
     def is_up() -> bool:
         try:
-            NO_PROXY_OPENER.open(urllib.request.Request("http://127.0.0.1:9880/", method="GET"), timeout=2)
+            NO_PROXY_OPENER.open(urllib.request.Request(f"{TTS_API_URL}/", method="GET"), timeout=2)
             return True
         except urllib.error.HTTPError:
             return True
@@ -221,10 +227,16 @@ def ensure_tts_server() -> None:
     with tts_server_lock():
         if is_up():
             return
-        print("[VoiceClone] Starting background GPT-SoVITS service on 127.0.0.1:9880...")
+        start_sh = VOICE_CLONE_ROOT / "2_start_api.sh"
+        if not start_sh.is_file():
+            raise RuntimeError(
+                f"TTS server at {TTS_API_URL} is offline and {start_sh} was not found. "
+                f"Start your GPT-SoVITS API server or set VSTUDIO_VOICE_ROOT / VSTUDIO_TTS_URL."
+            )
+        print(f"[VoiceClone] Starting background GPT-SoVITS service on {TTS_API_URL}...")
         with open("/tmp/gsv_api.log", "ab") as log_f:
             subprocess.Popen(
-                ["/bin/bash", str(VOICE_CLONE_ROOT / "2_start_api.sh")],
+                ["/bin/bash", str(start_sh)],
                 stdout=log_f,
                 stderr=log_f,
                 start_new_session=True,
@@ -234,4 +246,4 @@ def ensure_tts_server() -> None:
             if is_up():
                 print("[VoiceClone] API online!")
                 return
-    raise RuntimeError("VoiceClone API failed to start on 127.0.0.1:9880. Check /tmp/gsv_api.log")
+    raise RuntimeError(f"VoiceClone API failed to start on {TTS_API_URL}. Check /tmp/gsv_api.log")

@@ -9,6 +9,10 @@ runtime/.preview_ports.lock
 runtime/.preview_servers.json
 
 # Python & OS caches
+.venv/
+*.egg-info/
+build/
+dist/
 .cache/
 __pycache__/
 *.py[cod]
@@ -17,5 +21,6 @@ __pycache__/
 *.mp4
 *.wav
 
-# Local review reports
+# Local machine overrides & generated reports
+.vstudio.local.json
 docs/code_review_report.html

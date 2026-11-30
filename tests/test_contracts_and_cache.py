@@ -333,6 +333,62 @@ class TestContractsCacheAndGuards(unittest.TestCase):
                 studio_daemon.stop_project_studio(proj_ws, out_ws, "demo_cleanup")
             self.assertFalse(fake_pub.exists(), "stop_project_studio must remove owned legacy preview directory")
 
+    def test_open_source_portability_no_hardcoded_personal_paths_and_metadata_present(self) -> None:
+        # 1. Required open-source repository metadata & templates exist
+        for rel in ("README.md", "LICENSE", "pyproject.toml", "examples/local_config.example.json", ".github/workflows/ci.yml"):
+            p = REPO_ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing required open-source file: {rel}")
+            self.assertGreater(p.stat().st_size, 100, f"Open-source file unexpectedly tiny: {rel}")
+        self.assertIn("MIT License", (REPO_ROOT / "LICENSE").read_text(encoding="utf-8"))
+        self.assertIn('vstudio = "vstudio.exporter:main"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+        # 2. Zero hardcoded macOS personal home paths across all tracked source, docs, examples & tests
+        home_pat = re.compile("/" + "Users/" + r"[A-Za-z0-9_.-]+")
+        scan_globs = [
+            "SKILL.md",
+            "README.md",
+            "pyproject.toml",
+            "references/*.md",
+            "examples/*.json",
+            "scripts/*.py",
+            "scripts/*.mjs",
+            "scripts/vstudio/*.py",
+            "runtime/scripts/*.mjs",
+            "runtime/src/**/*.ts",
+            "runtime/src/**/*.tsx",
+            "tests/*.py",
+        ]
+        leaked: list[str] = []
+        for pat in scan_globs:
+            for fpath in sorted(REPO_ROOT.glob(pat)):
+                if fpath.is_file():
+                    txt = fpath.read_text(encoding="utf-8")
+                    m = home_pat.search(txt)
+                    if m:
+                        leaked.append(f"{fpath.relative_to(REPO_ROOT)}: {m.group(0)}")
+        self.assertEqual(leaked, [], f"Hardcoded personal user path leaked in repository: {leaked}")
+
+        # 3. Clean open-source fallback registry works without registry.json or .vstudio.local.json
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            cfg_file = td_p / "custom_cfg.json"
+            cfg_file.write_text(
+                json.dumps({"default_voice": "studio_host", "voice_clone_root": str(td_p / "vc")}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"VSTUDIO_CONFIG": str(cfg_file)}):
+                loaded_cfg = bv.load_local_config(skill_root=td_p)
+            self.assertEqual(loaded_cfg["default_voice"], "studio_host")
+
+            with mock.patch.object(voice_registry, "VOICE_REGISTRY_PATH", td_p / "missing_reg.json"), mock.patch.object(
+                voice_registry, "LOCAL_CONFIG", {}
+            ), mock.patch.object(voice_registry, "DEFAULT_VOICE_ID", "default"):
+                clean_reg = voice_registry.load_voice_registry()
+                self.assertEqual(clean_reg["default_voice"], "default")
+                vid, vcfg = voice_registry.resolve_voice_entry("default", clean_reg)
+                self.assertEqual(vid, "default")
+                self.assertIn("narrator", vcfg["aliases"])
+
 
 if __name__ == "__main__":
     unittest.main()

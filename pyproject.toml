@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-studio"
+version = "1.0.0"
+description = "End-to-end 16:9 widescreen Remotion video production studio with cloned/human voiceover, forced alignment, 60fps web capture, and 40 editorial vector primitives."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+keywords = ["remotion", "video-production", "tts", "forced-alignment", "playwright", "ai-agent-skill"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Video",
+]
+dependencies = [
+  "numpy>=1.24.0",
+  "scipy>=1.10.0",
+  "soundfile>=0.12.1",
+]
+
+[project.optional-dependencies]
+apple-silicon = [
+  "mlx-audio>=0.1.0",
+  "mlx-whisper>=0.4.0",
+]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+vstudio = "vstudio.exporter:main"
+
+[tool.setuptools]
+package-dir = { "" = "scripts" }
+packages = ["vstudio"]
+py-modules = ["build_video"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]

@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/run-tests.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "test:still": "node scripts/smoke-render-still.mjs"
   },
   "dependencies": {
     "@remotion/cli": "4.0.286",

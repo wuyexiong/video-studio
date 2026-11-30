@@ -35,7 +35,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   "title": "Adanotch 深度拆解",
   "archetype": "teardown",
   "voice_mode": "clone",
-  "default_voice": "hahaxiong",
+  "default_voice": "default",
   "default_preset": "chat",
   "speed_factor": 1.08,
   "fps": 30,
@@ -87,7 +87,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   2. **Per-Clause Speaker / Timing Override**: `{ "text": "第三句切换副播提问？", "voice": "female_01", "pause_after_ms": 450 }`.
 
 ### Multi-Voice & Preset Rules (`voices/registry.json`)
-- **Voices**: Default `"hahaxiong"` (aliases `"男声"`, `"我"`). Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `scene.voice`, or `clause.voice`.
+- **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
 - **Presets**:
   - `"chat"` (Default): Calibrated conversational explainer tone (`-19.28dBFS / >2kHz=0.0173`) paired with hybrid coherent `cut0` prosody (pure-Chinese clauses group smoothly; bilingual clauses isolate with Whisper English verification + automatic Layer-4 `"mix"` fallback). Keep `"chat"` consistent across scenes!
   - `"mix"`: Crisp bilingual CJK + English explanation.
@@ -101,8 +101,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
 Never repeat the same `primitive` in two adjacent scenes (`scene[i].primitive != scene[i-1].primitive`). Pick the best-fit primitives for your script from the complete 40-primitive table below, then fetch **only those chosen primitives' exact `scene.data` JSON schemas** in `< 20ms`:
 
 ```bash
-/opt/homebrew/opt/rapid-mlx/libexec/bin/python \
-  /Users/hahaxiong/development/opensource/video-studio/scripts/build_video.py \
+python3 scripts/build_video.py \
   --describe-primitives chapter_card,focus_hud_demo,flow_3node,matrix_compare
 ```
 *(Full static catalog if ever needed: [primitives-catalog.md](./primitives-catalog.md))*
