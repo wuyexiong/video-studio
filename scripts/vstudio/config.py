@@ -126,6 +126,30 @@ TTS_SERVER_LOCK_PATH = Path(os.environ.get("VSTUDIO_TTS_LOCK_PATH", "/tmp/vstudi
 TTS_SERVER_STATE_PATH = Path(os.environ.get("VSTUDIO_TTS_STATE_PATH", "/tmp/vstudio_gsv_9880_state.json"))
 
 
+MLX_AUDIO_DAEMON_ENABLED = str(
+    os.environ.get("VSTUDIO_MLX_DAEMON")
+    if os.environ.get("VSTUDIO_MLX_DAEMON") is not None
+    else LOCAL_CONFIG.get("mlx_audio_daemon", "1")
+).strip().lower() not in {"0", "false", "no", "off"}
+
+
+MLX_AUDIO_BASE_PORT = int(os.environ.get("VSTUDIO_MLX_AUDIO_PORT") or LOCAL_CONFIG.get("mlx_audio_port") or 9885)
+
+
+MLX_AUDIO_IDLE_TTL_SEC = float(
+    os.environ.get("VSTUDIO_MLX_IDLE_TTL_SEC") or LOCAL_CONFIG.get("mlx_audio_idle_ttl_sec") or 900.0
+)
+
+
+MLX_AUDIO_LOCK_PATH = Path(os.environ.get("VSTUDIO_MLX_LOCK_PATH", "/tmp/vstudio_mlx_audio.lock"))
+
+
+MLX_AUDIO_STATE_PATH = Path(os.environ.get("VSTUDIO_MLX_STATE_PATH", "/tmp/vstudio_mlx_audio_state.json"))
+
+
+MLX_AUDIO_LOG_PATH = Path(os.environ.get("VSTUDIO_MLX_LOG_PATH", "/tmp/vstudio_mlx_audio_daemon.log"))
+
+
 DEFAULT_VOICE_ID = str(os.environ.get("VSTUDIO_DEFAULT_VOICE") or LOCAL_CONFIG.get("default_voice") or "default").strip()
 
 

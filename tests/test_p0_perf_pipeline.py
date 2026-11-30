@@ -287,7 +287,7 @@ class TestP0PerformancePipeline(unittest.TestCase):
             sys.modules,
             {"rapid_mlx": fake_root_mod, "rapid_mlx.audio": fake_audio_mod, "rapid_mlx.audio.stt": fake_stt_mod},
         ):
-            rt = tts_synth._LazyTTSRuntime(enable_asr_guard=True)
+            rt = tts_synth._LazyTTSRuntime(enable_asr_guard=True, use_daemon=False)
             eng = rt.get_asr_guard()
         self.assertIsNotNone(eng)
         self.assertEqual(init_kwargs[0]["model_name"], "mlx-community/whisper-large-v3-turbo")

@@ -19,6 +19,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 from .config import CHROME_PATH, FFMPEG, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, sha256_str
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
+from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon
 from .linter import describe_primitives, lint_project
 from .chapter_builders import (
     _ffmpeg_concat_escape,
@@ -381,6 +382,8 @@ def main():
     parser.add_argument("--preview-port", type=int, default=None, help="Optional preferred port for Remotion Studio; auto-assigns an isolated port starting from 3310 if omitted or occupied by another project")
     parser.add_argument("--foreground-studio", action="store_true", help="Run Remotion Studio in foreground blocking mode instead of detached background daemon")
     parser.add_argument("--list-studios", action="store_true", help="List all active Remotion Studio preview servers across ports 3310..3359 and exit")
+    parser.add_argument("--mlx-status", action="store_true", help="Show status of the singleton warm MLX Align/ASR daemon and exit")
+    parser.add_argument("--stop-mlx-daemon", action="store_true", help="Stop the singleton warm MLX Align/ASR daemon (releasing GPU memory) and exit")
     parser.add_argument("--describe-primitives", type=str, default=None, help="Print exact JSON schema & sub-mode notes for comma-separated primitives (e.g. 'chapter_card,flow_3node') and exit")
     parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
     parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
@@ -392,6 +395,24 @@ def main():
 
     if args.describe_primitives:
         print(describe_primitives(args.describe_primitives))
+        return
+
+    if args.mlx_status:
+        st = get_mlx_audio_daemon_status()
+        if not st:
+            print("Warm MLX Audio Daemon is not running (auto-starts lazily on first TTS/align cache miss).")
+        else:
+            models = ", ".join(st.get("loaded_models") or []) or "(idle / unloaded)"
+            print(
+                f"Warm MLX Audio Daemon online: {st['url']} | pid={st.get('pid')} | "
+                f"served={st.get('requests_served', 0)} | idle={st.get('idle_sec', 0)}s/{int(st.get('idle_ttl_sec', 900))}s | "
+                f"models={models}"
+            )
+        return
+
+    if args.stop_mlx_daemon:
+        stopped = stop_mlx_audio_daemon()
+        print(f"==> [{'Stopped' if stopped else 'No Running MLX Audio Daemon Found'}] Warm MLX Align/ASR service.")
         return
 
     if args.list_studios:

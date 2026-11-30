@@ -318,10 +318,8 @@ def build_chapters_passthrough_mode(
     """
     Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
     Auto-trims stutters/dead-air (>550ms -> 280ms breath), masters to -16.5 LUFS (LRA 3.5 LU),
-    force-aligns full script with Qwen3-ForcedAligner, and slices into chapter chunks.
+    force-aligns full script with Qwen3-ForcedAligner (via warm MLX daemon when enabled), and slices into chapter chunks.
     """
-    from rapid_mlx.audio.stt import STTEngine
-
     sr = 48000
     clean_full = cache_dir / f"human_clean_v2_{sha256_str(str(raw_voice_path) + str(raw_voice_path.stat().st_mtime))}.wav"
     if not clean_full.exists():
@@ -350,8 +348,7 @@ def build_chapters_passthrough_mode(
 
     full_script = " ".join(item[3] for item in flat_clauses)
     align_lang = "English" if proj.get("default_preset") == "en" else "Chinese"
-    aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
-    aligner.load()
+    aligner = _LazyTTSRuntime(enable_asr_guard=False).get_aligner()
     aligned = aligner.align(clean_full, full_script, language=align_lang)
     items = aligned.segments or []
 

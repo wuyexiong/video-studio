@@ -18,6 +18,14 @@ from .config import FFMPEG, NO_PROXY_OPENER, TTS_API_URL, sha256_str
 from .voice_registry import ensure_tts_server, ensure_voice_weights_on_server, normalize_clause_rms, resolve_voice_aux_refs, resolve_voice_entry, resolve_voice_preset, tts_server_lock
 from .text_norm import count_units, normalize_clause_entry, normalize_tts_text
 from .audio_guards import _max_silent_mid_gap, compact_intra_clause_silences, is_healthy_clause_audio, resample_mono_audio, verify_group_audio_asr
+from .mlx_audio_daemon import (
+    DEFAULT_ALIGNER_MODEL,
+    DEFAULT_ASR_MODEL,
+    RemoteSTTEngineClient,
+    create_local_stt_engine,
+    ensure_mlx_audio_daemon,
+    is_mlx_daemon_enabled,
+)
 
 
 def decode_and_resample_tts_wav(
@@ -716,11 +724,18 @@ def make_warm_sfx(kind: str, sr: int = 48000) -> np.ndarray:
 
 
 class _LazyTTSRuntime:
-    """Defer TTS server check, ForcedAligner, and Whisper ASR loading until an actual cache miss occurs."""
+    """
+    Defer TTS server check, ForcedAligner, and Whisper ASR loading until an actual cache miss occurs.
+    Uses the singleton warm MLX Audio Daemon by default (zero cold-load tax on iterative edits + shared
+    GPU memory across concurrent multi-video agents), falling back cleanly to in-process STTEngine.
+    """
 
-    def __init__(self, enable_asr_guard: bool = True):
+    def __init__(self, enable_asr_guard: bool = True, use_daemon: bool | None = None):
         self.enable_asr_guard = enable_asr_guard
+        self.use_daemon = is_mlx_daemon_enabled() if use_daemon is None else bool(use_daemon)
         self._tts_ready = False
+        self._daemon_checked = False
+        self._daemon_url: str | None = None
         self._aligner = None
         self._asr_loaded = False
         self._asr_guard = None
@@ -730,29 +745,48 @@ class _LazyTTSRuntime:
             ensure_tts_server()
             self._tts_ready = True
 
+    def _get_daemon_url(self) -> str | None:
+        if not self.use_daemon:
+            return None
+        if not self._daemon_checked:
+            self._daemon_checked = True
+            try:
+                self._daemon_url = ensure_mlx_audio_daemon()
+            except Exception as exc:
+                print(f"[MLX Daemon] Unavailable ({exc}); falling back to in-process MLX models.")
+                self._daemon_url = None
+        return self._daemon_url
+
     def get_aligner(self):
         if self._aligner is None:
-            from rapid_mlx.audio.stt import STTEngine
-
-            self._aligner = STTEngine("mlx-community/Qwen3-ForcedAligner-0.6B-8bit")
-            self._aligner.load()
+            daemon_url = self._get_daemon_url()
+            if daemon_url:
+                self._aligner = RemoteSTTEngineClient(
+                    DEFAULT_ALIGNER_MODEL,
+                    base_url=daemon_url,
+                    disable_vad_pretrim=False,
+                )
+            else:
+                self._aligner = create_local_stt_engine(DEFAULT_ALIGNER_MODEL, disable_vad_pretrim=False)
         return self._aligner
 
     def get_asr_guard(self):
         if not self._asr_loaded:
             self._asr_loaded = True
             if self.enable_asr_guard:
-                try:
-                    from rapid_mlx.audio.stt import STTEngine
-
+                daemon_url = self._get_daemon_url()
+                if daemon_url:
+                    self._asr_guard = RemoteSTTEngineClient(
+                        DEFAULT_ASR_MODEL,
+                        base_url=daemon_url,
+                        disable_vad_pretrim=True,
+                    )
+                    print(f"[ASR Guard] Connected to warm MLX Audio Daemon ({daemon_url}) for whisper-large-v3-turbo.")
+                else:
                     try:
-                        eng = STTEngine("mlx-community/whisper-large-v3-turbo", enable_vad_pretrim=False)
-                    except TypeError:
-                        eng = STTEngine("mlx-community/whisper-large-v3-turbo")
-                    eng.load()
-                    self._asr_guard = eng
-                    print("[ASR Guard] Loaded local whisper-large-v3-turbo (VAD pretrim off) for zero-word-drop verification.")
-                except Exception as exc:
-                    print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
-                    self._asr_guard = None
+                        self._asr_guard = create_local_stt_engine(DEFAULT_ASR_MODEL, disable_vad_pretrim=True)
+                        print("[ASR Guard] Loaded local whisper-large-v3-turbo (VAD pretrim off) for zero-word-drop verification.")
+                    except Exception as exc:
+                        print(f"[ASR Guard] Whisper local check unavailable ({exc}); relying on aligner & acoustic guard.")
+                        self._asr_guard = None
         return self._asr_guard
