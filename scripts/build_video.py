@@ -75,6 +75,7 @@ from vstudio.text_norm import (
     _HOT_WHOLE_WORDS,
     _PRESERVE_EXACT_CASE,
     _fmt_num_str,
+    verbalize_zh_cardinal,
     normalize_tts_text,
 )
 from vstudio.linter import (
@@ -203,6 +204,7 @@ __all__ = [
     "_HOT_WHOLE_WORDS",
     "_PRESERVE_EXACT_CASE",
     "_fmt_num_str",
+    "verbalize_zh_cardinal",
     "normalize_tts_text",
     "audit_scene_canvas_copy",
     "sha256_str",

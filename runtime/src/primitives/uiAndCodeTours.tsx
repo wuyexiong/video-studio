@@ -1,10 +1,20 @@
 import React from 'react';
-import { AbsoluteFill, Easing, Img, OffthreadVideo, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Easing, Img, OffthreadVideo, Video, getRemotionEnvironment, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, tonePalette } from '../theme/tokens';
 import { isStudioVectorIconKey, StudioVectorIcon } from '../core/icons';
 import { FocusTarget, formatRollingMetric, getSmoothClauseValue, getBeatFrame, getActiveClauseIdx, resolveFocusedTarget, safeStaticSrc } from '../core/motion';
 import type { StudioScene } from '../core/types';
 import { FocusHudBlurHandoffMode, SkillEditorLintCleanupMode } from './extendedModes';
+
+const PreviewSafeVideo: React.FC<{ src: string; objectFit: 'contain' | 'cover'; background?: string }> = ({
+  src,
+  objectFit,
+  background,
+}) => {
+  const isRendering = typeof getRemotionEnvironment === 'function' ? Boolean(getRemotionEnvironment()?.isRendering) : true;
+  const style: React.CSSProperties = { width: '100%', height: '100%', objectFit, ...(background ? { background } : {}) };
+  return isRendering ? <OffthreadVideo src={src} muted style={style} /> : <Video src={src} muted style={style} />;
+};
 
 // 6. focus_hud_demo — Warm Matte Editorial (#323232) Backdrop Blur + Universal Interactive Action Card
 export const PrimitiveFocusHudDemo: React.FC<{ scene: StudioScene }> = ({ scene }) => {
@@ -353,7 +363,7 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
             }}
           >
             {d.videoFile ? (
-              <OffthreadVideo src={safeStaticSrc(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#141416' }} />
+              <PreviewSafeVideo src={safeStaticSrc(d.videoFile)} objectFit="contain" background="#141416" />
             ) : (
               <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: TOKENS.fontMono, fontSize: 28, color: TOKENS.inkMuted }}>
                 {d.placeholderLabel || 'Live Stream'}
@@ -1344,7 +1354,7 @@ export const PrimitiveSpotlightWindowTour: React.FC<{ scene: StudioScene }> = ({
               }}
             >
               {d.videoFile ? (
-                <OffthreadVideo src={safeStaticSrc(d.videoFile)} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                <PreviewSafeVideo src={safeStaticSrc(d.videoFile)} objectFit="cover" />
               ) : d.imageFile ? (
                 <Img src={safeStaticSrc(d.imageFile)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               ) : treeItems.length > 0 ? (

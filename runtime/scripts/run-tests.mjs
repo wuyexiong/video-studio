@@ -64,6 +64,7 @@ const remotionHarnessModule = {
   },
   Audio: ({ src }) => React.createElement('audio', { src }),
   Img: ({ src, style, ...rest }) => React.createElement('img', { src, style, ...rest }),
+  Video: ({ src, style }) => React.createElement('video', { src, style }),
   OffthreadVideo: ({ src, style }) => React.createElement('video', { src, style }),
   Freeze: ({ frame: frozenFrame, children }) => {
     const prevFrame = mockState.frame;

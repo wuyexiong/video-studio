@@ -348,11 +348,6 @@ def stage_preview_bundle(
             "captions": ch["captions"],
         })
 
-    # Prune superseded hashed WAV/MP4 copies inside this project's isolated preview folder
-    for existing_f in preview_pub_dir.iterdir():
-        if existing_f.is_file() and existing_f.name not in keep_files:
-            existing_f.unlink(missing_ok=True)
-
     resolved_proj_dir = str(proj_dir.resolve())
     project_title = proj.get("title", slug)
     diff_windows, diff_summary = compute_and_apply_preview_diff(
@@ -399,6 +394,17 @@ def stage_preview_bundle(
     atomic_write_json(per_project_pub_json, full_bundle)
     atomic_write_json(preview_props_path, full_bundle)
     atomic_write_json(studio_props_path, identity_meta)
+
+    # Gracefully prune superseded hashed WAV/MP4 copies (>180s old) AFTER updating bundle pointers
+    # so an already-open browser tab never hits HTTP 404 mid-stream during live reload.
+    now_ts = time.time()
+    for existing_f in preview_pub_dir.iterdir():
+        if existing_f.is_file() and existing_f.name not in keep_files:
+            try:
+                if (now_ts - existing_f.stat().st_mtime) > 180.0:
+                    existing_f.unlink(missing_ok=True)
+            except OSError:
+                pass
     write_script_review_sheet(proj, chapter_payloads, diff_summary, review_md_path, mode_name=mode_name)
     if diff_summary.get("changedCount", 0) > 0:
         changed_preview = ", ".join(diff_summary["changedSceneKeys"][:8])

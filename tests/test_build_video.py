@@ -62,12 +62,12 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(bv.lint_project(respell_proj, strict_sync=True), [])
 
     def test_normalize_tts_text(self) -> None:
-        self.assertEqual(bv.normalize_tts_text("$1,000万", lang="zh"), "1000 万美元")
+        self.assertEqual(bv.normalize_tts_text("$1,000万", lang="zh"), "一千万美元")
         self.assertEqual(bv.normalize_tts_text("使用SwipeWipe和yt-dlp。", lang="zh"), "使用 Swipe Wipe 和 yt dlp。")
         self.assertEqual(bv.normalize_tts_text("macOS 和 iPhone", lang="zh"), "macOS 和 iPhone")
         self.assertEqual(
             bv.normalize_tts_text("用Next.js编辑SKILL.md提速3.2x，支持1920x1080。", lang="zh"),
-            "用 nextjs 编辑 skill 点 M D 提速 3.2 倍，支持 1920 乘 1080。",
+            "用 nextjs 编辑 skill 点 M D 提速三点二倍，支持一千九百二十乘一千零八十。",
         )
         self.assertEqual(
             bv.normalize_tts_text("连接Supabase和FastAPI读取config.json和.env配置，兼容SaaS与LoRA与IDE", lang="zh"),
@@ -79,7 +79,27 @@ class TestBuildVideoUnit(unittest.TestCase):
         )
         self.assertEqual(
             bv.normalize_tts_text("PLAUD重28g厚3mm，50ms唤醒Wi-Fi，融完$22M，跑Qwen3-0.6B Q8常驻L1与20MB，打开sea.plaud.ai和llama.cpp", lang="zh"),
-            "plaud 重 28 克厚 3 毫米，50 毫秒唤醒 wifi，融完 2200 万美元，跑 qwen 3 0.6 B Q 8 常驻 L 1 与 20 MB，打开 sea 点 plaud 点 AI 和 llama 点 CPP",
+            "plaud 重二十八克厚三毫米，五十毫秒唤醒 wifi，融完两千两百万美元，跑 qwen 3 0.6 B Q 8 常驻 L 1 与 20 MB，打开 sea 点 plaud 点 AI 和 llama 点 CPP",
+        )
+        # Regression: 3+ digit Chinese quantified cardinals ('200 次', '7,000 篇', '110 万', '前 2 秒')
+        # must NEVER fall through to GPT-SoVITS digit-by-digit RE_DEFAULT_NUM ('二零零次') or stiff '前二秒'
+        self.assertEqual(bv.normalize_tts_text("结果发出去只有 200 次播放。", lang="zh"), "结果发出去只有两百次播放。")
+        self.assertEqual(
+            bv.normalize_tts_text("第一条冲到 180 万播放，第二条突破 200 万，单条拿下 110 万。", lang="zh"),
+            "第一条冲到一百八十万播放，第二条突破两百万，单条拿下一百一十万。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("前 2 秒立悬念，0.5s 刹停，分析 7,000 篇报道，转化率 84.5%。", lang="zh"),
+            "前两秒立悬念，零点五秒刹停，分析七千篇报道，转化率百分之八十四点五。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("200~300 次播放，3-5 分钟看完，200+ 款工具，第 2 条铁律，2 两茶叶。", lang="zh"),
+            "两百到三百次播放，三到五分钟看完，两百多款工具，第二条铁律，二两茶叶。",
+        )
+        # Calendar years, alphanumeric model/layer tags, HTTP status pages, and port numbers must NOT become cardinals
+        self.assertEqual(
+            bv.normalize_tts_text("2026 年发布 v2 版，常驻 L1 层，报错 404 页面与 3310 端口。", lang="zh"),
+            "二零二六年发布 V 2 版，常驻 L 1 层，报错 404 页面与 3310 端口。",
         )
 
     def test_coherent_scene_clause_grouping_and_join(self) -> None:
