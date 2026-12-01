@@ -14,6 +14,11 @@ import {
   computeSceneHeaderSafeTop,
   safeStaticSrc,
 } from './core/motion';
+import {
+  PreviewBurnInHud,
+  PreviewPhoneticSubPill,
+  hasDistinctPhoneticTts,
+} from './core/reviewHud';
 import type {
   ChapterRenderPayload,
   CharTiming,
@@ -158,9 +163,13 @@ export function resolvePrimitiveComponent(scene: StudioScene): React.FC<{ scene:
   return PRIMITIVE_REGISTRY[scene.primitive] || PrimitiveChapterCard;
 }
 
+export { hasDistinctPhoneticTts };
+
 export const StudioVideo: React.FC<{
   payload: ChapterRenderPayload;
-}> = ({ payload }) => {
+  previewHud?: boolean;
+  muteAudio?: boolean;
+}> = ({ payload, previewHud = false, muteAudio = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const curSec = frame / fps;
@@ -182,6 +191,18 @@ export const StudioVideo: React.FC<{
       activeCaption = c;
       break;
     }
+  }
+
+  let activeScene: StudioScene | undefined;
+  for (let i = scenes.length - 1; i >= 0; i--) {
+    const s = scenes[i];
+    if (s && curSec >= (s.start || 0) - 0.02) {
+      activeScene = s;
+      break;
+    }
+  }
+  if (!activeScene && scenes.length > 0) {
+    activeScene = scenes[0];
   }
 
   const chapIdxStr = `${String(payload?.chapterIndex || 1).padStart(2, '0')} / ${String(payload?.totalChapters || 1).padStart(2, '0')}`;
@@ -206,7 +227,7 @@ export const StudioVideo: React.FC<{
         textRendering: 'geometricPrecision',
       }}
     >
-      {payload?.audioFile ? <Audio src={safeStaticSrc(payload.audioFile)} /> : null}
+      {!muteAudio && payload?.audioFile ? <Audio src={safeStaticSrc(payload.audioFile)} /> : null}
 
       {/* Proportional Chapter-Segmented 4px Top Amber Progress Bar */}
       {showSegmentedBar && segWeights ? (
@@ -284,13 +305,26 @@ export const StudioVideo: React.FC<{
         </span>
       </div>
 
+      {/* Preview-Only Timecode & Scene/Clause Burn-in Locator HUD (Hidden on --export) */}
+      {previewHud && (
+        <PreviewBurnInHud
+          chapterIndex={payload?.chapterIndex}
+          activeScene={activeScene}
+          activeCaption={activeCaption}
+          globalCurSec={globalCurSec}
+        />
+      )}
+
       {/* Data-Driven 40-Primitive Registry Router + Safe-Area Stage + Silky Transition */}
       {scenes.map((sc) => {
         const fromF = Math.round((sc.start || 0) * fps);
         const endF = Math.round((sc.end || 0) * fps);
         const durF = Math.max(1, endF - fromF);
         const leadCaption = (sc.clauses?.[0]?.displayText || '').slice(0, 16);
-        const seqTrackName = `${sc.id} [${sc.primitive}]${leadCaption ? ` ${leadCaption}` : ''}`;
+        const diffPrefix =
+          sc.diffStatus === 'added' ? '[NEW] ' : sc.diffStatus === 'modified' ? '[DIFF] ' : '';
+        const durTag = `${(sc.duration || (endF - fromF) / fps).toFixed(1)}s`;
+        const seqTrackName = `${diffPrefix}${sc.id} · ${sc.primitive} (${durTag})${leadCaption ? ` · ${leadCaption}` : ''}`;
         const PrimComp = resolvePrimitiveComponent(sc);
         const headerSafeTop = computeSceneHeaderSafeTop(sc.data);
         const needsAutoSafeShift = headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
@@ -327,38 +361,45 @@ export const StudioVideo: React.FC<{
           extrapolateLeft: 'clamp',
           extrapolateRight: 'clamp',
         });
+        const showTtsHint =
+          previewHud && hasDistinctPhoneticTts(activeCaption.displayText, activeCaption.ttsText);
         return (
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              bottom: isXlSub ? 48 : isLargeSub ? 54 : 61,
-              display: 'flex',
-              justifyContent: 'center',
-              pointerEvents: 'none',
-              zIndex: 60,
-            }}
-          >
+          <>
             <div
               style={{
-                background: TOKENS.subtitleBg,
-                borderRadius: 14,
-                padding: isXlSub ? '16px 42px' : '16px 38px',
-                fontSize: subFontSize,
-                fontWeight: 800,
-                color: TOKENS.ink,
-                letterSpacing: '0.015em',
-                boxShadow: '0 12px 32px rgba(0,0,0,0.46)',
-                maxWidth: isXlSub ? '78%' : '76%',
-                textAlign: 'center',
-                opacity: capFade,
-                transform: 'none',
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: isXlSub ? 48 : isLargeSub ? 54 : 61,
+                display: 'flex',
+                justifyContent: 'center',
+                pointerEvents: 'none',
+                zIndex: 60,
               }}
             >
-              {activeCaption.displayText}
+              <div
+                style={{
+                  background: TOKENS.subtitleBg,
+                  borderRadius: 14,
+                  padding: isXlSub ? '16px 42px' : '16px 38px',
+                  fontSize: subFontSize,
+                  fontWeight: 800,
+                  color: TOKENS.ink,
+                  letterSpacing: '0.015em',
+                  boxShadow: '0 12px 32px rgba(0,0,0,0.46)',
+                  maxWidth: isXlSub ? '78%' : '76%',
+                  textAlign: 'center',
+                  opacity: capFade,
+                  transform: 'none',
+                }}
+              >
+                {activeCaption.displayText}
+              </div>
             </div>
-          </div>
+            {showTtsHint && (
+              <PreviewPhoneticSubPill ttsText={activeCaption.ttsText} opacity={capFade} />
+            )}
+          </>
         );
       })()}
 

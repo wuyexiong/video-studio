@@ -51,9 +51,14 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
    ```
 
 ### Step 3: Three-Stage Progressive Preview & Master Export Engine
-Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in isolated `Remotion Studio` (`http://localhost:3310+`) before encoding H.264 MP4s**. Each project auto-stages into `./video_output/.vstudio_cache/studio_public/preview_<slug>/` and binds a dedicated port (`3310+`); always report the actual `[Studio Ready]` / `[Live Reload]` URL printed by `build_video.py`.
+Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in isolated `Remotion Studio` (`http://localhost:3310+`) before encoding H.264 MP4s**. Each project auto-stages into `./video_output/.vstudio_cache/studio_public/preview_<slug>/` and binds a dedicated port (`3310+`).
 
-- **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, `< 2s`, zero TTS/GPU)**:
+- **Built-in Review Trio (Auto-Generated on `--dry-preview` & `--preview`)**:
+  1. **Burn-in Review HUD & Dual-Track `TTS:` Overlay** (preview-only; 100% hidden on `--export`): Top-right locator pill displays `ChXX · sceneId · primitive · 句#N` (+ `DIFF`/`NEW` badge on edited scenes), and captions with phonetic respelling show a `TTS · ...` sub-pill so the user can request exact edits like `"ch2_s3 句#2 慢一点"`.
+  2. **3 Native Studio Compositions**: `StudioFullPreview` (full video with scene-level timeline tracks), `StudioDiffPreview` (round 2+ delta playlist stitching only changed scenes with `±2s` context), and `StudioStoryboardSheet` (live all-scene `65%`-settle grid).
+  3. **Human + Agent Storyboard & Script Sheets**: Every preview run writes `./video_output/<slug>_storyboard_sheet.jpg` (pass `--no-storyboard` only if skipping headless still render) and `./video_output/<slug>_script_review.md`. **Before handing the preview to the user, inspect `<slug>_storyboard_sheet.jpg` to self-fix any text overflow or missing assets**, then report the actual `[Studio Ready]` / `[Live Reload]` URL alongside clickable `file://` links to both review files.
+
+- **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, zero TTS/GPU)**:
   ```bash
   python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \

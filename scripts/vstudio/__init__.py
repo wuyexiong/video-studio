@@ -122,6 +122,14 @@ from .studio_daemon import (
     stop_project_studio,
     launch_or_refresh_studio,
 )
+from .preview_review import (
+    has_distinct_phonetic_tts,
+    compute_scene_content_hash,
+    compute_and_apply_preview_diff,
+    write_script_review_sheet,
+    build_storyboard_still_cmd,
+    render_storyboard_sheet_jpg,
+)
 from .capture_runner import (
     CaptureScheduler,
     resolve_capture_spec,
@@ -255,6 +263,10 @@ __all__ = [
     "list_active_studios",
     "print_chapter_timeline_summary",
     "resolve_project_public_root",
+    "has_distinct_phonetic_tts",
+    "compute_scene_content_hash",
+    "compute_and_apply_preview_diff",
+    "write_script_review_sheet",
     "stage_preview_bundle",
     "_kill_port_listeners",
     "stop_project_studio",
@@ -283,5 +295,7 @@ __all__ = [
     "build_chapter_render_cache_key",
     "stage_scene_media_files",
     "build_remotion_render_cmd",
+    "build_storyboard_still_cmd",
+    "render_storyboard_sheet_jpg",
     "main",
 ]

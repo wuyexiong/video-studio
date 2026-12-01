@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, sha256_str
 from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
+from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
 
 
 PREVIEW_BASE_PORT = 3310
@@ -354,8 +355,23 @@ def stage_preview_bundle(
 
     resolved_proj_dir = str(proj_dir.resolve())
     project_title = proj.get("title", slug)
+    diff_windows, diff_summary = compute_and_apply_preview_diff(
+        chapters_raw=chapters,
+        chapter_payloads=chapter_payloads,
+        proj_dir=proj_dir,
+        out_dir=out_dir,
+    )
     bundle_version = sha256_str(
-        json.dumps({"mode": mode_name, "title": project_title, "chapters": chapter_payloads}, ensure_ascii=False, sort_keys=True)
+        json.dumps(
+            {
+                "mode": mode_name,
+                "title": project_title,
+                "chapters": chapter_payloads,
+                "diffWindows": diff_windows,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
     )[:12]
     identity_meta = {
         "slug": slug,
@@ -370,16 +386,29 @@ def stage_preview_bundle(
         **identity_meta,
         "chapters": chapter_payloads,
         "payload": chapter_payloads[0] if chapter_payloads else {},
+        "diffWindows": diff_windows,
+        "diffSummary": diff_summary,
     }
 
     preview_props_path = out_dir / f"preview_{slug}_props.json"
     studio_props_path = out_dir / f"preview_{slug}_studio_props.json"
     per_project_pub_json = preview_pub_dir / "preview_bundle.json"
+    review_md_path = out_dir / f"{slug}_script_review.md"
 
     # Write preview_bundle.json BEFORE bumping studio_props_path (bundleVersion) so 100ms watchFile sees ready bundle!
     atomic_write_json(per_project_pub_json, full_bundle)
     atomic_write_json(preview_props_path, full_bundle)
     atomic_write_json(studio_props_path, identity_meta)
+    write_script_review_sheet(proj, chapter_payloads, diff_summary, review_md_path, mode_name=mode_name)
+    if diff_summary.get("changedCount", 0) > 0:
+        changed_preview = ", ".join(diff_summary["changedSceneKeys"][:8])
+        if len(diff_summary["changedSceneKeys"]) > 8:
+            changed_preview += ", ..."
+        print(
+            f"==> [Delta Review · Round {diff_summary['round']}] {diff_summary['changedCount']} scene(s) changed "
+            f"({changed_preview}) -> switch to 'StudioDiffPreview' in Studio sidebar!"
+        )
+    print(f"==> [Script Review] Dual-track scene/clause sheet: {review_md_path}")
     return preview_props_path, studio_props_path, preview_rel, public_root
 
 

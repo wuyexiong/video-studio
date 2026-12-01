@@ -474,9 +474,9 @@ class TestBuildVideoUnit(unittest.TestCase):
             )
             self.assertIn("Lint passed!", res_lint.stdout)
 
-            # 3. Subprocess CLI: --dry-preview --no-studio stages full bundle cleanly
+            # 3. Subprocess CLI: --dry-preview --no-studio --no-storyboard stages full bundle + review sheet cleanly
             res_dry = subprocess.run(
-                [py_bin, script_path, "--project", str(proj_file), "--out-dir", str(out_dir), "--dry-preview", "--no-studio"],
+                [py_bin, script_path, "--project", str(proj_file), "--out-dir", str(out_dir), "--dry-preview", "--no-studio", "--no-storyboard"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -487,6 +487,11 @@ class TestBuildVideoUnit(unittest.TestCase):
             bundle_obj = json.loads(bundle_json.read_text(encoding="utf-8"))
             caps = bundle_obj["chapters"][0]["captions"]
             self.assertEqual([c["displayText"] for c in caps], ["挂三个终端跑 Claude Code", "最烦来回切窗口点 Allow？", "像 Beehiiv 分成达 60%"])
+            review_md = out_dir / "compact_e2e_script_review.md"
+            self.assertTrue(review_md.is_file())
+            md_txt = review_md.read_text(encoding="utf-8")
+            self.assertIn("`c1_s2`", md_txt)
+            self.assertIn("`TTS`: `像 Beehive 分成达百分之六十。`", md_txt)
 
             # 4. Real FFmpeg execution: generate_qa_contact_sheet produces valid 1920x1620 2x3 JPEG
             if Path(bv.FFMPEG).is_file():
@@ -570,6 +575,98 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertFalse((bv.SKILL_ROOT / "runtime" / "src" / "CicdGeneralizedPrimitives.tsx").exists())
         for ts_mod in sorted((bv.SKILL_ROOT / "runtime" / "src").rglob("*.ts*")):
             self.assertLess(len(ts_mod.read_text("utf-8").splitlines()), 1650, f"{ts_mod.name} exceeded 1650 lines")
+
+    def test_preview_review_diff_coalescing_anti_clobber_and_storyboard_cmd(self) -> None:
+        import tempfile
+
+        # 1. Phonetic TTS detector ignores trailing punctuation & case-only changes
+        self.assertFalse(bv.has_distinct_phonetic_tts("为什么 90% 独立开发活不过首周？", "为什么 90% 独立开发活不过首周。"))
+        self.assertFalse(bv.has_distinct_phonetic_tts("SaaS 增长模型", "saas 增长模型，"))
+        self.assertTrue(bv.has_distinct_phonetic_tts("像 Beehiiv 与 LnkFlow 分成达 60%", "像 Beehive 与 Link Flow 分成达百分之六十，"))
+
+        # 2. Multi-round preview diff state machine (Round 1 -> Round 2 -> unchanged re-run anti-clobber)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "proj"
+            out_dir = root / "out"
+            proj_dir.mkdir()
+            out_dir.mkdir()
+
+            proj_r1 = {
+                "slug": "diff_demo",
+                "title": "多轮增量审片验证",
+                "chapters": [
+                    {
+                        "title": "第一章",
+                        "scenes": [
+                            {"id": "ch1_s1", "primitive": "chapter_card", "clauses": ["开场第一幕保持不变。"], "data": {"headline": "开场"}},
+                            {"id": "ch1_s2", "primitive": "ranked_bars", "clauses": ["第二幕即将修改文案。"], "data": {"items": [{"label": "A", "value": "10"}]}},
+                            {"id": "ch1_s3", "primitive": "flow_3node", "clauses": ["紧邻第三幕也会一起修改。"], "data": {"nodes": ["1", "2", "3"]}},
+                            {"id": "ch1_s4", "primitive": "persona_quote", "clauses": ["中间隔开很远的第四幕保持不变，用来拉出时间间隔。"], "data": {"quote": "不变"}},
+                            {"id": "ch1_s5", "primitive": "dot_matrix_stat", "clauses": ["这一幕稍后会被删除。"], "data": {"metricValue": "50%"}},
+                        ],
+                    }
+                ],
+            }
+
+            ch_r1 = bv.build_chapters_dry_preview_mode(copy.deepcopy(proj_r1), fps=30)
+            props_r1, _, _, _ = bv.stage_preview_bundle(proj_r1, proj_dir, out_dir, ch_r1, "diff_demo", 30, "dry-preview")
+            b_r1 = json.loads(props_r1.read_text(encoding="utf-8"))
+            self.assertEqual(b_r1["diffSummary"]["round"], 1)
+            self.assertEqual(b_r1["diffSummary"]["changedCount"], 0)
+            self.assertEqual(b_r1["diffWindows"], [])
+
+            # Round 2: modify ch1_s2 + ch1_s3, keep ch1_s4, delete ch1_s5, add ch1_s6
+            proj_r2 = copy.deepcopy(proj_r1)
+            proj_r2["chapters"][0]["scenes"][1]["clauses"] = [
+                {"display_text": "Beehiiv 佣金高达 60%", "tts_text": "Beehive 佣金高达百分之六十。"}
+            ]
+            proj_r2["chapters"][0]["scenes"][2]["data"]["nodes"] = ["获客", "激活", "留存"]
+            proj_r2["chapters"][0]["scenes"].pop(4)  # remove ch1_s5
+            proj_r2["chapters"][0]["scenes"].append(
+                {"id": "ch1_s6", "primitive": "matrix_compare", "clauses": ["末尾新增第六幕对比结论。"], "data": {}}
+            )
+
+            ch_r2 = bv.build_chapters_dry_preview_mode(copy.deepcopy(proj_r2), fps=30)
+            props_r2, _, _, _ = bv.stage_preview_bundle(proj_r2, proj_dir, out_dir, ch_r2, "diff_demo", 30, "dry-preview")
+            b_r2 = json.loads(props_r2.read_text(encoding="utf-8"))
+            self.assertEqual(b_r2["diffSummary"]["round"], 2)
+            self.assertEqual(b_r2["diffSummary"]["modifiedCount"], 2)
+            self.assertEqual(b_r2["diffSummary"]["addedCount"], 1)
+            self.assertEqual(b_r2["diffSummary"]["removedSceneKeys"], ["ch1:ch1_s5"])
+
+            # Adjacent ch1_s2 & ch1_s3 coalesce into window 0; distant ch1_s6 forms window 1
+            wins_r2 = b_r2["diffWindows"]
+            self.assertEqual(len(wins_r2), 2)
+            self.assertEqual(wins_r2[0]["sceneIds"], ["ch1_s2", "ch1_s3"])
+            self.assertEqual(wins_r2[1]["sceneIds"], ["ch1_s6"])
+
+            # Re-running with identical content (e.g. --dry-preview -> --preview promotion) MUST preserve Round 2 diff markers!
+            ch_r2_rerun = bv.build_chapters_dry_preview_mode(copy.deepcopy(proj_r2), fps=60)
+            props_r2_re, _, _, _ = bv.stage_preview_bundle(proj_r2, proj_dir, out_dir, ch_r2_rerun, "diff_demo", 60, "preview")
+            b_r2_re = json.loads(props_r2_re.read_text(encoding="utf-8"))
+            self.assertEqual(b_r2_re["diffSummary"]["round"], 2)
+            self.assertEqual(b_r2_re["diffSummary"]["changedCount"], 3)
+            self.assertEqual(len(b_r2_re["diffWindows"]), 2)
+
+            # Verify markdown review sheet reflects Round 2 DIFF/NEW tags & phonetic TTS line
+            md_content = (out_dir / "diff_demo_script_review.md").read_text(encoding="utf-8")
+            self.assertIn("`R02`", md_content)
+            self.assertIn("`[DIFF]`", md_content)
+            self.assertIn("`[NEW]`", md_content)
+            self.assertIn("`TTS`: `Beehive 佣金高达百分之六十。`", md_content)
+
+            # Verify storyboard still CLI command construction
+            still_cmd = bv.build_storyboard_still_cmd(
+                remotion_bin=Path("/bin/remotion"),
+                bundle_entry=Path("/tmp/bundle_dir"),
+                out_jpg=out_dir / "diff_demo_storyboard_sheet.jpg",
+                props_file=props_r2,
+                chrome_path="/bin/chrome",
+            )
+            self.assertIn("still", still_cmd)
+            self.assertIn("StudioStoryboardSheet", still_cmd)
+            self.assertIn("--image-format=jpeg", still_cmd)
 
 
 if __name__ == "__main__":

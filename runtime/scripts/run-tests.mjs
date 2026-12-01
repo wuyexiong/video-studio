@@ -65,11 +65,30 @@ const remotionHarnessModule = {
   Audio: ({ src }) => React.createElement('audio', { src }),
   Img: ({ src, style, ...rest }) => React.createElement('img', { src, style, ...rest }),
   OffthreadVideo: ({ src, style }) => React.createElement('video', { src, style }),
+  Freeze: ({ frame: frozenFrame, children }) => {
+    const prevFrame = mockState.frame;
+    mockState.frame = frozenFrame;
+    try {
+      const html = ReactDOMServer.renderToStaticMarkup(React.createElement(React.Fragment, null, children));
+      return React.createElement('div', { 'data-freeze-frame': String(frozenFrame), dangerouslySetInnerHTML: { __html: html } });
+    } finally {
+      mockState.frame = prevFrame;
+    }
+  },
+  Series: Object.assign(
+    ({ children }) => React.createElement('div', { 'data-series': 'root' }, children),
+    {
+      Sequence: ({ children, name, durationInFrames }) =>
+        React.createElement('div', { 'data-series-seq': name || '', 'data-dur': String(durationInFrames || 0) }, children),
+    }
+  ),
 };
 
 // Compile TypeScript runtime bundle once in memory (<150ms)
 const entryCode = `
   export * from './src/StudioVideo';
+  export * from './src/Root';
+  export * from './src/core/reviewHud';
   export * from './src/core/schemas';
   export * from './src/core/motion';
   export * from './src/core/icons';
@@ -422,4 +441,105 @@ test('3. P0/P1 Contract Regressions: clauseFocus -1, itemFocus 1D/2D, chart icon
   const badDot = runtime.validatePrimitiveSceneData('dot_matrix_stat', { statValue: '60%' });
   assert.equal(badDot.ok, false);
   assert.ok(badDot.issues[0].includes('statValue'));
+});
+
+test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic Sub-Pill & Diff Windows', () => {
+  // 4a. hasDistinctPhoneticTts ignores trailing punctuation / case-only diffs, catches brand respellings
+  assert.equal(runtime.hasDistinctPhoneticTts('为什么 90% 工具活不过首周？', '为什么 90% 工具活不过首周。'), false);
+  assert.equal(runtime.hasDistinctPhoneticTts('SaaS 变现漏斗', 'saas 变现漏斗，'), false);
+  assert.equal(runtime.hasDistinctPhoneticTts('像 Beehiiv 分成达 60%', '像 Beehive 分成达百分之六十，'), true);
+  assert.equal(runtime.hasDistinctPhoneticTts('支持 LnkFlow 短链', '支持 Link Flow 短链'), true);
+
+  const reviewPayload = makeTestPayload(
+    {
+      id: 'ch2_s3',
+      primitive: 'ranked_bars',
+      diffStatus: 'modified',
+      clauses: [
+        {
+          sceneId: 'ch2_s3',
+          clauseIndex: 0,
+          displayText: '普通中文无注音差异',
+          ttsText: '普通中文无注音差异，',
+          start: 0.0,
+          end: 1.5,
+          chars: [],
+        },
+        {
+          sceneId: 'ch2_s3',
+          clauseIndex: 1,
+          displayText: '像 Beehiiv 分成达 60%',
+          ttsText: '像 Beehive 分成达百分之六十。',
+          start: 1.7,
+          end: 3.8,
+          chars: [],
+        },
+      ],
+      data: {
+        items: [
+          { label: '联盟分成', value: '60%' },
+          { label: '自然搜索', value: '40%' },
+        ],
+      },
+    },
+    { chapterIndex: 2, totalChapters: 3, chapterStartOffsetSec: 65 }
+  );
+
+  // 4b. Master Export mode (previewHud default false): ZERO burn-in locator & ZERO TTS sub-pill & audio active
+  mockState = { frame: 60, fps: 30, width: 1920, height: 1080, durationInFrames: 160 };
+  const exportHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: reviewPayload })
+  );
+  assert.ok(!exportHtml.includes('句#2/2'), 'Export mode must NEVER leak preview burn-in clause locator');
+  assert.ok(!exportHtml.includes('TTS ·'), 'Export mode must NEVER leak TTS phonetic sub-pill');
+  assert.ok(exportHtml.includes('<audio'), 'Export mode must mount chapter audio');
+
+  // 4c. Preview mode on Clause 0 (no phonetic diff): shows burn-in locator + DIFF badge, hides TTS sub-pill
+  mockState = { frame: 15, fps: 30, width: 1920, height: 1080, durationInFrames: 160 };
+  const previewClause0Html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: reviewPayload, previewHud: true })
+  );
+  assert.ok(previewClause0Html.includes('DIFF'), 'Preview HUD must show DIFF badge on modified scene');
+  assert.ok(previewClause0Html.includes('Ch02'), 'Preview HUD must show chapter tag');
+  assert.ok(previewClause0Html.includes('ch2_s3'), 'Preview HUD must show exact sceneId');
+  assert.ok(previewClause0Html.includes('句#1/2'), 'Preview HUD must show 1-based clause index');
+  assert.ok(!previewClause0Html.includes('TTS ·'), 'Clause without phonetic diff must omit TTS sub-pill');
+
+  // 4d. Preview mode on Clause 1 (Beehiiv -> Beehive): shows BOTH burn-in locator AND TTS sub-pill
+  mockState = { frame: 60, fps: 30, width: 1920, height: 1080, durationInFrames: 160 };
+  const previewClause1Html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: reviewPayload, previewHud: true })
+  );
+  assert.ok(previewClause1Html.includes('句#2/2'), 'Preview HUD must advance to 句#2/2');
+  assert.ok(previewClause1Html.includes('TTS · 像 Beehive 分成达百分之六十。'), 'Preview HUD must render phonetic TTS sub-pill');
+
+  // 4e. muteAudio=true (used inside Storyboard tiles) suppresses <audio> mount
+  const mutedTileHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: reviewPayload, previewHud: false, muteAudio: true })
+  );
+  assert.ok(!mutedTileHtml.includes('<audio'), 'Storyboard tile muteAudio must suppress <audio> element');
+
+  // 4f. deriveDiffWindowsFromChapters coalesces adjacent changed scenes with +/-2s context & computeStoryboardSheetGeometry scales cols
+  const chForDiff = {
+    ...reviewPayload,
+    chapterDurationSec: 30,
+    scenes: [
+      { id: 's1', primitive: 'chapter_card', start: 0, end: 6, duration: 6, clauses: [], data: {}, diffStatus: 'unchanged' },
+      { id: 's2', primitive: 'ranked_bars', start: 6, end: 12, duration: 6, clauses: [], data: {}, diffStatus: 'modified' },
+      { id: 's3', primitive: 'flow_3node', start: 13, end: 18, duration: 5, clauses: [], data: {}, diffStatus: 'added' },
+      { id: 's4', primitive: 'matrix_compare', start: 24, end: 30, duration: 6, clauses: [], data: {}, diffStatus: 'modified' },
+    ],
+  };
+  const wins = runtime.deriveDiffWindowsFromChapters([chForDiff], 2.0);
+  assert.equal(wins.length, 2, 'Adjacent changed scenes (s2 & s3 within 2s context) must coalesce into 1 window while distant s4 forms window 2');
+  assert.deepEqual(wins[0].sceneIds, ['s2', 's3']);
+  assert.equal(wins[0].clipStartSec, 4.0);
+  assert.equal(wins[0].clipEndSec, 20.0);
+  assert.deepEqual(wins[1].sceneIds, ['s4']);
+  assert.equal(wins[1].clipStartSec, 22.0);
+  assert.equal(wins[1].clipEndSec, 30.0);
+
+  assert.equal(runtime.computeStoryboardSheetGeometry(1).cols, 1);
+  assert.equal(runtime.computeStoryboardSheetGeometry(6).cols, 3);
+  assert.equal(runtime.computeStoryboardSheetGeometry(24).cols, 4);
 });

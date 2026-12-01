@@ -62,6 +62,8 @@ export interface ClauseTiming {
 
 export type SceneDataPayload = Record<string, any>;
 
+export type SceneDiffStatus = 'added' | 'modified' | 'unchanged';
+
 export interface StudioScene<P extends PrimitiveType = PrimitiveType> {
   id: string;
   primitive: P;
@@ -70,6 +72,20 @@ export interface StudioScene<P extends PrimitiveType = PrimitiveType> {
   duration: number;
   clauses: ClauseTiming[];
   data: SceneDataPayload;
+  diffStatus?: SceneDiffStatus;
+}
+
+export interface DiffSceneWindow {
+  id: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  sceneIds: string[];
+  primitives: PrimitiveType[];
+  status: 'added' | 'modified';
+  clipStartSec: number; // chapter-relative start (includes pre-context)
+  clipEndSec: number; // chapter-relative end (includes post-context)
+  focusStartSec: number; // exact first changed scene start
+  focusEndSec: number; // exact last changed scene end
 }
 
 export interface ChapterRenderPayload {

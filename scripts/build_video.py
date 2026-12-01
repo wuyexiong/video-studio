@@ -159,6 +159,14 @@ from vstudio.exporter import (
     quantize_chapter_flex_weights,
     stage_scene_media_files,
 )
+from vstudio.preview_review import (
+    build_storyboard_still_cmd,
+    compute_and_apply_preview_diff,
+    compute_scene_content_hash,
+    has_distinct_phonetic_tts,
+    render_storyboard_sheet_jpg,
+    write_script_review_sheet,
+)
 
 __all__ = [
     "SKILL_ROOT",
@@ -266,6 +274,12 @@ __all__ = [
     "build_chapter_render_cache_key",
     "stage_scene_media_files",
     "build_remotion_render_cmd",
+    "has_distinct_phonetic_tts",
+    "compute_scene_content_hash",
+    "compute_and_apply_preview_diff",
+    "write_script_review_sheet",
+    "build_storyboard_still_cmd",
+    "render_storyboard_sheet_jpg",
     "main",
 ]
 

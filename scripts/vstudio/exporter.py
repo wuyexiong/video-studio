@@ -37,6 +37,7 @@ from .studio_daemon import (
     stage_preview_bundle,
     stop_project_studio,
 )
+from .preview_review import render_storyboard_sheet_jpg
 
 
 VALID_X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
@@ -389,6 +390,7 @@ def main():
     parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
     parser.add_argument("--no-open", action="store_true", help="Start Remotion Studio server without auto-opening a browser window")
     parser.add_argument("--verbose-render", action="store_true", help="Show verbose per-frame Remotion render logs instead of clean --log=error output")
+    parser.add_argument("--no-storyboard", action="store_true", help="Skip rendering the <slug>_storyboard_sheet.jpg all-scene grid during --dry-preview/--preview")
     parser.add_argument("--no-qa-sheet", action="store_true", help="Skip generating the post-export 2x3 QA contact sheet image")
     parser.add_argument("--force-render", action="store_true")
     args = parser.parse_args()
@@ -475,6 +477,17 @@ def main():
             fps=fps,
             mode_name="dry-preview",
         )
+        if not args.no_storyboard:
+            render_storyboard_sheet_jpg(
+                preview_props_path=preview_props_path,
+                public_root=public_root,
+                preview_key=preview_key,
+                out_dir=out_dir,
+                cache_dir=cache_dir,
+                slug=slug,
+                verbose_render=args.verbose_render,
+                force_render=args.force_render,
+            )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
             studio_props_path=studio_props_path,
@@ -548,6 +561,17 @@ def main():
             fps=fps,
             mode_name="preview",
         )
+        if not args.no_storyboard:
+            render_storyboard_sheet_jpg(
+                preview_props_path=preview_props_path,
+                public_root=public_root,
+                preview_key=preview_key,
+                out_dir=out_dir,
+                cache_dir=cache_dir,
+                slug=slug,
+                verbose_render=args.verbose_render,
+                force_render=args.force_render,
+            )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
             studio_props_path=studio_props_path,
