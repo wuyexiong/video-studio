@@ -39,7 +39,7 @@ flowchart LR
 
 ### 1. Prerequisites
 
-- **Node.js** `>= 20`
+- **Node.js** `>= 22` (`24 LTS` recommended)
 - **Python** `>= 3.10`
 - **FFmpeg** (`ffmpeg` in `PATH` or `/opt/homebrew/bin/ffmpeg`)
 - **Chrome / Chromium** (auto-detected across macOS, Linux, and Windows for 60fps web capture and Remotion rendering)
