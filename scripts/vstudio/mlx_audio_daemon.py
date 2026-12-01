@@ -392,9 +392,21 @@ def _probe_daemon_health(base_url: str, timeout: float = 0.4) -> dict | None:
 
 
 def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
+    p = int(port)
+    if p <= 0 or p > 65535:
+        return False
+    # 1. Non-intrusive bind check: fails immediately with EADDRINUSE on active listeners without polluting their accept queue
     try:
-        with socket.create_connection((host, int(port)), timeout=0.06):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, p))
+    except OSError:
+        return False
+    # 2. Guard against wildcard (0.0.0.0) listeners on BSD/macOS; TimeoutError means full accept backlog (NOT free)
+    try:
+        with socket.create_connection((host, p), timeout=0.06):
             return False
+    except TimeoutError:
+        return False
     except OSError:
         return True
 
@@ -413,7 +425,8 @@ def get_mlx_audio_daemon_status(
         u = str(st["url"]).rstrip("/")
         if u not in candidates:
             candidates.append(u)
-    for p in range(int(base_port), int(base_port) + MLX_PORT_SCAN_RANGE):
+    upper_port = min(65536, int(base_port) + MLX_PORT_SCAN_RANGE)
+    for p in range(int(base_port), upper_port):
         u = f"http://127.0.0.1:{p}"
         if u not in candidates:
             candidates.append(u)
@@ -490,65 +503,78 @@ def ensure_mlx_audio_daemon(
         if existing is not None:
             return str(existing["url"])
 
-        chosen_port: int | None = None
-        for p in range(int(base_port), int(base_port) + MLX_PORT_SCAN_RANGE):
-            if _is_port_free(p):
-                chosen_port = p
-                break
-        if chosen_port is None:
+        upper_port = min(65536, int(base_port) + MLX_PORT_SCAN_RANGE)
+        free_ports = [p for p in range(int(base_port), upper_port) if _is_port_free(p)]
+        if not free_ports:
             return None
+
+        # Fast-fail if OS sandbox blocks loopback client connections (avoids spawning unreachable background server)
+        try:
+            with socket.create_connection(("127.0.0.1", free_ports[0]), timeout=0.05):
+                pass
+        except PermissionError:
+            return None
+        except OSError:
+            pass
 
         scripts_dir = str(SKILL_ROOT / "scripts")
         env = dict(os.environ)
         prev_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{scripts_dir}{os.pathsep}{prev_pp}" if prev_pp else scripts_dir
-
-        cmd = [
-            sys.executable,
-            "-m",
-            "vstudio.mlx_audio_daemon",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(chosen_port),
-            "--idle-ttl",
-            str(idle_ttl_sec),
-        ]
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "ab") as log_f:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=log_f,
-                stderr=log_f,
-                env=env,
-                start_new_session=True,
-                close_fds=True,
-            )
 
-        url = f"http://127.0.0.1:{chosen_port}"
-        deadline = time.monotonic() + float(startup_timeout_sec)
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
+        for chosen_port in free_ports:
+            cmd = [
+                sys.executable,
+                "-c",
+                "from vstudio.mlx_audio_daemon import _main; _main()",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(chosen_port),
+                "--idle-ttl",
+                str(idle_ttl_sec),
+            ]
+            with open(log_path, "ab") as log_f:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_f,
+                    stderr=log_f,
+                    env=env,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+
+            url = f"http://127.0.0.1:{chosen_port}"
+            deadline = time.monotonic() + float(startup_timeout_sec)
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                health = _probe_daemon_health(url, timeout=0.25)
+                if health is not None:
+                    _write_daemon_state(
+                        {
+                            "service": SERVICE_NAME,
+                            "url": url,
+                            "port": chosen_port,
+                            "pid": proc.pid,
+                            "idle_ttl_sec": idle_ttl_sec,
+                            "started_at": round(time.time(), 2),
+                        },
+                        state_path=state_path,
+                    )
+                    print(
+                        f"[MLX Daemon] Warm Align/ASR service online at {url} (PID {proc.pid}, idle unload={int(idle_ttl_sec)}s)"
+                    )
+                    return url
+                time.sleep(0.1)
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
                 return None
-            health = _probe_daemon_health(url, timeout=0.25)
-            if health is not None:
-                _write_daemon_state(
-                    {
-                        "service": SERVICE_NAME,
-                        "url": url,
-                        "port": chosen_port,
-                        "pid": proc.pid,
-                        "idle_ttl_sec": idle_ttl_sec,
-                        "started_at": round(time.time(), 2),
-                    },
-                    state_path=state_path,
-                )
-                print(
-                    f"[MLX Daemon] Warm Align/ASR service online at {url} (PID {proc.pid}, idle unload={int(idle_ttl_sec)}s)"
-                )
-                return url
-            time.sleep(0.1)
         return None
 
 

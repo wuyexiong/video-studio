@@ -113,6 +113,19 @@ class TestMLXAudioDaemon(unittest.TestCase):
         with mock.patch.dict(os.environ, {"VSTUDIO_MLX_DAEMON": "1"}):
             self.assertTrue(daemon.is_mlx_daemon_enabled())
 
+        # Regression: Linux full TCP accept backlog causes create_connection to raise TimeoutError (an OSError subclass),
+        # which must NEVER be misclassified as a free port.
+        fake_sock = mock.MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        with mock.patch("socket.socket", return_value=fake_sock), mock.patch(
+            "socket.create_connection", side_effect=TimeoutError("SYN backlog full")
+        ):
+            self.assertFalse(daemon._is_port_free(9885))
+        with mock.patch("socket.socket", return_value=fake_sock), mock.patch(
+            "socket.create_connection", side_effect=ConnectionRefusedError("No listener")
+        ):
+            self.assertTrue(daemon._is_port_free(9885))
+
     def test_remote_client_transparent_local_fallback_and_lazy_runtime_wiring(self) -> None:
         # 1. _LazyTTSRuntime uses RemoteSTTEngineClient when daemon is available (no local model load!)
         with mock.patch.object(tts_synth, "ensure_mlx_audio_daemon", return_value="http://127.0.0.1:9885") as m_ens, mock.patch.object(
@@ -255,8 +268,14 @@ class TestMLXAudioDaemon(unittest.TestCase):
             busy_port = blocker.getsockname()[1]
             spawned_url: list[str] = []
             try:
-                if daemon._is_port_free(busy_port):
+                try:
+                    with socket.create_connection(("127.0.0.1", busy_port), timeout=0.2):
+                        pass
+                    accepted, _ = blocker.accept()
+                    accepted.close()
+                except PermissionError:
                     self.skipTest("Loopback connect probe blocked in sandboxed environment")
+                self.assertFalse(daemon._is_port_free(busy_port))
 
                 # 3 threads race from cold state simultaneously -> strictly 1 daemon spawned, shifted off busy_port!
                 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
