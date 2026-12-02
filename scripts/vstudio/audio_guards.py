@@ -348,6 +348,13 @@ def is_healthy_clause_audio(
         return False, f"silent_collapse(rms={rms:.4f},peak={peak:.4f})"
     if dur < min_expected_dur:
         return False, f"early_eos_truncation(dur={dur:.3f}s<min={min_expected_dur:.3f}s,units={n_units})"
+    if len(chars) >= 2:
+        spoken_chars = [c for c in chars if re.search(r"[\u4e00-\u9fffA-Za-z0-9]", str(c.get("text", "")))]
+        if len(spoken_chars) >= 2:
+            last_tok = spoken_chars[-1]
+            last_dur = float(last_tok["end"]) - float(last_tok["start"])
+            if last_dur < 0.04:
+                return False, f"tail_token_truncation(tok={last_tok.get('text', '')!r},dur={last_dur:.3f}s)"
     if len(chars) >= 4:
         nonzero = sum(1 for c in chars if (float(c["end"]) - float(c["start"])) > 0.005)
         if len(chars) >= 6 and nonzero < len(chars) * 0.35:

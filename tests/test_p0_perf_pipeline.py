@@ -480,6 +480,163 @@ class TestP0PerformancePipeline(unittest.TestCase):
             self.assertIsNotNone(res_b_cached)
             self.assertEqual(len(res_b_cached), 3)
 
+    def test_tail_token_truncation_guard_and_group_partial_salvage(self) -> None:
+        sr = 48000
+        t = np.linspace(0.0, 1.6, int(1.6 * sr), endpoint=False, dtype=np.float32)
+        wav = (0.22 * np.sin(2.0 * np.pi * 240.0 * t)).astype(np.float32)
+
+        # 1. Exact regression: zero-duration final spoken char ('纸': 1.52..1.52) is rejected
+        clipped_chars = [
+            {"text": "直", "start": 0.00, "end": 0.24},
+            {"text": "接", "start": 0.24, "end": 0.48},
+            {"text": "捅", "start": 0.48, "end": 0.64},
+            {"text": "破", "start": 0.64, "end": 0.80},
+            {"text": "了", "start": 0.80, "end": 0.96},
+            {"text": "这", "start": 0.96, "end": 1.04},
+            {"text": "层", "start": 1.04, "end": 1.20},
+            {"text": "窗", "start": 1.20, "end": 1.44},
+            {"text": "户", "start": 1.44, "end": 1.52},
+            {"text": "纸", "start": 1.52, "end": 1.52},
+        ]
+        ok_clip, reason_clip = audio_guards.is_healthy_clause_audio(
+            wav, sr, clipped_chars, n_units=10, expected_text="直接捅破了这层窗户纸。"
+        )
+        self.assertFalse(ok_clip)
+        self.assertIn("tail_token_truncation", reason_clip)
+        self.assertIn("'纸'", reason_clip)
+
+        # Trailing punctuation token must not mask a clipped final spoken char
+        ok_punct, reason_punct = audio_guards.is_healthy_clause_audio(
+            wav,
+            sr,
+            clipped_chars + [{"text": "。", "start": 1.52, "end": 1.56}],
+            n_units=10,
+            expected_text="直接捅破了这层窗户纸。",
+        )
+        self.assertFalse(ok_punct)
+        self.assertIn("tail_token_truncation", reason_punct)
+
+        # 2. Healthy 80ms frame-quantized final char passes cleanly (zero false positives)
+        healthy_chars = clipped_chars[:-1] + [{"text": "纸", "start": 1.44, "end": 1.52}]
+        ok_good, reason_good = audio_guards.is_healthy_clause_audio(
+            wav, sr, healthy_chars, n_units=10, expected_text="直接捅破了这层窗户纸。"
+        )
+        self.assertTrue(ok_good, reason_good)
+
+        # 3. End-to-end group partial-salvage: Pass 1 rejects collapsed tail char in clause #0 without Whisper,
+        # preserves healthy sibling clause #1, and re-synthesizes ONLY clause #0 via synth_and_align_clause
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            cache_dir = td_p / "cache"
+            cache_dir.mkdir()
+            ref_chat = td_p / "ref_chat.wav"
+            ref_chat.write_bytes(b"RIFF")
+            reg = {
+                "default_voice": "host",
+                "voices": {
+                    "host": {
+                        "gpt_weights": "g.ckpt",
+                        "sovits_weights": "s.pth",
+                        "default_preset": "chat",
+                        "presets": {
+                            "chat": {"ref_audio_path": str(ref_chat), "prompt_text": "你好", "prompt_lang": "zh"},
+                        },
+                    }
+                },
+            }
+            texts = ["直接捅破了这层窗户纸。", "作者放了个狠判断，"]
+            wav_bytes = _make_wav_bytes(dur_sec=3.6, sr=32000)
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+                def read(self):
+                    return wav_bytes
+
+            class _TailClippedGroupAligner:
+                def align(self, _path, _text, language="Chinese"):
+                    c0 = [
+                        {"text": "直", "start": 0.10, "end": 0.28},
+                        {"text": "接", "start": 0.28, "end": 0.46},
+                        {"text": "捅", "start": 0.46, "end": 0.62},
+                        {"text": "破", "start": 0.62, "end": 0.78},
+                        {"text": "了", "start": 0.78, "end": 0.94},
+                        {"text": "这", "start": 0.94, "end": 1.06},
+                        {"text": "层", "start": 1.06, "end": 1.22},
+                        {"text": "窗", "start": 1.22, "end": 1.40},
+                        {"text": "户", "start": 1.40, "end": 1.52},
+                        {"text": "纸", "start": 1.52, "end": 1.52},  # collapsed tail char!
+                    ]
+                    c1 = [
+                        {"text": ch, "start": 1.80 + i * 0.18, "end": 1.80 + (i + 1) * 0.18}
+                        for i, ch in enumerate("作者放了个狠判断")
+                    ]
+                    return _FakeAlignRes(c0 + c1)
+
+            repaired_texts: list[str] = []
+            repaired_wav = cache_dir / "clause_repaired_0.wav"
+            sf.write(str(repaired_wav), wav, sr, subtype="PCM_16")
+            repaired_chars = [
+                {"text": ch, "start": i * 0.14, "end": (i + 1) * 0.14}
+                for i, ch in enumerate("直接捅破了这层窗户纸")
+            ]
+
+            def fake_single_repair(raw_t, *_a, **_kw):
+                repaired_texts.append(raw_t)
+                return repaired_wav, 1.6, repaired_chars, "host", "chat"
+
+            with mock.patch.object(tts_synth, "tts_server_lock", side_effect=lambda: mock.MagicMock()), mock.patch.object(
+                tts_synth, "ensure_voice_weights_on_server"
+            ), mock.patch.object(tts_synth.NO_PROXY_OPENER, "open", return_value=_FakeResp()), mock.patch.object(
+                tts_synth, "synth_and_align_clause", side_effect=fake_single_repair
+            ):
+                res = tts_synth.synth_and_align_group(
+                    texts,
+                    preset="chat",
+                    speed=1.08,
+                    cache_dir=cache_dir,
+                    aligner=_TailClippedGroupAligner(),
+                    voice="host",
+                    reg=reg,
+                    asr_engine=None,
+                )
+
+            self.assertIsNotNone(res)
+            self.assertEqual(len(res), 2)
+            self.assertEqual(repaired_texts, ["直接捅破了这层窗户纸。"])
+            self.assertEqual(res[0][0], repaired_wav)
+            self.assertTrue(res[1][0].name.startswith("group_"))
+
+            # 4. Stale cached group containing a collapsed tail char must be invalidated on reload
+            g_meta_files = list(cache_dir.glob("group_*.json"))
+            self.assertEqual(len(g_meta_files), 1)
+            stale_meta = json.loads(g_meta_files[0].read_text(encoding="utf-8"))
+            stale_meta["items"][0]["chars"][-1]["end"] = stale_meta["items"][0]["chars"][-1]["start"]
+            g_meta_files[0].write_text(json.dumps(stale_meta, ensure_ascii=False), encoding="utf-8")
+
+            repaired_texts.clear()
+            with mock.patch.object(tts_synth, "tts_server_lock", side_effect=lambda: mock.MagicMock()), mock.patch.object(
+                tts_synth, "ensure_voice_weights_on_server"
+            ), mock.patch.object(tts_synth.NO_PROXY_OPENER, "open", return_value=_FakeResp()), mock.patch.object(
+                tts_synth, "synth_and_align_clause", side_effect=fake_single_repair
+            ):
+                res_healed = tts_synth.synth_and_align_group(
+                    texts,
+                    preset="chat",
+                    speed=1.08,
+                    cache_dir=cache_dir,
+                    aligner=_TailClippedGroupAligner(),
+                    voice="host",
+                    reg=reg,
+                    asr_engine=None,
+                )
+            self.assertIsNotNone(res_healed)
+            self.assertEqual(repaired_texts, ["直接捅破了这层窗户纸。"], "Stale tail-clipped group cache must self-heal")
+
     def test_real_capture_web_pipe_streaming_and_static_frame_reuse(self) -> None:
         if not vstudio.CHROME_PATH or not Path(vstudio.CHROME_PATH).is_file():
             self.skipTest("Local Chrome executable not found")

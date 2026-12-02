@@ -134,7 +134,7 @@ _ZH_QUANTIFIER_PATTERN = (
     r"亿|万|千|百|"
     r"次|遍|回|趟|番|倍|折|成|"
     r"个|位|名|人|家|户|店|所|座|"
-    r"条|篇|章|节|幕|集|期|季|部|本|页(?!面)|行|列|字|词|句|段|封|则|道|项|例|起|笔|单|款|种|类|样|套|批|组|群|队|轮|波|步|招|关|层|级|档|代|届|场|首|幅|帧|"
+    r"条|篇|章|节|幕|集|期|季|部|本|页(?!面)|行|列|字|词|句|段|封|则|道|项|例|起|笔|单|款|种|类|样|套|批|组|群|队|轮|波|步|招|关|层|级|档|代|届|场|首|幅|帧|份|堂|门|顿|宗|"
     r"张|片|块|颗|粒|只|支|根|把|件|台|架|辆|艘|枚|顶|双|对|杯|碗|盘|盒|瓶|罐|包|袋|栋|间|"
     r"秒|天|周|岁|克|斤|两|吨|米|升|度|元|角|毛|"
     r"点(?!\d)|分(?!辨|析|布|支)|年"
@@ -228,13 +228,82 @@ def verbalize_zh_cardinal(num_str: str, colloquial_liang: bool = True) -> str:
     return neg + "".join(out)
 
 
+_ZH_CODE_BEFORE_RE = re.compile(
+    r"(?:报错|错误码|错误|状态码|返回码|响应码|返回|端口号|端口|编号|代码|型号|代号|尾号|区号|邮编|房间号|房号|"
+    r"工号|学号|密码|验证码|口令|热线|专线|拨打|致电|股票|基金|航班|车次|"
+    r"[京沪粤浙苏川渝鲁鄂湘皖闽黑吉辽晋冀豫赣陕甘青琼贵云桂蒙宁新藏津])\s*$"
+)
+
+_ZH_CODE_AFTER_RE = re.compile(
+    r"^\s*(?:端口号|端口|页面|错误码|错误|报错|异常|状态码|响应码|返回码|编号|"
+    r"号楼|号门|号口|号位|号线|号院|号|房间|房号|室|路公交|区号|邮编|热线|专线|"
+    r"尾号|工号|学号|单号|货号|型号|版本|版|代号|代码|通道|频道|进制)"
+)
+
+_ZH_YEAR_PREP_RE = re.compile(r"(?:早在|直到|截至|回到|进入|到了|于|(?<![存留剩攒])在)\s*$")
+
+_TECH_CODE_PREFIX_WORDS = {
+    "HTTP", "HTTPS", "ERR", "ERROR", "PORT", "CODE", "RFC", "ISO", "IEEE",
+    "UTF", "SHA", "MD", "RTX", "GTX", "RX", "NO", "NUM", "ID", "TCP", "UDP",
+}
+
+_HOTLINE_NUMS = {"110", "119", "120", "122", "12345", "12315"}
+_HTTP_STATUS_CODES = {"400", "401", "403", "404", "429", "500", "502", "503", "504"}
+
+
+def _is_exempt_code_number(text: str, start: int, end: int, num_s: str) -> bool:
+    """True when a bare Arabic number in Chinese prose should stay digit-by-digit (port, HTTP code, version, ID)."""
+    # Zero-padded identifiers (007, 010, 007921) — decimals like 0.5 are NOT exempt
+    if len(num_s) >= 2 and num_s.startswith("0") and "." not in num_s:
+        return True
+    # 11-digit Chinese mobile phone numbers or 12+ digit long IDs
+    if "." not in num_s and (len(num_s) >= 12 or (len(num_s) == 11 and num_s[0] == "1" and num_s[1] in "3456789")):
+        return True
+
+    left_ctx = text[:start]
+    right_ctx = text[end:]
+
+    # Explicit identifier / port / HTTP status / hotline context before or after
+    if _ZH_CODE_BEFORE_RE.search(left_ctx) or _ZH_CODE_AFTER_RE.search(right_ctx):
+        return True
+    if num_s in _HOTLINE_NUMS and re.search(r"(?:打|拨|叫|报)\s*$", left_ctx):
+        return True
+    if num_s in _HTTP_STATUS_CODES and re.match(r"^\s*(?:了|的(?=[页报错状]))", right_ctx):
+        return True
+
+    # Preceded by an English model/software/tech word + space ('Claude Opus 4.6', 'Python 3.12', 'iOS 18', 'RTX 4090')
+    m_en = re.search(r"([A-Za-z][A-Za-z0-9]*)\s+$", left_ctx)
+    if m_en:
+        prev_word = m_en.group(1)
+        if prev_word.upper() in _TECH_CODE_PREFIX_WORDS:
+            return True
+        if "." in num_s:
+            return True
+        if num_s.isdigit() and int(num_s) < 100:
+            return True
+
+    return False
+
+
 def _verbalize_zh_quantified_numbers(t: str) -> str:
     """
-    Pre-verbalize Chinese quantified cardinals, percentages, ordinals, and calendar years BEFORE
-    GPT-SoVITS's LangSegmenter / RE_DEFAULT_NUM can misread 3+ digit quantities ('200 次' -> '二零零次',
-    '1920乘1080' -> '幺九二零乘幺零八零') or split kanji + digits ('融完 2200 万') into Japanese.
+    Universal Mandarin number verbalizer (default-cardinal + code/version blacklist):
+    Pre-verbalizes calendar years, percentages, ordinals, quantified & bare ranges, approximate counts,
+    and standalone Chinese cardinals BEFORE GPT-SoVITS's LangSegmenter / RE_DEFAULT_NUM can misread
+    3+ digit numbers digit-by-digit ('31000 粉丝' -> '三一零零零粉丝', '500 订阅' -> '五零零订阅'),
+    while explicitly exempting ports, HTTP status codes, IDs, model versions, ratios, and timestamps.
     """
-    # 1. Calendar years (1900-2099 年) -> digit-by-digit ('2026 年' -> '二零二六年', '1960 年代' -> '一九六零年代')
+    # 1. Calendar year ranges & calendar years ('2022~2026 年' -> '二零二二到二零二六年', '2026 年' -> '二零二六年')
+    t = re.sub(
+        r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9._:/\-])((?:19|20)\d{2})\s*[~～\-—至到]\s*((?:19|20)\d{2})\s*年(?:\s+(?=[\u4e00-\u9fff]))?",
+        lambda m: (
+            "".join(_ZH_DIGITS[int(c)] for c in m.group(1))
+            + "到"
+            + "".join(_ZH_DIGITS[int(c)] for c in m.group(2))
+            + "年"
+        ),
+        t,
+    )
     t = re.sub(
         r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9.])((?:19|20)\d{2})\s*年(?:\s+(?=[\u4e00-\u9fff]))?",
         lambda m: "".join(_ZH_DIGITS[int(c)] for c in m.group(1)) + "年",
@@ -285,6 +354,52 @@ def _verbalize_zh_quantified_numbers(t: str) -> str:
         _rep_quant,
         t,
     )
+    # 6. Approximate counts before any CJK noun ('31000 多粉丝' -> '三万一千多粉丝', '500+ 订阅' -> '五百多订阅')
+    t = re.sub(
+        r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9.-])(\d+(?:\.\d+)?)\s*(?:([多余])|\+)\s*(?=[\u4e00-\u9fff])",
+        lambda m: f"{verbalize_zh_cardinal(m.group(1), colloquial_liang=True)}{m.group(2) or '多'}",
+        t,
+    )
+    # 7. Trailing '+' approximate counts ('涨到 30000+' -> '涨到三万多')
+    t = re.sub(
+        r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9.-])(\d+(?:\.\d+)?)\s*\+(?=\s*(?:[，,。！？；：]|$))",
+        lambda m: f"{verbalize_zh_cardinal(m.group(1), colloquial_liang=True)}多",
+        t,
+    )
+    # 8. Bare numeric ranges without explicit quantifiers ('200~500 粉丝' -> '两百到五百粉丝', '2022 到 2026' -> '二零二二到二零二六')
+    def _rep_bare_range(m: re.Match) -> str:
+        a, b = m.group(1), m.group(2)
+        if _is_exempt_code_number(t, m.start(1), m.end(1), a) or _is_exempt_code_number(t, m.start(2), m.end(2), b):
+            return m.group(0)
+        if re.fullmatch(r"(?:19|20)\d{2}", a) and re.fullmatch(r"(?:19|20)\d{2}", b):
+            return "".join(_ZH_DIGITS[int(c)] for c in a) + "到" + "".join(_ZH_DIGITS[int(c)] for c in b)
+        return (
+            f"{verbalize_zh_cardinal(a, colloquial_liang=(float(a) >= 100))}"
+            f"到{verbalize_zh_cardinal(b, colloquial_liang=(float(b) >= 100))}"
+        )
+
+    t = re.sub(
+        r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9._:/\-])(\d+(?:\.\d+)?)\s*[~～\-—至到]\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9._:/\-])(?:\s+(?=[\u4e00-\u9fff]))?",
+        _rep_bare_range,
+        t,
+    )
+    # 9. Universal default-cardinal fallback for any remaining standalone Chinese-context number
+    #    ('31000 粉丝' -> '三万一千粉丝', '一共 500 订阅' -> '一共五百订阅', '涨到 12500' -> '涨到一万两千五百'),
+    #    skipping blacklisted code/port/HTTP/version/ID contexts.
+    def _rep_bare_num(m: re.Match) -> str:
+        num_s = m.group(1)
+        if _is_exempt_code_number(t, m.start(1), m.end(1), num_s):
+            return m.group(0)
+        # Bare calendar year right after temporal preposition ('在 2025 实现突破' -> '在二零二五实现突破')
+        if re.fullmatch(r"(?:19|20)\d{2}", num_s) and _ZH_YEAR_PREP_RE.search(t[: m.start(1)]):
+            return "".join(_ZH_DIGITS[int(c)] for c in num_s)
+        return verbalize_zh_cardinal(num_s, colloquial_liang=(float(num_s) >= 100))
+
+    t = re.sub(
+        r"(?:(?<=[\u4e00-\u9fff])\s+)?(?<![A-Za-z0-9._:/\-])(\d+(?:\.\d+)?)(?![A-Za-z0-9._:/\-])(?:\s+(?=[\u4e00-\u9fff]))?",
+        _rep_bare_num,
+        t,
+    )
     return t
 
 
@@ -310,7 +425,7 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     t = raw.strip()
     if not t:
         return t
-    # 1. Remove thousand commas inside numbers: 1,000,000 -> 1000000
+    # 1. Strip thousand commas inside numbers: 1,000,000 -> 1000000
     while re.search(r"(\d),(\d{3})(?!\d)", t):
         t = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", t)
 

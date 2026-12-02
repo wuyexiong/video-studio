@@ -101,6 +101,40 @@ class TestBuildVideoUnit(unittest.TestCase):
             bv.normalize_tts_text("2026 年发布 v2 版，常驻 L1 层，报错 404 页面与 3310 端口。", lang="zh"),
             "二零二六年发布 V 2 版，常驻 L 1 层，报错 404 页面与 3310 端口。",
         )
+        # Universal default-cardinal + code/version blacklist: arbitrary nouns without commas or quantifiers,
+        # bare numeric ranges, decimals, and year prepositions vs exempt ports/HTTP/versions/IDs/hotlines/ratios
+        self.assertEqual(
+            bv.normalize_tts_text("31,000 多粉丝全靠极少数爆款带来。", lang="zh"),
+            "三万一千多粉丝全靠极少数爆款带来。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("31,000 粉丝加上 500+ 订阅，月活涨到 12,500，总曝光破 30,000+。", lang="zh"),
+            "三万一千粉丝加上五百多订阅，月活涨到一万两千五百，总曝光破三万多。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("涨到 31000 粉丝，一共 500 订阅，卖了 300 份，涨到 2000 左右。", lang="zh"),
+            "涨到三万一千粉丝，一共五百订阅，卖了三百份，涨到两千左右。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("200~500 粉丝，从 1000 到 3000 读者，得分 9.8，1 比 2 变成 200。", lang="zh"),
+            "两百到五百粉丝，从一千到三千读者，得分九点八，一比二变成两百。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("从 2022 到 2026 年，模型在 2025 实现突破，早在 2022 还未普及。", lang="zh"),
+            "从二零二二到二零二六年，模型在二零二五实现突破，早在二零二二还未普及。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("今年 Claude Opus 4.6 和 Python 3.12 跑在 RTX 4090 上。", lang="zh"),
+            "今年 Claude Opus 4.6 和 Python 3.12 跑在 RTX 4090 上。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("接口直接 502 了，返回 503，验证码 007921，拨打 12345，打 110，手机 13800138000。", lang="zh"),
+            "接口直接 502 了，返回 503，验证码 007921，拨打 12345，打 110，手机 13800138000。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("比例 16:9，时间戳 04:38，地址 127.0.0.1，版本 3.11.2。", lang="zh"),
+            "比例 16:9，时间戳 04:38，地址 127.0.0.1，版本 3.11.2。",
+        )
 
     def test_coherent_scene_clause_grouping_and_join(self) -> None:
         joined = bv._join_group_clauses(

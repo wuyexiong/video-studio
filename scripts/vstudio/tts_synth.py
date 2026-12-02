@@ -610,9 +610,10 @@ def synth_and_align_group(
 
         boundaries = [max(0.0, min(float(buckets[0][0]["start"]), ac_on_g) - 0.050)]
         for k in range(len(buckets) - 1):
+            prev_st = float(buckets[k][-1]["start"])
             prev_ed = float(buckets[k][-1]["end"])
             next_st = float(buckets[k + 1][0]["start"])
-            lo_s = max(0.0, prev_ed - 0.012)
+            lo_s = max(0.0, max(prev_st, prev_ed - 0.012))
             hi_s = min(total_sec, max(prev_ed + 0.025, next_st + 0.012))
             i_lo = int(lo_s * sr)
             i_hi = max(i_lo + win_5ms, int(hi_s * sr))
