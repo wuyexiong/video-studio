@@ -197,6 +197,7 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
 
 
 _KNOWN_EN_VOCAB_CACHE: set[str] | None = None
+_KNOWN_EN_VOCAB_REASON: str = ""
 
 
 _WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
@@ -204,6 +205,8 @@ _WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
     "anthropic": ("anthropic", "antropic", "entropic"),
     "google": ("google", "谷歌"),
     "apple": ("apple", "苹果"),
+    "mister": ("mister", "mr", "mrbeast"),
+    "doctor": ("doctor", "dr"),
     "saas": ("saas", "sas"),
     "paas": ("paas", "pas"),
     "iaas": ("iaas", "ias"),
@@ -215,7 +218,7 @@ _WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
 
 def _get_known_english_vocab() -> set[str]:
     """Lazily load CMUdict + engdict-hot.rep + namedict + built-in tech vocab for OOV pronunciation linting."""
-    global _KNOWN_EN_VOCAB_CACHE
+    global _KNOWN_EN_VOCAB_CACHE, _KNOWN_EN_VOCAB_REASON
     if _KNOWN_EN_VOCAB_CACHE is not None:
         return _KNOWN_EN_VOCAB_CACHE
 
@@ -223,34 +226,50 @@ def _get_known_english_vocab() -> set[str]:
     pkl_p = gsv_text_dir / "engdict_cache.pickle"
     loaded_cmudict = False
     vocab: set[str] = set()
-    if pkl_p.is_file():
-        try:
-            with open(pkl_p, "rb") as pf:
-                data = pickle.load(pf)
-            if isinstance(data, dict) and data:
-                vocab.update(str(k).lower() for k in data.keys())
-                loaded_cmudict = True
-        except Exception:
-            pass
+    fail_reason = ""
+    try:
+        with open(pkl_p, "rb") as pf:
+            data = pickle.load(pf)
+        if isinstance(data, dict) and data:
+            vocab.update(str(k).lower() for k in data.keys())
+            loaded_cmudict = True
+        else:
+            fail_reason = f"CMUdict cache at {pkl_p} is empty or invalid"
+    except PermissionError:
+        fail_reason = f"Permission denied reading CMUdict at {pkl_p} (likely blocked by sandbox)"
+    except FileNotFoundError:
+        fail_reason = f"CMUdict cache not found at {pkl_p}"
+    except Exception as exc:
+        fail_reason = f"Failed to load CMUdict at {pkl_p} ({exc})"
+
     if not loaded_cmudict:
         _KNOWN_EN_VOCAB_CACHE = set()
+        _KNOWN_EN_VOCAB_REASON = fail_reason
         return _KNOWN_EN_VOCAB_CACHE
 
     vocab.update(w.lower() for w in _LETTER_ACRONYMS)
     vocab.update(_HOT_WHOLE_WORDS)
     vocab.update(w.lower() for w in _PRESERVE_EXACT_CASE)
     hot_p = gsv_text_dir / "engdict-hot.rep"
-    if hot_p.is_file():
-        try:
-            for line in hot_p.read_text(encoding="utf-8", errors="ignore").splitlines():
-                parts = line.strip().split()
-                if parts:
-                    vocab.add(parts[0].lower())
-        except Exception:
-            pass
+    try:
+        for line in hot_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.strip().split()
+            if parts:
+                vocab.add(parts[0].lower())
+    except OSError:
+        pass
 
     _KNOWN_EN_VOCAB_CACHE = vocab
+    _KNOWN_EN_VOCAB_REASON = ""
     return vocab
+
+
+def get_english_vocab_diagnostic() -> str | None:
+    """Return a human-readable diagnostic when English OOV CMUdict loading was skipped, or None if loaded."""
+    vocab = _get_known_english_vocab()
+    if vocab:
+        return None
+    return _KNOWN_EN_VOCAB_REASON or f"CMUdict cache unavailable under {VOICE_CLONE_ROOT}"
 
 
 def _is_known_english_word(word: str, vocab: set[str]) -> bool:
@@ -315,8 +334,14 @@ def audit_bilingual_prosody(sc_id: str, tts_text: str, disp_text: str) -> list[s
     return warns
 
 
-def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | None = None) -> list[str]:
+def lint_project(
+    proj: dict,
+    strict_sync: bool = False,
+    voice_override: str | None = None,
+    warn_missing_oov_dict: bool = False,
+) -> list[str]:
     warnings = []
+    has_any_en_clause = False
     normalize_project_clauses(proj)
     chapters = proj.get("chapters", [])
     if not chapters:
@@ -398,5 +423,14 @@ def lint_project(proj: dict, strict_sync: bool = False, voice_override: str | No
                     if strict_sync:
                         raise ValueError(msg)
                     warnings.append(msg)
+                if re.search(r"[A-Za-z]", tts):
+                    has_any_en_clause = True
                 warnings.extend(audit_bilingual_prosody(str(sc.get("id")), tts, disp))
+    if warn_missing_oov_dict and has_any_en_clause:
+        oov_diag = get_english_vocab_diagnostic()
+        if oov_diag:
+            warnings.append(
+                f"[OOV Audit Skipped] {oov_diag}; English OOV pronunciation check was skipped "
+                f"(grant VoiceClone read access or set VSTUDIO_VOICE_ROOT to enable)."
+            )
     return warnings

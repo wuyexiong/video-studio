@@ -266,7 +266,10 @@ def _verify_english_tokens_in_asr(expected_text: str, heard_text: str) -> tuple[
             continue
         # 3. Known bilingual Whisper homophones / Chinese equivalents
         aliases = _WHISPER_EN_EQUIVALENTS.get(tl, (tl,))
-        if any((al in heard_low or al in heard_joined) for al in aliases):
+        if any(
+            (al in heard_words) if (len(al) <= 2 and al.isascii()) else (al in heard_low or al in heard_joined)
+            for al in aliases
+        ):
             continue
         # 4. Short 2-3 letter acronyms (API, SDK, CLI, MCP, PR, UI)
         if len(tl) <= 3:

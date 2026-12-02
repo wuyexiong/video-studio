@@ -89,7 +89,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
 ### Multi-Voice & Preset Rules (`voices/registry.json`)
 - **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
 - **Presets**:
-  - `"chat"` (Default): Calibrated conversational explainer tone (`-19.28dBFS / >2kHz=0.0173`) paired with hybrid coherent `cut0` prosody (pure-Chinese clauses group smoothly; bilingual clauses isolate with Whisper English verification + automatic Layer-4 `"mix"` fallback). Keep `"chat"` consistent across scenes!
+  - `"chat"` (Default): Calibrated conversational explainer tone (`-19.28dBFS / >2kHz=0.0173`) paired with coherent bilingual `cut0` prosody (groups contiguous Chinese and normal bilingual clauses seamlessly, verified by whole-group Whisper English checks + per-clause partial-salvage & Layer-4 `"mix"` fallback). Keep `"chat"` consistent across scenes!
   - `"mix"`: Crisp bilingual CJK + English explanation.
   - `"zh"`: Deep pure-Chinese narrative voice (optional for macro openings/closings).
   - `"en"`: Pure English narration (`text_lang: "en"`).

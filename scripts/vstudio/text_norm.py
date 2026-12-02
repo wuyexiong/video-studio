@@ -469,7 +469,10 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
         # Verbalize quantified Chinese numbers so GPT-SoVITS never falls back to digit-by-digit RE_DEFAULT_NUM ('二零零')
         t = _verbalize_zh_quantified_numbers(t)
 
-    # 3. Dotted JS frameworks, code/binary files, & SaaS product domains
+    # 3. Title-case honorifics (Mr./Dr. -> Mister/Doctor, keeping all-caps MR/DR acronyms intact),
+    #    dotted JS frameworks, code/binary files, & SaaS product domains
+    t = re.sub(r"(?<![A-Za-z])Mr\.(?=\s*[\u4e00-\u9fffA-Za-z])", "Mister ", t)
+    t = re.sub(r"(?<![A-Za-z])Dr\.(?=\s*[\u4e00-\u9fffA-Za-z])", "Doctor ", t)
     t = re.sub(r"(?<![A-Za-z0-9])(Next|Node|Vue|Three)\.js(?![A-Za-z0-9])", lambda m: f"{m.group(1).lower()}js", t, flags=re.IGNORECASE)
 
     dot_word = "dot" if lang == "en" else "点"
@@ -520,6 +523,10 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
         return f"{m.group(1)} {m.group(2)}"
 
     t = re.sub(r"([A-Za-z][a-z]{1,})([A-Z][A-Za-z0-9]+)", _split_camel, t)
+    # Expand bare title-case honorifics after CamelCase split ('MrBeast' / 'Mr Beast' -> 'Mister Beast',
+    # 'Dr Smith' -> 'Doctor Smith') without touching all-caps initialisms ('MR', 'DR')
+    t = re.sub(r"(?<![A-Za-z])Mr(?=\s+(?:[A-Z][A-Za-z0-9]*|[\u4e00-\u9fff]))", "Mister", t)
+    t = re.sub(r"(?<![A-Za-z])Dr(?=\s+(?:[A-Z][A-Za-z0-9]*|[\u4e00-\u9fff]))", "Doctor", t)
 
     # Convert remaining ALL-CAPS pronounceable words / hot-dict brands (e.g. JSON, SAAS, PLAUD, README) to lowercase
     # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, KV, MB, GB)

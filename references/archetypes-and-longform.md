@@ -23,7 +23,7 @@
    - Never reuse the same cold-open primitive mechanically; match `ch1_s1` to the sharpest hook (`dot_matrix_stat`, `live_web_showcase`, `evidence_clip`, `persona_quote`, `focus_hud_demo`, or `chapter_card`).
    - Open Chapter 2+ with a high-whitespace `chapter_card`, `persona_quote`, or `evidence_clip` posing a conversational question, paired with `chapter_tail_pause_ms: 600` on the preceding chapter.
 2. **Consistent `"chat"` Voice Flow (Zero Per-Clause Preset Ping-Pong)**:
-   - Keep `"default_preset": "chat"` consistent across chapters so speaker timbre and pitch stay 100% unified like a real podcast host (`build_video.py` automatically groups pure-Chinese clauses into smooth `cut0` passes and isolates bilingual clauses with Whisper English verification + automatic Layer-4 `"mix"` fallback).
+   - Keep `"default_preset": "chat"` consistent across chapters so speaker timbre and pitch stay 100% unified like a real podcast host (`build_video.py` groups contiguous Chinese and normal bilingual clauses into smooth `cut0` passes, verified by whole-group Whisper English checks + per-clause partial-salvage & Layer-4 `"mix"` fallback).
 3. **Multi-Clip Capture Pool**:
    - For `5+` minute videos, define `3 ~ 5` distinct `4.5s` entries in `captures[]` targeting different URLs or page sections (Hero, Pricing slider, Docs diagram, GitHub Issues) rather than replaying one clip.
 

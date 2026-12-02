@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -309,7 +310,11 @@ class TestP0PerformancePipeline(unittest.TestCase):
                         "default_preset": "chat",
                         "presets": {
                             "chat": {"ref_audio_path": str(ref_chat), "prompt_text": "你好", "prompt_lang": "zh"},
-                            "mix": {"ref_audio_path": str(ref_mix), "prompt_text": "Hello 你好", "prompt_lang": "zh"},
+                            "mix": {
+                                "ref_audio_path": str(ref_mix),
+                                "prompt_text": "做海外 SaaS 产品的时候，我一般会先写好一个 Landing Page。",
+                                "prompt_lang": "zh",
+                            },
                         },
                     }
                 },
@@ -317,6 +322,8 @@ class TestP0PerformancePipeline(unittest.TestCase):
 
             wav_bytes = _make_wav_bytes(dur_sec=1.6, sr=32000)
             requested_refs: list[str] = []
+            requested_texts: list[str] = []
+            requested_prompts: list[str] = []
 
             class _FakeResp:
                 def __enter__(self):
@@ -331,6 +338,8 @@ class TestP0PerformancePipeline(unittest.TestCase):
             def fake_open(req, timeout=180):
                 body = json.loads(req.data.decode("utf-8"))
                 requested_refs.append(Path(body["ref_audio_path"]).name)
+                requested_texts.append(body["text"])
+                requested_prompts.append(body["prompt_text"])
                 return _FakeResp()
 
             class _FakeAligner:
@@ -341,10 +350,12 @@ class TestP0PerformancePipeline(unittest.TestCase):
                     )
 
             asr_turn = {"n": 0}
+            seen_asr_langs: list[str | None] = []
 
             class _FakeAsr:
                 def transcribe(self, _path, language=None):
                     asr_turn["n"] += 1
+                    seen_asr_langs.append(language)
                     if asr_turn["n"] == 1:
                         return _FakeAsrRes("用他跑完全部测试")  # slurred Claude -> triggers en_mispronounced
                     return _FakeAsrRes("用 Claude 跑完全部测试")
@@ -368,6 +379,11 @@ class TestP0PerformancePipeline(unittest.TestCase):
             self.assertEqual(preset, "chat")
             # Attempt 1 used chat -> en_mispronounced -> Attempt 2 jumped IMMEDIATELY to mix (2 calls total, not 5!)
             self.assertEqual(requested_refs, ["ref_chat.wav", "ref_mix.wav"])
+            # Attempt 2 ('mix') must preserve trailing continuation comma '，' and normalize 'SaaS' -> 'saas' in prompt_text!
+            self.assertEqual(requested_texts, ["用 Claude 跑完全部测试，", "用 Claude 跑完全部测试，"])
+            self.assertIn("做海外 saas 产品", requested_prompts[1])
+            # Bilingual CJK+English clauses must leave Whisper on auto-detect (None), NOT forced 'zh'!
+            self.assertEqual(seen_asr_langs, [None, None])
 
     def test_group_tts_single_whisper_pass_and_partial_salvage(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -479,6 +495,87 @@ class TestP0PerformancePipeline(unittest.TestCase):
                 )
             self.assertIsNotNone(res_b_cached)
             self.assertEqual(len(res_b_cached), 3)
+
+            # Case C: Bilingual group runs Whisper with language=None (auto-detect), normalizes prompt_text,
+            # and partial-salvages ONLY the slurred English clause while keeping healthy coherent neighbors!
+            cache_dir_c = td_p / "cache_c"
+            cache_dir_c.mkdir()
+            reg_mix = {
+                "default_voice": "host",
+                "voices": {
+                    "host": {
+                        "gpt_weights": "g.ckpt",
+                        "sovits_weights": "s.pth",
+                        "default_preset": "mix",
+                        "presets": {
+                            "mix": {
+                                "ref_audio_path": str(ref_chat),
+                                "prompt_text": "做海外 SaaS 产品的时候，先写好 Landing Page。",
+                                "prompt_lang": "zh",
+                            },
+                        },
+                    }
+                },
+            }
+            bi_texts = ["录成数字 SOP 产品，", "再建同频社群聚人，", "用 Claude 跑通交付。"]
+            bi_prompts: list[str] = []
+
+            def fake_bi_open(req, timeout=180):
+                bi_prompts.append(json.loads(req.data.decode("utf-8"))["prompt_text"])
+                return _FakeResp()
+
+            class _BiAligner:
+                def align(self, _path, text, language="Chinese"):
+                    toks = re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+", text)
+                    step = 4.4 / max(1, len(toks))
+                    return _FakeAlignRes(
+                        [{"text": tok, "start": 0.15 + i * step, "end": 0.15 + (i + 1) * step} for i, tok in enumerate(toks)]
+                    )
+
+            bi_asr_langs: list[str | None] = []
+            bi_turn = {"n": 0}
+
+            class _BiGroupAsr:
+                def transcribe(self, _path, language=None):
+                    bi_asr_langs.append(language)
+                    bi_turn["n"] += 1
+                    if bi_turn["n"] == 1:
+                        return _FakeAsrRes("录成数字 SOP 产品再建同频社群聚人用他跑通交付")  # Claude slurred!
+                    if bi_turn["n"] == 2:
+                        return _FakeAsrRes("录成数字 SOP 产品")
+                    if bi_turn["n"] == 3:
+                        return _FakeAsrRes("再建同频社群聚人")
+                    return _FakeAsrRes("用他跑通交付")
+
+            repaired_bi: list[str] = []
+            repaired_bi_wav = cache_dir_c / "clause_repaired_bi.wav"
+            sf.write(str(repaired_bi_wav), np.full(int(1.2 * 48000), 0.15, dtype=np.float32), 48000, subtype="PCM_16")
+            repaired_bi_chars = [
+                {"text": tok, "start": i * 0.12, "end": (i + 1) * 0.12}
+                for i, tok in enumerate(["用", "Claude", "跑", "通", "交", "付"])
+            ]
+
+            def fake_bi_repair(t, *_a, **_kw):
+                repaired_bi.append(t)
+                return repaired_bi_wav, 1.2, repaired_bi_chars, "host", "mix"
+
+            with mock.patch.object(tts_synth, "tts_server_lock", side_effect=lambda: mock.MagicMock()), mock.patch.object(
+                tts_synth, "ensure_voice_weights_on_server"
+            ), mock.patch.object(tts_synth.NO_PROXY_OPENER, "open", side_effect=fake_bi_open), mock.patch.object(
+                tts_synth, "synth_and_align_clause", side_effect=fake_bi_repair
+            ):
+                res_c = tts_synth.synth_and_align_group(
+                    bi_texts, preset="mix", speed=1.08, cache_dir=cache_dir_c, aligner=_BiAligner(), voice="host", reg=reg_mix, asr_engine=_BiGroupAsr()
+                )
+            self.assertIsNotNone(res_c)
+            self.assertEqual(len(res_c), 3)
+            self.assertIn("做海外 saas 产品", bi_prompts[0])
+            # Whole-group bilingual check + bilingual clauses use None; pure-Chinese clause #1 uses 'zh'
+            self.assertEqual(bi_asr_langs, [None, None, "zh", None])
+            self.assertEqual(repaired_bi, ["用 Claude 跑通交付。"])
+            self.assertTrue(res_c[0][0].name.startswith("group_"))
+            self.assertTrue(res_c[1][0].name.startswith("group_"))
+            self.assertEqual(res_c[2][0], repaired_bi_wav)
 
     def test_tail_token_truncation_guard_and_group_partial_salvage(self) -> None:
         sr = 48000

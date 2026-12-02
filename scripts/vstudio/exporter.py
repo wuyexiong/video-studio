@@ -447,7 +447,7 @@ def main():
         print(f"==> [{'Stopped' if was_stopped else 'No Running Studio Found'}] Project '{slug}' ({proj_dir})")
         return
 
-    warnings = lint_project(proj, strict_sync=args.strict_sync, voice_override=args.voice)
+    warnings = lint_project(proj, strict_sync=args.strict_sync, voice_override=args.voice, warn_missing_oov_dict=True)
     for w in warnings:
         print("LINT WARN:", w)
     if args.lint_only:

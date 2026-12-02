@@ -197,11 +197,25 @@ def _join_group_clauses(norm_list: list[str], resolved_lang: str = "zh") -> str:
     return joined
 
 
-def _clause_has_bilingual_en(text: str, resolved_p: str | None) -> bool:
-    """True when a Chinese-base clause contains English words that benefit from isolated AR attention & token-level ASR guard."""
+def _count_bilingual_en_tokens(text: str, resolved_p: str | None) -> int:
+    """Count ASCII English word tokens in a Chinese-base clause (0 for pure-Chinese or 'en' preset)."""
     if (resolved_p or "") == "en":
-        return False
-    return bool(re.search(r"[A-Za-z]", normalize_tts_text(text, lang="zh")))
+        return 0
+    return len(re.findall(r"[A-Za-z]+", normalize_tts_text(text, lang="zh")))
+
+
+def _clause_has_bilingual_en(text: str, resolved_p: str | None) -> bool:
+    """True when a Chinese-base clause contains English words."""
+    return _count_bilingual_en_tokens(text, resolved_p) > 0
+
+
+def _resolve_asr_lang_hint(resolved_lang: str, text: str) -> str | None:
+    """Pass explicit Whisper language hint for monolingual speech; leave bilingual CJK+English on auto-detect."""
+    if resolved_lang == "en":
+        return "en"
+    if re.search(r"[A-Za-z]", text):
+        return None
+    return resolved_lang
 
 
 def _plan_scene_clause_groups(
@@ -213,14 +227,16 @@ def _plan_scene_clause_groups(
     enable_group_tts: bool = True,
     max_group_clauses: int = 5,
     max_group_units: int = 88,
+    max_bilingual_group_units: int = 78,
+    max_group_en_tokens: int = 4,
 ) -> list[tuple[list[int], list[str], str, str | None]]:
     """
-    Smart Hybrid Clause Grouping:
-    - Pure-Chinese contiguous clauses sharing (voice, effective_preset) group into coherent scene-level AR passes
-      (up to max_group_clauses / max_group_units) for smooth podcast prosody.
-    - Bilingual CJK+English clauses automatically isolate into single-clause passes (`synth_and_align_clause`)
-      while keeping trailing comma contours intact, preventing multi-switch AR attention drift, boundary word clipping,
-      and enabling per-clause token-level English Whisper verification + multi-seed retry!
+    Coherent Bilingual & Pure-Chinese Clause Grouping:
+    - Contiguous clauses sharing (voice, effective_preset) group into smooth scene-level `cut0` AR passes
+      even when they contain everyday English terms (AI, API, SOP, Context, KV Cache, Claude), relying on
+      whole-group Whisper English verification + per-clause partial-salvage instead of fragmenting the scene.
+    - Caps English token density (`max_group_en_tokens`) and bilingual group length (`max_bilingual_group_units`)
+      so ultra-dense English clauses isolate cleanly without triggering GPT-SoVITS AR attention drift.
     """
     clauses_in = [normalize_clause_entry(c) for c in clauses_in]
     out: list[tuple[list[int], list[str], str, str | None]] = []
@@ -234,8 +250,10 @@ def _plan_scene_clause_groups(
         raw_p0 = cl0.get("preset") or preset or vcfg0.get("default_preset") or "chat"
         p0 = _bilingual_preset_guard(raw_p0, t0, vcfg0)
         u0 = count_units(t0)
+        en0 = _count_bilingual_en_tokens(t0, p0)
+        cap0 = max_bilingual_group_units if en0 > 0 else max_group_units
 
-        if not enable_group_tts or idx_c + 1 >= n or u0 > max_group_units or _clause_has_bilingual_en(t0, p0):
+        if not enable_group_tts or idx_c + 1 >= n or u0 > cap0 or en0 > max_group_en_tokens:
             out.append(([idx_c], [t0], v0, p0))
             idx_c += 1
             continue
@@ -243,6 +261,7 @@ def _plan_scene_clause_groups(
         grp_indices = [idx_c]
         grp_texts = [t0]
         grp_units = u0
+        grp_en = en0
         j = idx_c + 1
         while j < n and len(grp_indices) < max_group_clauses:
             clj = clauses_in[j]
@@ -252,11 +271,15 @@ def _plan_scene_clause_groups(
             raw_pj = clj.get("preset") or preset or vcfgj.get("default_preset") or "chat"
             pj = _bilingual_preset_guard(raw_pj, tj, vcfgj)
             uj = count_units(tj)
-            if vj != v0 or pj != p0 or (grp_units + uj) > max_group_units or _clause_has_bilingual_en(tj, pj):
+            enj = _count_bilingual_en_tokens(tj, pj)
+            next_en = grp_en + enj
+            unit_cap = max_bilingual_group_units if next_en > 0 else max_group_units
+            if vj != v0 or pj != p0 or (grp_units + uj) > unit_cap or enj > max_group_en_tokens or next_en > max_group_en_tokens:
                 break
             grp_indices.append(j)
             grp_texts.append(tj)
             grp_units += uj
+            grp_en = next_en
             j += 1
             # On very long 6-8 clause scenes, prefer splitting cleanly right after a full sentence once >= 52 units
             if grp_units >= 52 and (n - j) >= 2 and tj.endswith(("。", "！", "？", ".", "!", "?")):
@@ -282,12 +305,14 @@ def synth_and_align_clause(
     """
     _, vcfg_pre = resolve_voice_entry(voice, reg)
     req_preset = _bilingual_preset_guard(preset, tts_text, vcfg_pre)
-    vid, vcfg, eff_preset, ref_wav_init, _, _ = resolve_voice_preset(voice, req_preset, reg)
+    vid, vcfg, eff_preset, ref_wav_init, ref_txt_init, ref_lang_init = resolve_voice_preset(voice, req_preset, reg)
     resolved_lang_init = "en" if eff_preset == "en" else "zh"
     clean_tts = normalize_tts_text(tts_text, lang=resolved_lang_init)
+    clean_prompt_init = normalize_tts_text(ref_txt_init, lang=ref_lang_init)
+    prompt_sig = f"|p={sha256_str(clean_prompt_init)[:6]}" if clean_prompt_init != ref_txt_init else ""
     aux_refs = resolve_voice_aux_refs(vcfg)
     aux_sig = ",".join(Path(p).name for p in aux_refs)
-    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav_init).name}|{aux_sig}"
+    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav_init).name}|{aux_sig}{prompt_sig}"
     key = sha256_str(f"v8_seeded_clause|{weight_sig}|{eff_preset}|{speed:.3f}|{clean_tts}")
     wav_cache = cache_dir / f"clause_{key}.wav"
     json_cache = cache_dir / f"clause_{key}.json"
@@ -313,18 +338,20 @@ def synth_and_align_clause(
     asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
 
     eos_punct = "." if eff_preset == "en" else "。"
+    has_trailing_cont = clean_tts.rstrip().endswith(("，", ",", "；", ";"))
     punct_text = clean_tts.rstrip("，,；; ") + ("" if clean_tts.rstrip().endswith(("。", "！", "？", ".", "!", "?")) else eos_punct)
+    retry_cont_text = clean_tts if has_trailing_cont else punct_text
     pending_configs = [
         {"preset": eff_preset, "temp": 0.72, "top_p": 0.86, "top_k": 14, "split": "cut0", "parallel": False, "text": clean_tts},
-        {"preset": eff_preset, "temp": 0.68, "top_p": 0.84, "top_k": 12, "split": "cut0", "parallel": False, "text": punct_text},
+        {"preset": eff_preset, "temp": 0.68, "top_p": 0.84, "top_k": 12, "split": "cut0", "parallel": False, "text": retry_cont_text},
         {"preset": eff_preset, "temp": 0.76, "top_p": 0.88, "top_k": 16, "split": "cut0", "parallel": False, "text": punct_text},
         {"preset": eff_preset, "temp": 0.64, "top_p": 0.82, "top_k": 12, "split": "cut5", "parallel": False, "text": punct_text},
     ]
     # Layer 4 Fallback: if a bilingual CJK+English clause slurs English under pure-Mandarin 'chat' ref,
-    # immediately promote bilingual 'mix' reference prompt on the very next attempt (avoiding 3 wasted chat retries)!
+    # immediately promote bilingual 'mix' reference prompt on the very next attempt while preserving continuation commas!
     mix_cfg: dict | None = None
     if resolved_lang_init == "zh" and eff_preset != "mix" and "mix" in (vcfg.get("presets") or {}) and re.search(r"[A-Za-z]", clean_tts):
-        mix_cfg = {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": punct_text}
+        mix_cfg = {"preset": "mix", "temp": 0.68, "top_p": 0.85, "top_k": 14, "split": "cut0", "parallel": False, "text": retry_cont_text}
 
     clipped = np.zeros(int(0.5 * sr), dtype=np.float32)
     chars = []
@@ -344,12 +371,13 @@ def synth_and_align_clause(
                 f"Reference audio for voice '{vid}' preset '{cur_preset}' does not exist: {ref_wav}"
             )
         resolved_lang = "en" if cur_preset == "en" else "zh"
+        clean_prompt_txt = normalize_tts_text(ref_txt, lang=ref_lang)
         payload = {
             "text": cfg["text"],
             "text_lang": resolved_lang,
             "ref_audio_path": ref_wav,
             "aux_ref_audio_paths": aux_refs,
-            "prompt_text": ref_txt,
+            "prompt_text": clean_prompt_txt,
             "prompt_lang": ref_lang,
             "top_k": cfg["top_k"],
             "top_p": cfg["top_p"],
@@ -431,8 +459,9 @@ def synth_and_align_clause(
             clipped = wav.copy()
             chars = []
 
+        asr_lang_hint = _resolve_asr_lang_hint(resolved_lang, clean_tts)
         ok, reason = is_healthy_clause_audio(
-            clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts, asr_lang=resolved_lang
+            clipped, sr, chars, n_units, asr_engine=asr_obj, expected_text=clean_tts, asr_lang=asr_lang_hint
         )
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
         reason_pen = 0.0
@@ -496,9 +525,11 @@ def synth_and_align_group(
     stripped = [t.rstrip("，,、；; ") for t in norm_list]
     joined = _join_group_clauses(norm_list, resolved_lang=resolved_lang)
 
+    clean_prompt_txt = normalize_tts_text(ref_txt, lang=ref_lang)
+    prompt_sig = f"|p={sha256_str(clean_prompt_txt)[:6]}" if clean_prompt_txt != ref_txt else ""
     aux_refs = resolve_voice_aux_refs(vcfg)
     aux_sig = ",".join(Path(p).name for p in aux_refs)
-    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav).name}|{aux_sig}"
+    weight_sig = f"{vid}|{vcfg.get('gpt_weights', '')}|{vcfg.get('sovits_weights', '')}|{Path(ref_wav).name}|{aux_sig}{prompt_sig}"
     g_key = sha256_str(f"v8_coherent_scene_group|{weight_sig}|{eff_preset}|{speed:.3f}|{'||'.join(norm_list)}")
     g_meta_path = cache_dir / f"group_{g_key}.json"
     sr = 48000
@@ -533,7 +564,7 @@ def synth_and_align_group(
         "text_lang": resolved_lang,
         "ref_audio_path": ref_wav,
         "aux_ref_audio_paths": aux_refs,
-        "prompt_text": ref_txt,
+        "prompt_text": clean_prompt_txt,
         "prompt_lang": ref_lang,
         "top_k": 14,
         "top_p": 0.86,
@@ -662,8 +693,9 @@ def synth_and_align_group(
         # Pass 2: Single whole-group Whisper ASR verification (cuts M Whisper calls -> 1!)
         # Only bisect per-clause if the group-level check flags a word drop or slur.
         if asr_obj is not None and len(bad_indices) < len(norm_list):
+            grp_asr_lang = _resolve_asr_lang_hint(resolved_lang, " ".join(norm_list))
             grp_asr_ok, grp_asr_reason = verify_group_audio_asr(
-                wav_16k, 16000, norm_list, asr_obj, asr_lang=resolved_lang
+                wav_16k, 16000, norm_list, asr_obj, asr_lang=grp_asr_lang
             )
             if not grp_asr_ok:
                 found_specific = False
@@ -671,8 +703,9 @@ def synth_and_align_group(
                     if k in bad_indices:
                         continue
                     n_u = max(1, count_units(norm_list[k]))
+                    cl_asr_lang = _resolve_asr_lang_hint(resolved_lang, norm_list[k])
                     ok_k, _ = is_healthy_clause_audio(
-                        sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k], asr_lang=resolved_lang
+                        sub_wav, sr, sub_chars, n_u, asr_engine=asr_obj, expected_text=norm_list[k], asr_lang=cl_asr_lang
                     )
                     if not ok_k:
                         bad_indices.add(k)

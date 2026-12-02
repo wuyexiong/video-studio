@@ -135,6 +135,20 @@ class TestBuildVideoUnit(unittest.TestCase):
             bv.normalize_tts_text("比例 16:9，时间戳 04:38，地址 127.0.0.1，版本 3.11.2。", lang="zh"),
             "比例 16:9，时间戳 04:38，地址 127.0.0.1，版本 3.11.2。",
         )
+        # Honorific expansion ('Mr Beast'/'Mr. Beast'/'MrBeast' -> 'Mister Beast', 'Dr. Smith' -> 'Doctor Smith')
+        # must NEVER clobber all-caps tech initialisms ('MR', 'DR')
+        self.assertEqual(
+            bv.normalize_tts_text("像 5 亿粉的 Mr Beast 和 Mr.Beast 一样，请教 Dr. Karpathy 和 Dr Smith。", lang="zh"),
+            "像五亿粉的 Mister Beast 和 Mister Beast 一样，请教 Doctor Karpathy 和 Doctor Smith。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("MrBeast 聊到 Mr. 李，同时合并一个 MR 与 PR，网站 DR 达到 70。", lang="zh"),
+            "Mister Beast 聊到 Mister 李，同时合并一个 MR 与 PR，网站 DR 达到七十。",
+        )
+        self.assertEqual(
+            bv.normalize_tts_text("做海外 SaaS 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。", lang="zh"),
+            "做海外 saas 产品的时候，我一般会先花一天时间写好一个清爽的 Landing Page。",
+        )
 
     def test_coherent_scene_clause_grouping_and_join(self) -> None:
         joined = bv._join_group_clauses(
@@ -162,7 +176,7 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertEqual(groups_zh[0][0], [0, 1, 2, 3, 4])
         self.assertEqual(groups_zh[0][3], "chat")
 
-        # Smart Hybrid Clause Grouping: bilingual CJK+English clauses isolate while pure-Chinese neighbors stay grouped
+        # Coherent Bilingual Grouping: everyday bilingual CJK+English clauses stay grouped in cut0 for smooth flow
         hybrid_5 = [
             {"display_text": "大模型明明塞得下百万字 Context，"},
             {"display_text": "为什么聊到一半还是会突然失忆？"},
@@ -171,8 +185,28 @@ class TestBuildVideoUnit(unittest.TestCase):
             {"display_text": "真正吃空算力的罪魁祸首其实是 KV Cache。"},
         ]
         groups_hyb = bv._plan_scene_clause_groups(hybrid_5, sc_voice="narrator", preset=None, reg=reg_mock)
-        self.assertEqual([g[0] for g in groups_hyb], [[0], [1, 2, 3], [4]])
+        self.assertEqual([g[0] for g in groups_hyb], [[0, 1, 2, 3, 4]])
         self.assertTrue(all(g[3] == "chat" for g in groups_hyb))
+
+        # Everyday AI/SOP interspersed with Chinese stays ONE smooth group instead of fragmenting neighbors
+        bilingual_flow = [
+            {"display_text": "录成数字 SOP 产品，零成本无限卖。"},
+            {"display_text": "再建一个同频社群把人聚在一起。"},
+            {"display_text": "世界越靠 AI 提效，真人连接越稀缺，"},
+            {"display_text": "作者坦言没进社群早就放弃了。"},
+        ]
+        groups_bf = bv._plan_scene_clause_groups(bilingual_flow, sc_voice="narrator", preset=None, reg=reg_mock)
+        self.assertEqual([g[0] for g in groups_bf], [[0, 1, 2, 3]])
+
+        # Ultra-dense English clause (>= 5 English tokens) still isolates cleanly while normal neighbors stay grouped
+        dense_en_scene = [
+            {"display_text": "先看第一句正常中文说明，"},
+            {"display_text": "用 Claude Code 配 Playwright MCP 跑 E2E CI CD，"},
+            {"display_text": "再看最后两句正常中文收尾，"},
+            {"display_text": "这里只带一个 AI 词也能连读。"},
+        ]
+        groups_dense = bv._plan_scene_clause_groups(dense_en_scene, sc_voice="narrator", preset=None, reg=reg_mock)
+        self.assertEqual([g[0] for g in groups_dense], [[0], [1], [2, 3]])
 
         mixed_voice_clauses = [
             {"display_text": "第一句主讲，"},
@@ -351,6 +385,36 @@ class TestBuildVideoUnit(unittest.TestCase):
 
         coart_warns = bv.audit_bilingual_prosody("ch1_s1", "给 AI 配一套，跟 Claude 一起在 X 上发帖", "给 AI 配一套，跟 Claude 一起在 X 上发帖")
         self.assertEqual(len([w for w in coart_warns if "[Coarticulation Risk]" in w]), 3)
+
+        # Honorific Whisper equivalents: 'Mister Beast' matches 'Mr. Beast' / 'MrBeast' but rejects 'MRR'
+        ok_mr1, miss_mr1 = bv._verify_english_tokens_in_asr("像五亿粉的 Mister Beast 一样", "像五亿粉的 Mr. Beast 一样")
+        self.assertTrue(ok_mr1)
+        self.assertEqual(miss_mr1, [])
+        ok_mr2, miss_mr2 = bv._verify_english_tokens_in_asr("像五亿粉的 Mister Beast 一样", "像五亿粉的 MrBeast 一样")
+        self.assertTrue(ok_mr2)
+        ok_mrr, miss_mrr = bv._verify_english_tokens_in_asr("像五亿粉的 Mister Beast 一样", "像五亿粉的 MRR 一样")
+        self.assertFalse(ok_mrr)
+        self.assertIn("Mister", miss_mrr)
+        ok_dr, _ = bv._verify_english_tokens_in_asr("Doctor Smith 提出", "Dr. Smith 提出")
+        self.assertTrue(ok_dr)
+
+        # OOV dictionary unavailable emits explicit [OOV Audit Skipped] on bilingual projects when warn_missing_oov_dict=True
+        from unittest import mock
+        from vstudio import linter as v_linter
+
+        bi_proj = copy.deepcopy(self.sample_proj)
+        bi_proj["chapters"][0]["scenes"][0]["clauses"] = ["用 OpenClaw 跑完整套测试，"]
+        with tempfile.TemporaryDirectory() as missing_dir:
+            with mock.patch.object(v_linter, "VOICE_CLONE_ROOT", Path(missing_dir)), mock.patch.object(
+                v_linter, "_KNOWN_EN_VOCAB_CACHE", None
+            ), mock.patch.object(v_linter, "_KNOWN_EN_VOCAB_REASON", ""):
+                warns_oov = v_linter.lint_project(copy.deepcopy(bi_proj), strict_sync=True, warn_missing_oov_dict=True)
+                self.assertTrue(any("[OOV Audit Skipped]" in w for w in warns_oov), warns_oov)
+                warns_quiet = v_linter.lint_project(copy.deepcopy(bi_proj), strict_sync=True, warn_missing_oov_dict=False)
+                self.assertFalse(any("[OOV Audit Skipped]" in w for w in warns_quiet), warns_quiet)
+                # Pure-Chinese project has no English clauses -> no OOV-skipped noise
+                warns_zh = v_linter.lint_project(copy.deepcopy(self.sample_proj), strict_sync=True, warn_missing_oov_dict=True)
+                self.assertFalse(any("[OOV Audit Skipped]" in w for w in warns_zh), warns_zh)
 
     def test_4k_render_cmd_defaults_to_compact_crf_not_videotoolbox_32m_bloat(self) -> None:
         cmd_4k = bv.build_remotion_render_cmd(
