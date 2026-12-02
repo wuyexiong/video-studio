@@ -19,6 +19,7 @@ import {
   PreviewPhoneticSubPill,
   hasDistinctPhoneticTts,
 } from './core/reviewHud';
+import { VoiceWaveformHud } from './core/VoiceWaveformHud';
 import type {
   ChapterRenderPayload,
   CharTiming,
@@ -403,75 +404,17 @@ export const StudioVideo: React.FC<{
         );
       })()}
 
-      {/* Bottom-Right Real-Time Voice Waveform HUD */}
+      {/* Bottom-Right Real-Time Voice Waveform HUD (defaults to 'silk_prism'; preserves 'silk_ribbon' and original 'bars') */}
       {showWaveform !== false && Array.isArray(payload?.waveform) && payload.waveform.length > 0 && (() => {
         const wfIdx = Math.min(payload.waveform.length - 1, Math.max(0, frame));
         const bars = payload.waveform[wfIdx] || [];
-        const avgEnergy = bars.length > 0 ? bars.reduce((a, b) => a + b, 0) / bars.length : 0;
-        const isSpeaking = avgEnergy > 0.045;
         return (
-          <div
-            style={{
-              position: 'absolute',
-              right: 36,
-              bottom: 58,
-              height: 58,
-              padding: '0 18px',
-              borderRadius: 999,
-              background: 'rgba(18, 18, 20, 0.86)',
-              border: `1px solid ${isSpeaking ? TOKENS.amberBorder : 'rgba(69, 69, 72, 0.75)'}`,
-              boxShadow: '0 8px 24px rgba(0,0,0,0.32)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 11,
-              pointerEvents: 'none',
-              zIndex: 65,
-            }}
-          >
-            <div
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: 999,
-                background: isSpeaking ? TOKENS.amber : TOKENS.inkMuted,
-                boxShadow: isSpeaking ? `0 0 ${Math.round(6 + avgEnergy * 10)}px ${TOKENS.amber}` : 'none',
-                opacity: isSpeaking ? 0.95 : 0.4,
-                transform: `scale(${isSpeaking ? 1 + avgEnergy * 0.25 : 0.9})`,
-              }}
-            />
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3.5,
-                height: 36,
-              }}
-            >
-              {bars.map((v, bIdx) => {
-                const clamped = Math.max(0, Math.min(1, v));
-                const barH = Math.round(4 + Math.pow(clamped, 0.82) * 30);
-                const isCenterPeak = clamped > 0.48;
-                const isMidVoice = clamped > 0.14;
-                const barColor = isCenterPeak
-                  ? TOKENS.amber
-                  : isMidVoice
-                  ? TOKENS.ink
-                  : 'rgba(161, 161, 170, 0.38)';
-                return (
-                  <div
-                    key={bIdx}
-                    style={{
-                      width: 3.5,
-                      height: barH,
-                      borderRadius: 999,
-                      background: barColor,
-                      opacity: isCenterPeak ? 1 : isMidVoice ? 0.88 : 0.5,
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
+          <VoiceWaveformHud
+            bars={bars}
+            frame={frame}
+            fps={fps}
+            styleVariant={payload?.waveformStyle || TOKENS.waveformStyleDefault || 'silk_prism'}
+          />
         );
       })()}
     </AbsoluteFill>

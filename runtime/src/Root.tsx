@@ -26,6 +26,7 @@ export interface DiffSummaryMeta {
 }
 
 export interface StudioPreviewProps {
+  [key: string]: unknown;
   projectTitle?: string;
   slug?: string;
   previewKey?: string;
@@ -33,6 +34,7 @@ export interface StudioPreviewProps {
   publicRoot?: string;
   bundleVersion?: string;
   mode?: 'dry-preview' | 'preview' | 'export';
+  previewHud?: boolean;
   chapters?: ChapterRenderPayload[];
   payload?: ChapterRenderPayload;
   diffWindows?: DiffSceneWindow[];
@@ -195,11 +197,12 @@ function useStudioDocumentTitle(slug?: string, projectTitle?: string, suffix = '
   }, [projectTitle, slug, suffix]);
 }
 
-const StudioFullVideo: React.FC<StudioPreviewProps> = ({
+export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
   projectTitle,
   slug,
   chapters,
   payload,
+  previewHud = true,
 }) => {
   useStudioDocumentTitle(slug, projectTitle);
 
@@ -227,7 +230,7 @@ const StudioFullVideo: React.FC<StudioPreviewProps> = ({
             durationInFrames={chFrames}
             name={chLabel}
           >
-            <StudioVideo payload={ch} previewHud />
+            <StudioVideo payload={ch} previewHud={previewHud} />
           </Series.Sequence>
         );
       })}
@@ -235,12 +238,13 @@ const StudioFullVideo: React.FC<StudioPreviewProps> = ({
   );
 };
 
-const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
+export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
   projectTitle,
   slug,
   chapters,
   diffWindows,
   diffSummary,
+  previewHud = true,
 }) => {
   useStudioDocumentTitle(slug, projectTitle, 'Diff Review');
 
@@ -317,7 +321,7 @@ const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
         return (
           <Series.Sequence key={`${win.id}-${idx}`} durationInFrames={clipFrames} name={label}>
             <Sequence from={-startFrame} durationInFrames={chTotalFrames}>
-              <StudioVideo payload={ch} previewHud />
+              <StudioVideo payload={ch} previewHud={previewHud} />
             </Sequence>
           </Series.Sequence>
         );

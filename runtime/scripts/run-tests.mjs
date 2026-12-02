@@ -94,6 +94,7 @@ const entryCode = `
   export * from './src/core/motion';
   export * from './src/core/icons';
   export * from './src/theme/tokens';
+  export * from './src/review/timelineIndex';
 `;
 
 const buildResult = await esbuild.build({
@@ -543,4 +544,74 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   assert.equal(runtime.computeStoryboardSheetGeometry(1).cols, 1);
   assert.equal(runtime.computeStoryboardSheetGeometry(6).cols, 3);
   assert.equal(runtime.computeStoryboardSheetGeometry(24).cols, 4);
+
+  // 4g. Two-Way Review Player timelineIndex: frame <-> scene/clause lookup, Diff mapping & note markdown export
+  const ch1 = makeTestPayload(
+    {
+      id: 'ch1_s1',
+      primitive: 'chapter_card',
+      start: 0,
+      end: 5.0,
+      duration: 5.0,
+      clauses: [
+        { sceneId: 'ch1_s1', clauseIndex: 0, displayText: '首句钩子', ttsText: '首句钩子，', start: 0.2, end: 1.8, chars: [] },
+        { sceneId: 'ch1_s1', clauseIndex: 1, displayText: '第二句展开', ttsText: '第二句展开。', start: 2.0, end: 4.2, chars: [] },
+      ],
+    },
+    { chapterIndex: 1, chapterDurationSec: 5.0, chapterStartOffsetSec: 0 }
+  );
+  const ch2 = makeTestPayload(
+    {
+      id: 'ch2_s1',
+      primitive: 'ranked_bars',
+      diffStatus: 'modified',
+      start: 0,
+      end: 6.0,
+      duration: 6.0,
+      clauses: [
+        { sceneId: 'ch2_s1', clauseIndex: 0, displayText: '像 Beehiiv 分成 60%', ttsText: '像 Beehive 分成百分之六十。', start: 0.5, end: 3.0, chars: [] },
+      ],
+    },
+    { chapterIndex: 2, chapterDurationSec: 6.0, chapterStartOffsetSec: 5.0 }
+  );
+  const idx = runtime.buildFullTimelineIndex([ch1, ch2]);
+  assert.equal(idx.totalFrames, 330);
+  assert.equal(idx.scenes.length, 2);
+  assert.equal(idx.clauses.length, 3);
+  assert.equal(idx.clauses[2].hasTtsDiff, true);
+
+  const locAtCh2 = runtime.resolveActivePlayhead(idx, 150 + 30); // 1s into ch2
+  assert.equal(locAtCh2.chapter.chapterIndex, 2);
+  assert.equal(locAtCh2.scene.sceneId, 'ch2_s1');
+  assert.equal(locAtCh2.clause.clauseIdx1, 1);
+
+  const locatorStr = runtime.formatSingleLocator(locAtCh2.scene, locAtCh2.clause);
+  assert.ok(locatorStr.includes('ch2_s1 句#1') && locatorStr.includes('Beehiiv'));
+
+  const diffIdx = runtime.buildDiffTimelineIndex(idx, runtime.deriveDiffWindowsFromChapters([ch1, ch2], 2.0));
+  assert.equal(diffIdx.segments.length, 1);
+  assert.equal(runtime.mapDiffFrameToFullFrame(diffIdx, 15), 165);
+
+  const mdNotes = runtime.formatReviewNotesMarkdown('demo_slug', '演示视频', {
+    ch2_s1_c1: {
+      key: 'ch2_s1_c1',
+      type: 'clause',
+      chapterIndex: 2,
+      sceneId: 'ch2_s1',
+      clauseIdx: 1,
+      ts: '00:05',
+      text: '像 Beehiiv 分成 60%',
+      ttsText: '像 Beehive 分成百分之六十。',
+      tags: ['读音不自然'],
+      note: 'Beehiiv 再读清晰点',
+    },
+  });
+  assert.ok(mdNotes.includes('ch2_s1 句#1') && mdNotes.includes('[读音不自然]') && mdNotes.includes('Beehive'));
+
+  const wfBins = runtime.buildWaveformTimelineSamples([ch1, ch2], 64);
+  assert.equal(wfBins.length, 64);
+  assert.ok(wfBins.every((v) => v >= 0 && v <= 1));
+  assert.ok(Math.max(...wfBins) >= 0.99);
+  assert.equal(runtime.getAdjacentScene(idx, 'ch1_s1', 1).sceneId, 'ch2_s1');
+  assert.equal(runtime.getAdjacentScene(idx, 'ch2_s1', -1).sceneId, 'ch1_s1');
 });

@@ -51,11 +51,11 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
    ```
 
 ### Step 3: Three-Stage Progressive Preview & Master Export Engine
-Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in isolated `Remotion Studio` (`http://localhost:3310+`) before encoding H.264 MP4s**. Each project auto-stages into `./video_output/.vstudio_cache/studio_public/preview_<slug>/` and binds a dedicated port (`3310+`).
+Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in the isolated Two-Way Review Studio (`@remotion/player`, `http://localhost:3310+`) before encoding H.264 MP4s**. Each project auto-stages into `./video_output/.vstudio_cache/studio_public/preview_<slug>/` and binds a dedicated port (`3310+`). *(Pass `--classic-studio` if you ever want the legacy Remotion CLI Webpack Studio.)*
 
-- **Built-in Review Trio (Auto-Generated on `--dry-preview` & `--preview`)**:
-  1. **Burn-in Review HUD & Dual-Track `TTS:` Overlay** (preview-only; 100% hidden on `--export`): Top-right locator pill displays `ChXX · sceneId · primitive · 句#N` (+ `DIFF`/`NEW` badge on edited scenes), and captions with phonetic respelling show a `TTS · ...` sub-pill so the user can request exact edits like `"ch2_s3 句#2 慢一点"`.
-  2. **3 Native Studio Compositions**: `StudioFullPreview` (full video with scene-level timeline tracks), `StudioDiffPreview` (round 2+ delta playlist stitching only changed scenes with `±2s` context), and `StudioStoryboardSheet` (live all-scene `65%`-settle grid).
+- **Built-in Two-Way Review Suite (Auto-Generated on `--dry-preview` & `--preview`)**:
+  1. **Interactive `@remotion/player` Two-Way Workbench**: Left stage plays full video / delta diff / clickable storyboard wall with live HUD toggle (`previewHud` 100% hidden on `--export`), speed control, and a proportional clickable scene scrub bar; right panel syncs 1:1 with the playhead so clicking any scene or sentence seeks straight to that frame, `Shift+C` copies the active `sceneId + 句#N` locator, `Shift+M` records an edit note, and the sticky basket supports one-click copy OR saving straight to `./video_output/<slug>_review_notes.md`.
+  2. **3 Switchable Review Modes**: `全片审阅 (Full)`, `仅看变更 (Diff)` (round 2+ delta playlist with `±2s` context), and `分镜总览墙 (Storyboard)` (click any scene card to jump & play).
   3. **Human + Agent Storyboard & Script Sheets**: Every preview run writes `./video_output/<slug>_storyboard_sheet.jpg` (pass `--no-storyboard` only if skipping headless still render) and `./video_output/<slug>_script_review.md`. **Before handing the preview to the user, inspect `<slug>_storyboard_sheet.jpg` to self-fix any text overflow or missing assets**, then report the actual `[Studio Ready]` / `[Live Reload]` URL alongside clickable `file://` links to both review files.
 
 - **Stage 3A — Instant Silent Layout & Pacing Check (`--dry-preview`, zero TTS/GPU)**:

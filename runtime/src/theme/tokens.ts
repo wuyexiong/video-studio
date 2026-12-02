@@ -47,6 +47,7 @@ export const TOKENS = {
   subtitleBg: hexToRgba(designTokens.subtitle_capsule, 0.94),
   subtitleFontSizeDefault: designTokens.subtitle_font_size_px,
   showWaveformDefault: designTokens.show_waveform,
+  waveformStyleDefault: designTokens.waveform_style || 'silk_prism',
   segmentedTopBarDefault: designTokens.segmented_chapter_top_bar,
   fontSans:
     '"Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC", "Noto Sans TC", "PingFang SC", "PingFang TC", "Hiragino Sans GB", -apple-system, sans-serif',

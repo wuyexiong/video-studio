@@ -8,6 +8,7 @@ runtime/public/preview_active.json
 runtime/.preview_ports.lock
 runtime/.preview_servers.json
 runtime/.vstudio_bundle_cache/
+runtime/.vstudio_review_dist/
 
 # Python & OS caches
 .venv/

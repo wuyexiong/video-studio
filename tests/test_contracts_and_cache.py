@@ -389,6 +389,132 @@ class TestContractsCacheAndGuards(unittest.TestCase):
                 self.assertEqual(vid, "default")
                 self.assertIn("narrator", vcfg["aliases"])
 
+    def test_review_server_endpoints_range_requests_and_notes_persistence(self) -> None:
+        import threading
+        from vstudio import review_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pub_root = root / "public"
+            out_dir = root / "out"
+            dist_dir = root / "dist"
+            preview_dir = pub_root / "preview_demo"
+            preview_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+            dist_dir.mkdir(parents=True)
+
+            (dist_dir / "review_app.js").write_text("console.log('ok');", encoding="utf-8")
+            (dist_dir / "build.hash").write_text("deadbeef1234", encoding="utf-8")
+            wav_bytes = b"RIFF" + bytes(range(64))
+            (preview_dir / "chap_01_abcd.wav").write_bytes(wav_bytes)
+            (out_dir / "demo_storyboard_sheet.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+            identity = {
+                "slug": "demo",
+                "previewKey": "preview_demo",
+                "projectDir": str(root.resolve()),
+                "projectTitle": "Demo Video",
+                "publicRoot": str(pub_root.resolve()),
+                "bundleVersion": "v001",
+                "mode": "preview",
+            }
+            props_path = out_dir / "preview_demo_studio_props.json"
+            props_path.write_text(json.dumps(identity), encoding="utf-8")
+            (preview_dir / "preview_bundle.json").write_text(
+                json.dumps({**identity, "chapters": []}),
+                encoding="utf-8",
+            )
+
+            srv = review_server.create_review_server(
+                host="127.0.0.1",
+                port=0,
+                props_path=props_path,
+                public_root=pub_root,
+                out_dir=out_dir,
+                dist_dir=dist_dir,
+            )
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            t.start()
+            try:
+                # 1. Index HTML embeds studio_daemon-compatible window.remotion_inputProps with engine='review-player'
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/")
+                resp = conn.getresponse()
+                html_text = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                parsed = bv.parse_remotion_studio_html(html_text, port=port)
+                self.assertEqual(parsed["status"], "remotion")
+                self.assertEqual(parsed["slug"], "demo")
+                self.assertEqual(parsed["engine"], "review-player")
+                conn.close()
+
+                # 2. /api/bundle & /api/version return live state
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/api/bundle")
+                b_resp = conn.getresponse()
+                b_data = json.loads(b_resp.read().decode("utf-8"))
+                self.assertEqual(b_resp.status, 200)
+                self.assertTrue(b_data["hasStoryboard"])
+                self.assertEqual(b_data["bundleVersion"], "v001")
+                conn.close()
+
+                # 3. Byte-range request on /public/ WAV returns 206 Partial Content
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/public/preview_demo/chap_01_abcd.wav", headers={"Range": "bytes=4-19"})
+                r_resp = conn.getresponse()
+                r_body = r_resp.read()
+                self.assertEqual(r_resp.status, 206)
+                self.assertEqual(r_resp.getheader("Content-Range"), f"bytes 4-19/{len(wav_bytes)}")
+                self.assertEqual(r_body, wav_bytes[4:20])
+                conn.close()
+
+                # 4. Path traversal outside public_root is blocked with 403
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/public/..%2Fout%2Fpreview_demo_studio_props.json")
+                trav_resp = conn.getresponse()
+                trav_resp.read()
+                self.assertEqual(trav_resp.status, 403)
+                conn.close()
+
+                # 5. POST /api/notes writes workspace <slug>_review_notes.md and GET /api/notes restores notes & approved
+                post_payload = json.dumps(
+                    {
+                        "notes": {"ch1_s1_c1": {"sceneId": "ch1_s1", "clauseIdx": 1, "note": "慢一点"}},
+                        "approved": {"ch1_s2": True},
+                        "markdown": "1. ch1_s1 句#1：慢一点",
+                    }
+                ).encode("utf-8")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/notes",
+                    body=post_payload,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(post_payload))},
+                )
+                p_resp = conn.getresponse()
+                p_json = json.loads(p_resp.read().decode("utf-8"))
+                self.assertEqual(p_resp.status, 200)
+                self.assertTrue(p_json["ok"])
+                self.assertEqual(p_json["approvedCount"], 1)
+                conn.close()
+
+                md_file = out_dir / "demo_review_notes.md"
+                self.assertTrue(md_file.is_file())
+                self.assertIn("ch1_s1 句#1：慢一点", md_file.read_text(encoding="utf-8"))
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/api/notes")
+                g_resp = conn.getresponse()
+                g_json = json.loads(g_resp.read().decode("utf-8"))
+                self.assertEqual(g_resp.status, 200)
+                self.assertEqual(g_json["notes"]["ch1_s1_c1"]["note"], "慢一点")
+                self.assertEqual(g_json["approved"], {"ch1_s2": True})
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

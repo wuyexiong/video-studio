@@ -88,6 +88,8 @@ export interface DiffSceneWindow {
   focusEndSec: number; // exact last changed scene end
 }
 
+export type WaveformStyle = 'bars' | 'silk_ribbon' | 'silk_prism';
+
 export interface ChapterRenderPayload {
   fps: number;
   chapterIndex: number;
@@ -100,6 +102,7 @@ export interface ChapterRenderPayload {
   chapterFlexWeights?: number[];
   audioFile: string; // filename inside runtime/public/render_job/
   showWaveform?: boolean;
+  waveformStyle?: WaveformStyle | string;
   subtitleFontSize?: number;
   waveform?: number[][];
   scenes: StudioScene[];

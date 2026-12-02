@@ -387,8 +387,9 @@ def main():
     parser.add_argument("--stop-mlx-daemon", action="store_true", help="Stop the singleton warm MLX Align/ASR daemon (releasing GPU memory) and exit")
     parser.add_argument("--describe-primitives", type=str, default=None, help="Print exact JSON schema & sub-mode notes for comma-separated primitives (e.g. 'chapter_card,flow_3node') and exit")
     parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
-    parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Remotion Studio process")
-    parser.add_argument("--no-open", action="store_true", help="Start Remotion Studio server without auto-opening a browser window")
+    parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Preview Studio process")
+    parser.add_argument("--classic-studio", action="store_true", help="Use legacy Remotion CLI Webpack Studio instead of the built-in two-way @remotion/player Review Studio")
+    parser.add_argument("--no-open", action="store_true", help="Start Preview Studio server without auto-opening a browser window")
     parser.add_argument("--verbose-render", action="store_true", help="Show verbose per-frame Remotion render logs instead of clean --log=error output")
     parser.add_argument("--no-storyboard", action="store_true", help="Skip rendering the <slug>_storyboard_sheet.jpg all-scene grid during --dry-preview/--preview")
     parser.add_argument("--no-qa-sheet", action="store_true", help="Skip generating the post-export 2x3 QA contact sheet image")
@@ -425,7 +426,7 @@ def main():
             print(f"Active Remotion Studio Preview Servers ({len(studios)}):")
             for s in studios:
                 print(
-                    f"  http://localhost:{s['port']} | slug={s.get('slug') or '?'} | "
+                    f"  http://localhost:{s['port']} | engine={s.get('engine') or 'classic'} | slug={s.get('slug') or '?'} | "
                     f"title={s.get('projectTitle') or '-'} | dir={s.get('projectDir') or '(legacy)'}"
                 )
         return
@@ -501,6 +502,7 @@ def main():
             no_studio=args.no_studio,
             no_open=args.no_open,
             foreground=args.foreground_studio,
+            classic_studio=args.classic_studio,
         )
         return
 
@@ -585,6 +587,7 @@ def main():
             no_studio=args.no_studio,
             no_open=args.no_open,
             foreground=args.foreground_studio,
+            classic_studio=args.classic_studio,
         )
         return
 
@@ -630,6 +633,7 @@ def main():
                 "chapterFlexWeights": flex_weights,
                 "audioFile": f"{job_rel}/{audio_name}",
                 "showWaveform": bool(proj.get("show_waveform", True)),
+                "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
                 "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
                 "waveform": waveform_frames,
                 "scenes": staged_scenes,

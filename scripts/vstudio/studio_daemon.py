@@ -8,13 +8,15 @@ import shutil
 import signal as py_signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 
-from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, sha256_str
+from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
 from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
 
@@ -71,6 +73,7 @@ def parse_remotion_studio_html(html_text: str, port: int = 0) -> dict:
                     "projectTitle": str(decoded.get("projectTitle") or ""),
                     "publicRoot": str(decoded.get("publicRoot") or ""),
                     "bundleVersion": str(decoded.get("bundleVersion") or ""),
+                    "engine": str(decoded.get("engine") or "classic"),
                 }
         except Exception:
             pass
@@ -84,6 +87,7 @@ def parse_remotion_studio_html(html_text: str, port: int = 0) -> dict:
             "projectTitle": "",
             "publicRoot": "",
             "bundleVersion": "",
+            "engine": "classic",
         }
     return {"status": "other", "port": int(port)}
 
@@ -342,6 +346,7 @@ def stage_preview_bundle(
             "chapterDurationsSec": all_ch_durs,
             "audioFile": audio_rel_path,
             "showWaveform": bool(proj.get("show_waveform", True)),
+            "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
             "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
             "waveform": waveform_frames,
             "scenes": staged_scenes,
@@ -418,11 +423,27 @@ def stage_preview_bundle(
     return preview_props_path, studio_props_path, preview_rel, public_root
 
 
+def ensure_review_app_built(runtime_dir: Path = RUNTIME_DIR, force: bool = False) -> Path:
+    """Build (or reuse cached) @remotion/player Two-Way Review App bundle via local esbuild (<40ms)."""
+    build_script = runtime_dir / "scripts" / "build-review-app.mjs"
+    dist_dir = runtime_dir / ".vstudio_review_dist"
+    cmd = ["node", str(build_script)]
+    if force:
+        cmd.append("--force")
+    res = subprocess.run(cmd, cwd=str(runtime_dir), capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not (dist_dir / "review_app.js").is_file():
+        raise RuntimeError(
+            f"Failed to build @remotion/player review app ({build_script}):\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+    return dist_dir
+
+
 def _is_remotion_pid(pid: int) -> bool:
     try:
         res = subprocess.run(["/bin/ps", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, check=False)
         cmd_str = (res.stdout or "").lower()
-        return "remotion" in cmd_str or "node" in cmd_str
+        return "remotion" in cmd_str or "node" in cmd_str or "review_server" in cmd_str
     except Exception:
         return False
 
@@ -513,15 +534,17 @@ def launch_or_refresh_studio(
     no_studio: bool = False,
     no_open: bool = False,
     foreground: bool = False,
+    classic_studio: bool = False,
 ) -> int | None:
     use_custom_pub = public_root.resolve() != (RUNTIME_DIR / "public").resolve()
     pub_flag_str = f" --public-dir={public_root}" if use_custom_pub else ""
+    desired_engine = "classic" if classic_studio else "review-player"
     if no_studio:
         hint_port = requested_port or PREVIEW_BASE_PORT
         print(f"==> [Preview Staged] Bundle written to: {public_root / preview_key / 'preview_bundle.json'}")
         print(f"    Props written to: {preview_props_path}")
         print(
-            f"    To launch Studio manually: (cd {RUNTIME_DIR} && {REMOTION_BIN} studio src/index.ts "
+            f"    To launch Classic Studio manually: (cd {RUNTIME_DIR} && {REMOTION_BIN} studio src/index.ts "
             f"--port={hint_port}{pub_flag_str} --props={studio_props_path})"
         )
         return None
@@ -569,6 +592,30 @@ def launch_or_refresh_studio(
             )
 
         if already_running:
+            running_info = inspect_studio_port(port)
+            running_engine = str(running_info.get("engine") or "classic")
+            if running_engine != desired_engine:
+                print(
+                    f"==> [Engine Upgrade] Replacing '{running_engine}' server on port {port} "
+                    f"with '{desired_engine}' for '{slug}'..."
+                )
+                old_pid = reg.get(dir_key, {}).get("pid")
+                if old_pid and _is_remotion_pid(int(old_pid)):
+                    try:
+                        os.killpg(os.getpgid(int(old_pid)), py_signal.SIGTERM)
+                    except Exception:
+                        try:
+                            os.kill(int(old_pid), py_signal.SIGTERM)
+                        except Exception:
+                            pass
+                _kill_port_listeners(port)
+                for _ in range(30):
+                    if not is_port_listening(port):
+                        break
+                    time.sleep(0.1)
+                already_running = False
+
+        if already_running:
             srv_meta = {
                 "port": port,
                 "url": url,
@@ -578,6 +625,7 @@ def launch_or_refresh_studio(
                 "projectDir": dir_key,
                 "projectTitle": project_title,
                 "propsPath": str(studio_props_path),
+                "engine": desired_engine,
                 "updatedAt": round(time.time(), 2),
                 "pid": reg.get(dir_key, {}).get("pid"),
             }
@@ -585,38 +633,69 @@ def launch_or_refresh_studio(
             _save_preview_registry(reg)
             atomic_write_json(local_srv_file, srv_meta)
             local_url_file.write_text(f"{url}\n", encoding="utf-8")
-            print(f"==> [Live Reload] Remotion Studio for '{slug}' is already running at {url}!")
-            print(f"    Updated {preview_key}/preview_bundle.json — open tab hot-reloaded in <200ms with zero impact on other ports.")
+            engine_label = "Two-Way Review Studio (@remotion/player)" if desired_engine == "review-player" else "Remotion Studio"
+            print(f"==> [Live Reload] {engine_label} for '{slug}' is already running at {url}!")
+            print(f"    Updated {preview_key}/preview_bundle.json — open tab hot-reloaded in place with zero impact on other ports.")
             return port
 
-        cmd = [
-            str(REMOTION_BIN),
-            "studio",
-            "src/index.ts",
-            f"--port={port}",
-            f"--props={studio_props_path}",
-        ]
-        if use_custom_pub:
-            cmd.append(f"--public-dir={public_root}")
-        if no_open:
-            cmd.append("--no-open")
+        if desired_engine == "review-player":
+            dist_dir = ensure_review_app_built(RUNTIME_DIR)
+            scripts_dir = str(SKILL_ROOT / "scripts")
+            child_env = dict(os.environ)
+            child_env["PYTHONPATH"] = (
+                f"{scripts_dir}{os.pathsep}{child_env['PYTHONPATH']}" if child_env.get("PYTHONPATH") else scripts_dir
+            )
+            cmd = [
+                sys.executable,
+                "-m",
+                "vstudio.review_server",
+                f"--port={port}",
+                f"--props={studio_props_path}",
+                f"--public-dir={public_root}",
+                f"--out-dir={out_dir}",
+                f"--dist-dir={dist_dir}",
+            ]
+            run_cwd = str(SKILL_ROOT)
+            log_name = f"review_studio_{port}.log"
+        else:
+            child_env = None
+            cmd = [
+                str(REMOTION_BIN),
+                "studio",
+                "src/index.ts",
+                f"--port={port}",
+                f"--props={studio_props_path}",
+            ]
+            if use_custom_pub:
+                cmd.append(f"--public-dir={public_root}")
+            if no_open:
+                cmd.append("--no-open")
+            run_cwd = str(RUNTIME_DIR)
+            log_name = f"remotion_studio_{port}.log"
 
         if foreground:
             # Release lock right before blocking in interactive foreground mode
             fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
             local_url_file.write_text(f"{url}\n", encoding="utf-8")
-            print(f"==> Starting Remotion Studio foreground preview for '{slug}' at {url} (Ctrl+C to stop)...")
-            subprocess.run(cmd, cwd=str(RUNTIME_DIR), check=True)
+            engine_label = "Two-Way Review Studio" if desired_engine == "review-player" else "Remotion Studio"
+            print(f"==> Starting {engine_label} foreground preview for '{slug}' at {url} (Ctrl+C to stop)...")
+            if desired_engine == "review-player" and not no_open:
+                try:
+                    webbrowser.open(url)
+                except Exception:
+                    pass
+            subprocess.run(cmd, cwd=run_cwd, env=child_env, check=True)
             return port
 
         log_dir = out_dir / ".vstudio_cache"
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"remotion_studio_{port}.log"
+        log_path = log_dir / log_name
         log_f = open(log_path, "ab")
         try:
             proc = subprocess.Popen(
                 cmd,
-                cwd=str(RUNTIME_DIR),
+                cwd=run_cwd,
+                env=child_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log_f,
                 stderr=log_f,
@@ -626,19 +705,25 @@ def launch_or_refresh_studio(
         finally:
             log_f.close()
 
-        # Hold the port lock briefly until the new Studio binds TCP so simultaneous agents never race on the same port
+        # Hold the port lock briefly until the new server binds TCP so simultaneous agents never race on the same port
         ready = False
         for _ in range(80):
             if proc.poll() is not None:
                 tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1200:] if log_path.is_file() else ""
-                raise RuntimeError(f"Remotion Studio failed to start on port {port} (exit {proc.returncode}):\n{tail}")
+                raise RuntimeError(f"Preview Studio ({desired_engine}) failed to start on port {port} (exit {proc.returncode}):\n{tail}")
             if is_port_listening(port):
                 ready = True
                 break
             time.sleep(0.15)
 
         if not ready:
-            raise RuntimeError(f"Timed out waiting for Remotion Studio to listen on {url}. Check {log_path}")
+            raise RuntimeError(f"Timed out waiting for Preview Studio ({desired_engine}) to listen on {url}. Check {log_path}")
+
+        if desired_engine == "review-player" and not no_open:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
 
         srv_meta = {
             "port": port,
@@ -650,6 +735,7 @@ def launch_or_refresh_studio(
             "projectDir": dir_key,
             "projectTitle": project_title,
             "propsPath": str(studio_props_path),
+            "engine": desired_engine,
             "logPath": str(log_path),
             "updatedAt": round(time.time(), 2),
         }
@@ -657,5 +743,10 @@ def launch_or_refresh_studio(
         _save_preview_registry(reg)
         atomic_write_json(local_srv_file, srv_meta)
         local_url_file.write_text(f"{url}\n", encoding="utf-8")
-        print(f"==> [Studio Ready] Dedicated Remotion Studio for '{slug}' ({project_title}) live at: {url} (PID {proc.pid})")
+        engine_label = (
+            "Two-Way Review Studio (@remotion/player)"
+            if desired_engine == "review-player"
+            else "Dedicated Remotion Studio"
+        )
+        print(f"==> [Studio Ready] {engine_label} for '{slug}' ({project_title}) live at: {url} (PID {proc.pid})")
         return port
