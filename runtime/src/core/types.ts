@@ -104,6 +104,7 @@ export interface ChapterRenderPayload {
   showWaveform?: boolean;
   waveformStyle?: WaveformStyle | string;
   subtitleFontSize?: number;
+  chapterHudFontSize?: number;
   waveform?: number[][];
   scenes: StudioScene[];
   captions: ClauseTiming[];

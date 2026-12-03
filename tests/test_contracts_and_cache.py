@@ -175,6 +175,7 @@ class TestContractsCacheAndGuards(unittest.TestCase):
             "audioFile": "job_demo_111/chap_02.wav",
             "showWaveform": True,
             "subtitleFontSize": 56,
+            "chapterHudFontSize": 40,
             "waveform": [[0.2] * 16],
             "scenes": [{"id": "c2_s1", "primitive": "chapter_card", "data": {"headline": "稳定缓存"}}],
             "captions": [],
@@ -194,11 +195,18 @@ class TestContractsCacheAndGuards(unittest.TestCase):
         )
         self.assertEqual(key_before, key_after, "Unaffected Chapter 2 cache key must stay identical when Chapter 1 changes!")
 
-        # Changing runtime_src_hash or subtitleFontSize MUST invalidate Chapter 2
+        # Changing runtime_src_hash, subtitleFontSize, or chapterHudFontSize MUST invalidate Chapter 2
         key_token_changed = bv.build_chapter_render_cache_key(
             ch2_payload_after, "job_demo", "job_demo_999", "chap_02_abc.wav", "rthash02"
         )
         self.assertNotEqual(key_before, key_token_changed)
+
+        ch2_payload_hud_changed = copy.deepcopy(ch2_payload_after)
+        ch2_payload_hud_changed["chapterHudFontSize"] = 48
+        key_hud_changed = bv.build_chapter_render_cache_key(
+            ch2_payload_hud_changed, "job_demo", "job_demo_999", "chap_02_abc.wav", "rthash01"
+        )
+        self.assertNotEqual(key_before, key_hud_changed)
 
         # Verify compute_runtime_source_hash incorporates resources/design_tokens.json
         base_hash = bv.compute_runtime_source_hash()

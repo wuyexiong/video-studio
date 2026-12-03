@@ -19,6 +19,7 @@
   "violet_role": "#7C5BFD",
   "subtitle_capsule": "#090909",
   "subtitle_font_size_px": 56,
+  "chapter_hud_font_size_px": 40,
   "show_waveform": true,
   "waveform_style": "silk_prism",
   "canvas_copy_max_cjk": 45,

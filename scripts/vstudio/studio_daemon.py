@@ -348,6 +348,7 @@ def stage_preview_bundle(
             "showWaveform": bool(proj.get("show_waveform", True)),
             "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
             "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
+            "chapterHudFontSize": int(proj.get("chapter_hud_font_size", 40)),
             "waveform": waveform_frames,
             "scenes": staged_scenes,
             "captions": ch["captions"],

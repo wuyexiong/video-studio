@@ -46,6 +46,7 @@ export const TOKENS = {
   violetBorder: hexToRgba(designTokens.violet_role, 0.48),
   subtitleBg: hexToRgba(designTokens.subtitle_capsule, 0.94),
   subtitleFontSizeDefault: designTokens.subtitle_font_size_px,
+  chapterHudFontSizeDefault: designTokens.chapter_hud_font_size_px,
   showWaveformDefault: designTokens.show_waveform,
   waveformStyleDefault: designTokens.waveform_style || 'silk_prism',
   segmentedTopBarDefault: designTokens.segmented_chapter_top_bar,

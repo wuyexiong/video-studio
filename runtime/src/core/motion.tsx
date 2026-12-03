@@ -153,7 +153,7 @@ export function hasSceneHeaderContent(data?: Record<string, unknown>): boolean {
   );
 }
 
-export function computeSceneHeaderSafeTop(data?: Record<string, unknown>): number {
+export function computeSceneHeaderSafeTop(data?: Record<string, unknown>, minTop?: number): number {
   if (!hasSceneHeaderContent(data)) return 0;
   const steps = Array.isArray(data?.stepper) ? data!.stepper : [];
   const subSteps = Array.isArray(data?.subStepper) ? data!.subStepper : [];
@@ -162,7 +162,7 @@ export function computeSceneHeaderSafeTop(data?: Record<string, unknown>): numbe
     data?.stepperStyle === 'circles' ||
     hasBrackets ||
     (data?.stepperStyle !== 'pills' && steps.length >= 4);
-  let h = 82;
+  let h = Math.max(88, typeof minTop === 'number' ? minTop : 88);
   if (steps.length > 0) {
     h += isCircles ? (hasBrackets ? 128 : 104) : 60;
     if (!isCircles && subSteps.length > 0) h += 56;
@@ -173,7 +173,7 @@ export function computeSceneHeaderSafeTop(data?: Record<string, unknown>): numbe
 }
 
 // Universal Top Scene Thesis Header + Context Pill + Connected Multi-Stage Stepper Bar
-export const SceneThesisHeader: React.FC<{ scene: StudioScene }> = ({ scene }) => {
+export const SceneThesisHeader: React.FC<{ scene: StudioScene; minTop?: number }> = ({ scene, minTop }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const d = scene.data || {};
@@ -194,6 +194,8 @@ export const SceneThesisHeader: React.FC<{ scene: StudioScene }> = ({ scene }) =
     typeof d.activeSubStepIndex === 'number'
       ? d.activeSubStepIndex
       : Math.min(Math.max(0, subSteps.length - 1), activeClause);
+  const defaultTop = rawSteps.length > 0 ? 86 : 92;
+  const resolvedTop = Math.max(defaultTop, typeof minTop === 'number' ? minTop : defaultTop);
 
   const renderTitle = () => {
     if (!accentWord || !titleStr.includes(accentWord)) {
@@ -213,7 +215,7 @@ export const SceneThesisHeader: React.FC<{ scene: StudioScene }> = ({ scene }) =
     <div
       style={{
         position: 'absolute',
-        top: rawSteps.length > 0 ? 76 : 86,
+        top: resolvedTop,
         left: 0,
         right: 0,
         display: 'flex',

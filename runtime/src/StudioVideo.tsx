@@ -207,6 +207,9 @@ export const StudioVideo: React.FC<{
   }
 
   const chapIdxStr = `${String(payload?.chapterIndex || 1).padStart(2, '0')} / ${String(payload?.totalChapters || 1).padStart(2, '0')}`;
+  const chapHudFontSize = payload?.chapterHudFontSize || TOKENS.chapterHudFontSizeDefault || 40;
+  const chapHudBottomY = 24 + Math.round(chapHudFontSize * 1.15);
+  const headerMinTop = chapHudBottomY + 14;
   const chapHudEnter = settle(spring({ frame, fps, config: SPRING_SILKY }));
   const segWeights =
     Array.isArray(payload?.chapterFlexWeights) && payload.chapterFlexWeights.length > 1
@@ -284,26 +287,71 @@ export const StudioVideo: React.FC<{
         </div>
       )}
 
-      {/* Top-Left Chapter HUD with Smooth Entrance */}
+      {/* Top-Left Editorial Minimalist Chapter HUD */}
       <div
         style={{
           position: 'absolute',
-          top: 22,
+          top: 24,
           left: 40,
-          display: 'flex',
+          display: 'inline-flex',
           alignItems: 'center',
-          gap: 12,
+          gap: Math.max(12, Math.round(chapHudFontSize * 0.34)),
+          maxWidth: 920,
+          lineHeight: 1.15,
           zIndex: 50,
           opacity: chapHudEnter,
           transform: chapHudEnter === 1 ? 'none' : `translate3d(${interpolate(chapHudEnter, [0, 1], [-16, 0]).toFixed(2)}px, 0, 0)`,
         }}
       >
-        <span style={{ fontFamily: TOKENS.fontMono, fontSize: 21, fontWeight: 800, color: TOKENS.amber }}>
+        <span
+          style={{
+            width: 5,
+            height: Math.round(chapHudFontSize * 0.92),
+            borderRadius: 999,
+            background: TOKENS.amber,
+            flexShrink: 0,
+          }}
+        />
+        <span
+          style={{
+            fontFamily: TOKENS.fontMono,
+            fontSize: Math.round(chapHudFontSize * 0.85),
+            fontWeight: 800,
+            color: TOKENS.amber,
+            letterSpacing: '-0.02em',
+            textShadow: '0 2px 10px rgba(0, 0, 0, 0.45)',
+            flexShrink: 0,
+          }}
+        >
           {chapIdxStr}
         </span>
-        <span style={{ fontSize: 21, fontWeight: 700, color: TOKENS.inkSecondary }}>
-          {payload?.chapterTitle || ''}
-        </span>
+        {payload?.chapterTitle ? (
+          <>
+            <span
+              style={{
+                width: 1.5,
+                height: Math.round(chapHudFontSize * 0.58),
+                borderRadius: 2,
+                background: 'rgba(255, 255, 255, 0.24)',
+                flexShrink: 0,
+              }}
+            />
+            <span
+              style={{
+                fontSize: chapHudFontSize,
+                fontWeight: 800,
+                color: '#F5F5F5',
+                letterSpacing: '0.01em',
+                textShadow: '0 2px 10px rgba(0, 0, 0, 0.45)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {payload.chapterTitle}
+            </span>
+          </>
+        ) : null}
       </div>
 
       {/* Preview-Only Timecode & Scene/Clause Burn-in Locator HUD (Hidden on --export) */}
@@ -327,7 +375,7 @@ export const StudioVideo: React.FC<{
         const durTag = `${(sc.duration || (endF - fromF) / fps).toFixed(1)}s`;
         const seqTrackName = `${diffPrefix}${sc.id} · ${sc.primitive} (${durTag})${leadCaption ? ` · ${leadCaption}` : ''}`;
         const PrimComp = resolvePrimitiveComponent(sc);
-        const headerSafeTop = computeSceneHeaderSafeTop(sc.data);
+        const headerSafeTop = computeSceneHeaderSafeTop(sc.data, headerMinTop);
         const needsAutoSafeShift = headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
         const extraY = needsAutoSafeShift ? Math.min(54, Math.round(headerSafeTop * 0.22)) : 0;
         const safeScale = headerSafeTop >= 250 ? 0.94 : 1;
@@ -335,7 +383,7 @@ export const StudioVideo: React.FC<{
         return (
           <Sequence key={sc.id} name={seqTrackName} from={fromF} durationInFrames={durF}>
             <SceneStageTransition durationInFrames={durF}>
-              <SceneThesisHeader scene={sc} />
+              <SceneThesisHeader scene={sc} minTop={headerMinTop} />
               {extraY > 0 || safeScale < 1 ? (
                 <AbsoluteFill
                   style={{

@@ -425,7 +425,17 @@ test('3. P0/P1 Contract Regressions: clauseFocus -1, itemFocus 1D/2D, chart icon
   // 3h. Design token synchronization & Safe-Area Header Stage
   assert.equal(runtime.TOKENS.amber, designTokens.amber_brand);
   assert.equal(runtime.TOKENS.subtitleFontSizeDefault, designTokens.subtitle_font_size_px);
+  assert.equal(runtime.TOKENS.chapterHudFontSizeDefault, designTokens.chapter_hud_font_size_px);
+  assert.equal(designTokens.chapter_hud_font_size_px, 40);
   assert.ok(runtime.TOKENS.subtitleBg.startsWith('rgba(9, 9, 9,'));
+
+  const defaultHudHtml = renderPayloadAtFrame(makeTestPayload({ primitive: 'chapter_card', data: { headline: '默认章节角标' } }), 30);
+  assert.ok(defaultHudHtml.includes('font-size:40px'), 'Expected default Chapter HUD font size to be 40px');
+  const customHudHtml = renderPayloadAtFrame(
+    makeTestPayload({ primitive: 'chapter_card', data: { headline: '自定义章节角标' } }, { chapterHudFontSize: 48 }),
+    30
+  );
+  assert.ok(customHudHtml.includes('font-size:48px'), 'Expected custom chapterHudFontSize override (48px) to take effect');
 
   const tallHeaderPayload = makeTestPayload({
     primitive: 'live_web_showcase',

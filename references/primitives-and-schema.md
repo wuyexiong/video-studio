@@ -41,6 +41,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   "fps": 30,
   "show_waveform": true,
   "subtitle_font_size": 56,
+  "chapter_hud_font_size": 40,
   "captures": [
     {
       "sceneId": "ch1_s2",
