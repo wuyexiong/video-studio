@@ -1,5 +1,5 @@
 import type { ChapterRenderPayload, ClauseTiming, DiffSceneWindow, StudioScene } from '../core/types';
-import { hasDistinctPhoneticTts } from '../core/reviewHud';
+import { hasDistinctPhoneticTts, hasEnglishText } from '../core/reviewHud';
 
 export interface IndexedClause {
   key: string;
@@ -10,6 +10,7 @@ export interface IndexedClause {
   displayText: string;
   ttsText: string;
   hasTtsDiff: boolean;
+  hasEnglish: boolean;
   globalStartFrame: number;
   globalEndFrame: number;
   globalStartSec: number;
@@ -24,6 +25,7 @@ export interface IndexedScene {
   sceneId: string;
   primitive: string;
   diffStatus: 'added' | 'modified' | 'unchanged';
+  hasEnglish: boolean;
   durationSec: number;
   globalStartFrame: number;
   globalEndFrame: number;
@@ -145,6 +147,7 @@ export function buildFullTimelineIndex(chaptersRaw: ChapterRenderPayload[]): Ful
           displayText: disp,
           ttsText: tts,
           hasTtsDiff: hasDistinctPhoneticTts(disp, tts),
+          hasEnglish: hasEnglishText(disp, tts),
           globalStartFrame: clStartFrame,
           globalEndFrame: clEndFrame,
           globalStartSec: clStartFrame / chFps,
@@ -163,6 +166,7 @@ export function buildFullTimelineIndex(chaptersRaw: ChapterRenderPayload[]): Ful
         sceneId: sc.id,
         primitive: sc.primitive,
         diffStatus: diffSt,
+        hasEnglish: scClauses.some((c) => c.hasEnglish),
         durationSec: Number((sc.duration || scLocalEnd - scLocalStart).toFixed(1)),
         globalStartFrame: scStartFrame,
         globalEndFrame: scEndFrame,
@@ -411,4 +415,84 @@ export function getAdjacentScene(
   if (curIdx < 0) return index.scenes[0];
   const nextIdx = Math.max(0, Math.min(index.scenes.length - 1, curIdx + delta));
   return index.scenes[nextIdx];
+}
+
+export interface InspectorFilterOptions {
+  chapterFilter?: string;
+  searchQuery?: string;
+  ttsOnly?: boolean;
+  englishOnly?: boolean;
+  diffOnly?: boolean;
+  unapprovedOnly?: boolean;
+  markedOnly?: boolean;
+  notes?: Record<string, ReviewNoteEntry>;
+  approvedScenes?: Record<string, boolean>;
+}
+
+export interface FilteredSceneItem {
+  sc: IndexedScene;
+  clausesToRender: IndexedClause[];
+  scHasNote: boolean;
+  anyClNote: boolean;
+  isOk: boolean;
+}
+
+export interface FilteredChapterGroup {
+  ch: IndexedChapter;
+  visibleScenes: FilteredSceneItem[];
+}
+
+export function filterTimelineChapters(
+  chapters: IndexedChapter[],
+  opts: InspectorFilterOptions
+): FilteredChapterGroup[] {
+  const chapterFilter = opts.chapterFilter ?? 'all';
+  const qLower = (opts.searchQuery ?? '').trim().toLowerCase();
+  const ttsOnly = Boolean(opts.ttsOnly);
+  const englishOnly = Boolean(opts.englishOnly);
+  const diffOnly = Boolean(opts.diffOnly);
+  const unapprovedOnly = Boolean(opts.unapprovedOnly);
+  const markedOnly = Boolean(opts.markedOnly);
+  const notes = opts.notes ?? {};
+  const approvedScenes = opts.approvedScenes ?? {};
+
+  const groups: FilteredChapterGroup[] = [];
+  for (const ch of chapters) {
+    if (chapterFilter !== 'all' && chapterFilter !== String(ch.chapterIndex)) {
+      continue;
+    }
+    const visibleScenes: FilteredSceneItem[] = [];
+    for (const sc of ch.scenes) {
+      const scHasNote = Boolean(notes[sc.key]);
+      const anyClNote = sc.clauses.some((c) => Boolean(notes[c.key]));
+      const isOk = Boolean(approvedScenes[sc.key]) && !scHasNote && !anyClNote;
+      if (diffOnly && sc.diffStatus === 'unchanged') continue;
+      if (unapprovedOnly && isOk) continue;
+      if (markedOnly && !scHasNote && !anyClNote) continue;
+
+      const matchedClauses = sc.clauses.filter((cl) => {
+        if (ttsOnly && !cl.hasTtsDiff) return false;
+        if (englishOnly && !cl.hasEnglish) return false;
+        if (markedOnly && !notes[cl.key] && !scHasNote) return false;
+        if (qLower) {
+          const hay = `${sc.sceneId} ${sc.primitive} ${ch.chapterTitle} 句#${cl.clauseIdx1} ${cl.displayText} ${cl.ttsText}`.toLowerCase();
+          return hay.includes(qLower);
+        }
+        return true;
+      });
+      const sceneMatches =
+        !qLower || `${sc.sceneId} ${sc.primitive} ${ch.chapterTitle}`.toLowerCase().includes(qLower);
+
+      if ((ttsOnly || englishOnly) && matchedClauses.length === 0) continue;
+      if (qLower && !sceneMatches && matchedClauses.length === 0) continue;
+
+      const clausesToRender =
+        qLower && sceneMatches && matchedClauses.length === 0 ? sc.clauses : matchedClauses;
+      visibleScenes.push({ sc, clausesToRender, scHasNote, anyClNote, isOk });
+    }
+    if (visibleScenes.length > 0) {
+      groups.push({ ch, visibleScenes });
+    }
+  }
+  return groups;
 }

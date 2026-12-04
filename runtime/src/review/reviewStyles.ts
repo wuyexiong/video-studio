@@ -479,6 +479,21 @@ html, body, #root {
   padding: 1px 6px; border-radius: 5px; display: inline-block;
   font-family: "SF Mono", Menlo, monospace;
 }
+.rv-en-hl {
+  background: rgba(254, 138, 0, 0.2);
+  color: #FDBA74;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-family: "SF Mono", Menlo, monospace;
+  font-weight: 700;
+}
+.rv-empty-state {
+  margin-top: 28px; padding: 24px 16px;
+  border: 1px dashed var(--border); border-radius: 10px;
+  background: #1B1B1F; color: var(--muted);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  font-size: 12.5px; text-align: center;
+}
 .rv-cl-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
 /* Sticky Basket */

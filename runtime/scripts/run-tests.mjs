@@ -624,4 +624,64 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   assert.ok(Math.max(...wfBins) >= 0.99);
   assert.equal(runtime.getAdjacentScene(idx, 'ch1_s1', 1).sceneId, 'ch2_s1');
   assert.equal(runtime.getAdjacentScene(idx, 'ch2_s1', -1).sceneId, 'ch1_s1');
+
+  // 4h. English-only filter detection & inspector chapter filtering
+  assert.equal(runtime.hasEnglishText('为什么 90% 工具活不过首周？', '为什么百分之九十工具活不过首周？'), false);
+  assert.equal(runtime.hasEnglishText('2026 年月流水破 40 万', '二零二六年月流水破四十万'), false);
+  assert.equal(runtime.hasEnglishText('挂三个终端跑 Claude Code', '挂三个终端跑 Claude Code，'), true);
+  assert.equal(runtime.hasEnglishText('像 Beehiiv 分成 60%', '像 比嗨夫 分成百分之六十。'), true);
+  assert.equal(runtime.hasEnglishText('企业采购链路', 'B to B 企业采购链路'), true);
+  assert.equal(runtime.hasEnglishText('体积仅 1.7MB', '体积仅一点七兆'), true);
+  assert.equal(runtime.hasEnglishText('全角ＡＩ标识', ''), true);
+
+  assert.equal(idx.clauses[0].hasEnglish, false);
+  assert.equal(idx.clauses[1].hasEnglish, false);
+  assert.equal(idx.clauses[2].hasEnglish, true);
+  assert.equal(idx.scenes[0].hasEnglish, false);
+  assert.equal(idx.scenes[1].hasEnglish, true);
+
+  const chMixed = makeTestPayload(
+    {
+      id: 'ch1_s2',
+      primitive: 'flow_3node',
+      start: 0,
+      end: 6.0,
+      duration: 6.0,
+      clauses: [
+        { sceneId: 'ch1_s2', clauseIndex: 0, displayText: '纯中文铺垫句', ttsText: '纯中文铺垫句，', start: 0.1, end: 1.8, chars: [] },
+        { sceneId: 'ch1_s2', clauseIndex: 1, displayText: '直接接入 Claude Code 终端', ttsText: '直接接入 Claude Code 终端。', start: 2.0, end: 4.5, chars: [] },
+      ],
+    },
+    { chapterIndex: 1, chapterDurationSec: 6.0, chapterStartOffsetSec: 0 }
+  );
+  // Combine pure-Chinese scene ch1_s1 + mixed scene ch1_s2 in Chapter 1, plus English+TTS-diff scene ch2_s1 in Chapter 2
+  const ch1Combined = {
+    ...ch1,
+    chapterDurationSec: 11.0,
+    scenes: [
+      ch1.scenes[0],
+      { ...chMixed.scenes[0], start: 5.0, end: 11.0, duration: 6.0 },
+    ],
+  };
+  const multiIdx = runtime.buildFullTimelineIndex([ch1Combined, ch2]);
+  const enGroups = runtime.filterTimelineChapters(multiIdx.chapters, { englishOnly: true });
+  assert.equal(enGroups.length, 2, 'Both chapters contain at least one English scene');
+  assert.equal(enGroups[0].visibleScenes.length, 1, 'Pure-Chinese scene ch1_s1 must be filtered out');
+  assert.equal(enGroups[0].visibleScenes[0].sc.sceneId, 'ch1_s2');
+  assert.equal(enGroups[0].visibleScenes[0].clausesToRender.length, 1, 'Pure-Chinese clause inside ch1_s2 must be filtered out');
+  assert.equal(enGroups[0].visibleScenes[0].clausesToRender[0].displayText, '直接接入 Claude Code 终端');
+
+  // Combining englishOnly + ttsOnly keeps only ch2_s1 (which has both English and distinct phonetic TTS)
+  const enAndTtsGroups = runtime.filterTimelineChapters(multiIdx.chapters, { englishOnly: true, ttsOnly: true });
+  assert.equal(enAndTtsGroups.length, 1);
+  assert.equal(enAndTtsGroups[0].visibleScenes[0].sc.sceneId, 'ch2_s1');
+
+  // Combining englishOnly + unapprovedOnly hides approved scenes
+  const enUnapprovedGroups = runtime.filterTimelineChapters(multiIdx.chapters, {
+    englishOnly: true,
+    unapprovedOnly: true,
+    approvedScenes: { ch1_s2: true },
+  });
+  assert.equal(enUnapprovedGroups.length, 1);
+  assert.equal(enUnapprovedGroups[0].visibleScenes[0].sc.sceneId, 'ch2_s1');
 });

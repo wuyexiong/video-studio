@@ -10,14 +10,13 @@ import {
   buildDiffTimelineIndex,
   buildFullTimelineIndex,
   buildWaveformTimelineSamples,
+  filterTimelineChapters,
   formatReviewNotesMarkdown,
   formatSingleLocator,
   formatTimecode,
   getAdjacentScene,
   mapDiffFrameToFullFrame,
   resolveActivePlayhead,
-  type IndexedClause,
-  type IndexedScene,
   type ReviewNoteEntry,
 } from './timelineIndex';
 import { APP_STYLES } from './reviewStyles';
@@ -30,6 +29,23 @@ type LoopMode = 'off' | 'scene' | 'clause';
 const SCENE_TAGS = ['换画面原语', '画面溢出/裁切', '字太密/放大', '节奏调整', '删减本幕'];
 const CLAUSE_TAGS = ['读音不自然', '语速慢一点', '停顿加长', '改台词文案', '删掉这句'];
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const ENGLISH_TOKEN_SPLIT_RE =
+  /(\$?\d+(?:\.\d+)?[A-Za-z]+|[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A][A-Za-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]*(?:[._/-][A-Za-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]+|\+)*)/g;
+
+function renderClauseDisplayText(text: string, highlightEnglish: boolean): React.ReactNode {
+  if (!highlightEnglish || !text) return text;
+  const parts = text.split(ENGLISH_TOKEN_SPLIT_RE);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rv-en-hl">
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
 
 interface BundleApiResponse extends StudioPreviewProps {
   hasStoryboard?: boolean;
@@ -53,6 +69,7 @@ export const ReviewApp: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [chapterFilter, setChapterFilter] = useState<string>('all');
   const [autoFollow, setAutoFollow] = useState<boolean>(true);
+  const [englishOnly, setEnglishOnly] = useState<boolean>(false);
   const [ttsOnly, setTtsOnly] = useState<boolean>(false);
   const [diffOnly, setDiffOnly] = useState<boolean>(false);
   const [unapprovedOnly, setUnapprovedOnly] = useState<boolean>(false);
@@ -393,6 +410,7 @@ export const ReviewApp: React.FC = () => {
       chapterFilter !== 'all' &&
       chapterFilter !== String(activeChIdx) &&
       !searchQuery.trim() &&
+      !englishOnly &&
       !ttsOnly &&
       !markedOnly &&
       !diffOnly &&
@@ -443,6 +461,7 @@ export const ReviewApp: React.FC = () => {
     viewMode,
     chapterFilter,
     searchQuery,
+    englishOnly,
     ttsOnly,
     markedOnly,
     diffOnly,
@@ -561,6 +580,7 @@ export const ReviewApp: React.FC = () => {
     playerRef.current?.pause();
     const targetKey = cl ? cl.key : sc.key;
     setChapterFilter('all');
+    setEnglishOnly(false);
     setTtsOnly(false);
     setDiffOnly(false);
     setUnapprovedOnly(false);
@@ -667,6 +687,56 @@ export const ReviewApp: React.FC = () => {
     [fullIndex.scenes, sceneHasNoteMap]
   );
   const unapprovedCount = Math.max(0, fullIndex.scenes.length - approvedCount);
+  const englishClauseCount = useMemo(
+    () => fullIndex.clauses.filter((c) => c.hasEnglish).length,
+    [fullIndex.clauses]
+  );
+
+  const filteredChapters = useMemo(
+    () =>
+      filterTimelineChapters(fullIndex.chapters, {
+        chapterFilter,
+        searchQuery,
+        ttsOnly,
+        englishOnly,
+        diffOnly,
+        unapprovedOnly,
+        markedOnly,
+        notes,
+        approvedScenes,
+      }),
+    [
+      fullIndex.chapters,
+      chapterFilter,
+      searchQuery,
+      ttsOnly,
+      englishOnly,
+      diffOnly,
+      unapprovedOnly,
+      markedOnly,
+      notes,
+      approvedScenes,
+    ]
+  );
+
+  const hasAnyActiveFilter =
+    chapterFilter !== 'all' ||
+    Boolean(searchQuery.trim()) ||
+    englishOnly ||
+    ttsOnly ||
+    diffOnly ||
+    unapprovedOnly ||
+    markedOnly;
+
+  const resetAllFilters = useCallback(() => {
+    setChapterFilter('all');
+    setSearchQuery('');
+    setEnglishOnly(false);
+    setTtsOnly(false);
+    setDiffOnly(false);
+    setUnapprovedOnly(false);
+    setMarkedOnly(false);
+  }, []);
 
   const saveNotesToWorkspace = useCallback(async () => {
     await persistToServer(notes, approvedScenes, notesMarkdown, false);
@@ -729,8 +799,6 @@ export const ReviewApp: React.FC = () => {
     }
     return pairs;
   }, [activeScene, chapters]);
-
-  const qLower = searchQuery.trim().toLowerCase();
 
   if (loadErr) {
     return (
@@ -1225,8 +1293,16 @@ export const ReviewApp: React.FC = () => {
                   未验收({unapprovedCount})
                 </button>
                 <button
+                  className={`rv-btn ${englishOnly ? 'active' : ''}`}
+                  onClick={() => setEnglishOnly((v) => !v)}
+                  title="只看有英文的台词句（方便集中核对中英混排读音与字幕）"
+                >
+                  含英文({englishClauseCount})
+                </button>
+                <button
                   className={`rv-btn ${ttsOnly ? 'active' : ''}`}
                   onClick={() => setTtsOnly((v) => !v)}
+                  title="只看有独立 TTS 注音改写的台词句"
                 >
                   注音
                 </button>
@@ -1268,49 +1344,17 @@ export const ReviewApp: React.FC = () => {
             </div>
 
             <div className="rv-list" ref={listScrollRef}>
-              {fullIndex.chapters.map((ch) => {
-                if (chapterFilter !== 'all' && chapterFilter !== String(ch.chapterIndex)) {
-                  return null;
-                }
-                const visibleScenes = ch.scenes
-                  .map((sc) => {
-                    const scHasNote = Boolean(notes[sc.key]);
-                    const anyClNote = sc.clauses.some((c) => Boolean(notes[c.key]));
-                    const isOk = Boolean(approvedScenes[sc.key]) && !scHasNote && !anyClNote;
-                    if (diffOnly && sc.diffStatus === 'unchanged') return null;
-                    if (unapprovedOnly && isOk) return null;
-                    if (markedOnly && !scHasNote && !anyClNote) return null;
-
-                    const matchedClauses = sc.clauses.filter((cl) => {
-                      if (ttsOnly && !cl.hasTtsDiff) return false;
-                      if (markedOnly && !notes[cl.key] && !scHasNote) return false;
-                      if (qLower) {
-                        const hay = `${sc.sceneId} ${sc.primitive} 句#${cl.clauseIdx1} ${cl.displayText} ${cl.ttsText}`.toLowerCase();
-                        return hay.includes(qLower);
-                      }
-                      return true;
-                    });
-                    const sceneMatches =
-                      !qLower || `${sc.sceneId} ${sc.primitive} ${ch.chapterTitle}`.toLowerCase().includes(qLower);
-
-                    if (ttsOnly && matchedClauses.length === 0) return null;
-                    if (qLower && !sceneMatches && matchedClauses.length === 0) return null;
-
-                    const clausesToRender =
-                      qLower && sceneMatches && matchedClauses.length === 0 ? sc.clauses : matchedClauses;
-                    return { sc, clausesToRender, scHasNote, anyClNote, isOk };
-                  })
-                  .filter(Boolean) as Array<{
-                  sc: IndexedScene;
-                  clausesToRender: IndexedClause[];
-                  scHasNote: boolean;
-                  anyClNote: boolean;
-                  isOk: boolean;
-                }>;
-
-                if (visibleScenes.length === 0) return null;
-
-                return (
+              {filteredChapters.length === 0 ? (
+                <div className="rv-empty-state">
+                  <span>当前筛选条件下没有匹配的台词或分镜</span>
+                  {hasAnyActiveFilter && (
+                    <button className="rv-btn" onClick={resetAllFilters}>
+                      重置筛选条件
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredChapters.map(({ ch, visibleScenes }) => (
                   <div key={ch.chapterIndex}>
                     <div
                       className="rv-ch-banner"
@@ -1449,7 +1493,9 @@ export const ReviewApp: React.FC = () => {
                                       <div className="rv-cl-line">
                                         <span className="rv-cl-idx">句#{cl.clauseIdx1}</span>
                                         <span className="rv-cl-ts">{formatTimecode(cl.globalStartSec)}</span>
-                                        <span className="rv-cl-text">{cl.displayText}</span>
+                                        <span className="rv-cl-text">
+                                          {renderClauseDisplayText(cl.displayText, englishOnly)}
+                                        </span>
                                       </div>
                                       {cl.hasTtsDiff && (
                                         <div className="rv-cl-tts">TTS · {cl.ttsText}</div>
@@ -1509,8 +1555,8 @@ export const ReviewApp: React.FC = () => {
                       );
                     })}
                   </div>
-                );
-              })}
+                ))
+              )}
             </div>
 
             {/* Sticky Bottom Feedback Basket */}

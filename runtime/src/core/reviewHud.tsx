@@ -14,6 +14,12 @@ export function hasDistinctPhoneticTts(displayText?: string, ttsText?: string): 
   return Boolean(d && t && d !== t);
 }
 
+const ENGLISH_TEXT_RE = /[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A]/;
+
+export function hasEnglishText(displayText?: string, ttsText?: string): boolean {
+  return ENGLISH_TEXT_RE.test(String(displayText ?? '')) || ENGLISH_TEXT_RE.test(String(ttsText ?? ''));
+}
+
 export const PreviewBurnInHud: React.FC<{
   chapterIndex?: number;
   activeScene?: StudioScene;
