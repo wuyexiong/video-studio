@@ -228,6 +228,9 @@ export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
 
   live_web_showcase: z.object({
     ...UniversalHeaderFields,
+    mode: z.enum(['default', 'full_bleed']).optional(),
+    fullBleed: z.boolean().optional(),
+    objectFit: z.enum(['cover', 'contain']).optional(),
     videoFile: z.string().optional(),
     placeholderLabel: z.string().optional(),
     footnote: z.string().optional(),

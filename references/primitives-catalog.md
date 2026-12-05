@@ -110,8 +110,8 @@ Best for: Opening pain-point hooks, SaaS 1-click workflow actions, feature toggl
 }
 ```
 
-### ⑦ `live_web_showcase` — 60fps 真动态网页/录屏视频流 + 无遮挡侧滑取证卡
-Best for: Real Chrome web recordings (`captures[]` with `sceneId`), Screen Studio `.mp4` hands-on clips, product demos.
+### ⑦ `live_web_showcase` — 60fps 真动态网页/录屏视频流 + 无遮挡侧滑取证卡（支持 `mode: "full_bleed"` 无框全屏直出模式）
+Best for: Real Chrome web recordings (`captures[]` with `sceneId`), Screen Studio `.mp4` hands-on clips, product demos, OR pre-rendered `1920×1080` HyperFrames/B-roll clips via `"mode": "full_bleed"` (or `"fullBleed": true`, optional `"objectFit": "cover" | "contain"`).
 ```json
 "primitive": "live_web_showcase",
 "data": {
@@ -126,6 +126,7 @@ Best for: Real Chrome web recordings (`captures[]` with `sceneId`), Screen Studi
   }
 }
 ```
+*(For frameless `1920×1080` HyperFrames or full-screen B-roll passthrough without borders/shadows/scaling, set `"mode": "full_bleed"` and omit `callout` — captions, progress bar, Chapter HUD, and waveform still layer cleanly on top.)*
 
 ### ⑧ `terminal_code_live` — 极简终端 / 源码逐行生长与高亮流
 Best for: GitHub repo install/run demos, CLI tools, code vulnerability vs. fix walkthroughs.
@@ -750,6 +751,7 @@ Best for: Comparing twin concepts (Continuous Delivery vs Deployment, manual app
 ```
 
 ### Extended Sub-Modes on Existing Primitives (v2.1 Upgrades)
+- **`live_web_showcase`**: Supports `"mode": "full_bleed"` (alias `"fullBleed": true`, optional `"objectFit": "cover" | "contain"`) for frameless edge-to-edge `1920×1080` video passthrough (ideal for pre-rendered HyperFrames clips or full-screen B-roll; uses fade-only transition with zero card border/shadow/shrink).
 - **`terminal_code_live`**: `lines[]` items additionally support `kind: "bullet" | "tree" | "input"` (for AI CLI conversation trees) and `circleWord: "KEYWORD"` (hand-drawn SVG ellipse highlighting a confusing term).
 - **`spotlight_window_tour`**: Supports multi-beat `focusSequence: [{ xPct, yPct, wPct, hPct, zoomScale, tag, stepClause }]` and screenshot-free dark directory browser `treeItems: [{ depth, name, kind: "folder"|"file", focusStep, sideTag }]`.
 - **`skill_editor_spotlight`**: Supports `"mode": "lint_cleanup"` (`codeLines: [{ code, flagLabel, flagTone, flagIcon, removeOnClean, stepNumber, highlightClause }]`, left `rules[]`, `rejectStamp`, and `sidePreview` with `∞` infinite-loop freeze).

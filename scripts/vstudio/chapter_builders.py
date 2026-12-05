@@ -8,6 +8,7 @@ import numpy as np
 import soundfile as sf
 
 from .config import DEFAULT_VOICE_ID, FFMPEG, sha256_str
+from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields
 from .voice_registry import load_voice_registry
 from .text_norm import count_units, normalize_project_clauses, normalize_tts_text
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
@@ -117,6 +118,9 @@ def build_chapters_clone_mode(
                     "end": c_end,
                     "chars": abs_chars,
                 }
+                cl_mood = extract_clause_avatar_mood(cl)
+                if cl_mood:
+                    c_obj["avatarMood"] = cl_mood
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
@@ -157,6 +161,7 @@ def build_chapters_clone_mode(
                 "duration": round(sc_end - (sc_start if s_idx > 0 else 0.0), 3),
                 "clauses": clauses_out,
                 "data": sc.get("data", {}),
+                **extract_scene_avatar_fields(sc),
             })
 
         dry_arr = _pad_audio_to_video_frames(
@@ -424,6 +429,9 @@ def build_chapters_passthrough_mode(
                     "end": rel_ed,
                     "chars": rel_chs,
                 }
+                cl_mood = extract_clause_avatar_mood(cl)
+                if cl_mood:
+                    c_obj["avatarMood"] = cl_mood
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
@@ -442,6 +450,7 @@ def build_chapters_passthrough_mode(
                 "duration": round(max(0.2, sc_rel_end - sc_rel_start), 3),
                 "clauses": clauses_out,
                 "data": sc.get("data", {}),
+                **extract_scene_avatar_fields(sc),
             })
 
         chapters_out.append({
@@ -671,6 +680,9 @@ def build_chapters_dry_preview_mode(
                     "end": c_end,
                     "chars": abs_chars,
                 }
+                cl_mood = extract_clause_avatar_mood(cl)
+                if cl_mood:
+                    c_obj["avatarMood"] = cl_mood
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
                 cur += c_dur
@@ -708,6 +720,7 @@ def build_chapters_dry_preview_mode(
                 "duration": round(sc_end - sc_start, 3),
                 "clauses": clauses_out,
                 "data": sc.get("data", {}),
+                **extract_scene_avatar_fields(sc),
             })
 
         ch_dur = round(max(1.0, cur), 3)

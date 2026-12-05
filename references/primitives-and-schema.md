@@ -40,6 +40,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   "speed_factor": 1.08,
   "fps": 30,
   "show_waveform": true,
+  "avatar": "default",
   "subtitle_font_size": 56,
   "chapter_hud_font_size": 40,
   "captures": [
@@ -87,6 +88,16 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   1. **Coined English Brand Phonetic Respelling**: Keep official spelling in `display_text` and write dictionary-friendly phonetic words in `tts_text` (`Beehiiv` -> `Beehive`, `LnkFlow` -> `Link Flow`, `Ahrefs` -> `H refs`, `iZYREC` -> `easy rec`). Chinese characters must still match 1:1 verbatim!
   2. **Per-Clause Speaker / Timing Override**: `{ "text": "第三句切换副播提问？", "voice": "female_01", "pause_after_ms": 450 }`.
 
+### PNGTuber Companion IP Avatar (`"avatar"`)
+- **Zero External Software**: Rendered natively inside Remotion from local transparent PNGs + precomputed 30fps `waveform` (`idle`, `blink`, `talk`, `talk_blink` + any dynamically discovered `<mood>.png` reaction stickers inside the pack folder).
+- **Top-Level Activation**:
+  - `"avatar": "default"` (or `true`): loads the user's global `default_avatar` directory from `.vstudio.local.json` / `$VSTUDIO_DEFAULT_AVATAR` (default `200px`, frameless `"sticker"` style, warm `"amber"` non-green glow, bottom-left; automatically narrows subtitle `maxWidth` to prevent collision).
+  - `"avatar": { "pack": "default", "size_px": 200, "shape": "sticker", "glow_mode": "amber", "motion": "editorial", "reaction_duration_sec": 2.8, "hide_on_chapter_cards": false }` for fine overrides (`glow_mode`: `"amber" | "white" | "mood" | "none"` — strictly zero green).
+  - CLI override: `--avatar default` / `--avatar /path/to/pack` / `--no-avatar`.
+- **Per-Scene & Per-Clause Mood Triggers**:
+  - Scene-level: `"avatar": false` hides the mascot on a single scene; `"avatarMood": "inspect"` pops in `<mood>.png` for `reaction_duration_sec` (default `2.8s`, or `"avatarMoodDurationSec": 0` / `"scene"` to hold for the full scene) before smoothly returning to lip-synced talking.
+  - Clause-level: `{ "text": "最崩溃的瞬间是什么？", "avatarMood": "question" }` triggers that reaction sticker for the exact clause window.
+
 ### Multi-Voice & Preset Rules (`voices/registry.json`)
 - **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
 - **Presets**:
@@ -115,7 +126,7 @@ python3 scripts/build_video.py \
 | ④ | `flow_3node` | SVG 路径生长 2–4 节点横向机制流 | 业务转化漏斗、三步核心链路、输入到输出 |
 | ⑤ | `matrix_compare` | 2–3 列红/绿/琥珀语义对比矩阵 (`itemFocus` 行级聚光) | 竞品优劣对比、新旧方案对照、差评与解法 |
 | ⑥ | `focus_hud_demo` | 景深虚化背景卡 + 前景确认 HUD (`blur_handoff` / `blur_strikethrough`) | 开场痛点钩子、一键拦截开关、虚化报错交由 AI 修复 |
-| ⑦ | `live_web_showcase` | 60fps 真动态网页视频流 + 侧滑取证卡 | 官网/定价计算器实录、真实产品交互展示 |
+| ⑦ | `live_web_showcase` | 60fps 真动态网页视频流 + 侧滑取证卡 (`mode: "full_bleed"` 无框全屏) | 官网/定价计算器实录、产品交互、HyperFrames/1080p 无框全屏视频 |
 | ⑧ | `terminal_code_live` | 极简终端/代码逐行生长 (`bullet`/`tree`/`input` + `circleWord`) | 真实 CLI 命令流、源码关键行圈重点 |
 | ⑨ | `ranked_bars` | 动态水平进度条 / 成本跑分排行 | Token/算力成本对比、跑分权重榜、延迟对比 |
 | ⑩ | `evidence_clip` | 暖白纸感文献/条款剪报 + 荧光笔逐条高亮 | 论文摘要、隐私条款底牌、README 铁证 |

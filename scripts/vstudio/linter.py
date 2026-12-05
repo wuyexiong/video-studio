@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT
+from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config
 from .schema_validator import PRIMITIVE_ALLOWED_KEYS, validate_scene_data_schema
 from .voice_registry import load_voice_registry, resolve_voice_entry
 from .text_norm import _HOT_WHOLE_WORDS, _LETTER_ACRONYMS, _PRESERVE_EXACT_CASE, count_cjk, count_units, normalize_project_clauses, normalize_tts_text
@@ -143,7 +144,7 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
         "footerWarning",
     }
     SKIP_TOTAL_PRIMS = {"evidence_clip", "terminal_code_live", "skill_editor_spotlight"}
-    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle", "taskIcon", "cursorIcon", "criteriaIcon", "leftIcon", "rightIcon", "gaugeIcon"}
+    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "objectFit", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle", "taskIcon", "cursorIcon", "criteriaIcon", "leftIcon", "rightIcon", "gaugeIcon"}
 
     total_cjk = 0
 
@@ -339,6 +340,8 @@ def lint_project(
     strict_sync: bool = False,
     voice_override: str | None = None,
     warn_missing_oov_dict: bool = False,
+    proj_dir: Path | None = None,
+    avatar_override: str | None = None,
 ) -> list[str]:
     warnings = []
     has_any_en_clause = False
@@ -346,6 +349,9 @@ def lint_project(
     chapters = proj.get("chapters", [])
     if not chapters:
         raise ValueError("Project JSON must contain non-empty 'chapters' array.")
+
+    avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=avatar_override)
+    available_avatar_moods = set(avatar_cfg["availableMoods"]) if avatar_cfg else set()
 
     reg = load_voice_registry()
     top_voice = voice_override or proj.get("default_voice") or proj.get("voice")
@@ -397,7 +403,23 @@ def lint_project(
             prev_prim = prim
             warnings.extend(audit_scene_canvas_copy(str(sc.get("id")), str(prim), sc_data))
 
+            if avatar_cfg:
+                sc_av = extract_scene_avatar_fields(sc)
+                sc_mood = sc_av.get("avatarMood")
+                if sc_mood and sc_mood != "normal" and sc_mood not in available_avatar_moods:
+                    warnings.append(
+                        f"[Avatar Mood] Scene '{sc.get('id')}' requests avatarMood={sc_mood!r} not found in pack "
+                        f"'{avatar_cfg['packName']}' (available: {sorted(available_avatar_moods)})."
+                    )
+
             for cl in sc.get("clauses", []):
+                if avatar_cfg:
+                    cl_mood = extract_clause_avatar_mood(cl)
+                    if cl_mood and cl_mood != "normal" and cl_mood not in available_avatar_moods:
+                        warnings.append(
+                            f"[Avatar Mood] Scene '{sc.get('id')}' clause requests avatarMood={cl_mood!r} not found in pack "
+                            f"'{avatar_cfg['packName']}' (available: {sorted(available_avatar_moods)})."
+                        )
                 if cl.get("voice"):
                     clvid, clvcfg = resolve_voice_entry(cl.get("voice"), reg)
                     if not clvcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / clvcfg.get("gpt_weights", "")).is_file():

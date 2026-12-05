@@ -93,6 +93,7 @@ const entryCode = `
   export * from './src/core/schemas';
   export * from './src/core/motion';
   export * from './src/core/icons';
+  export * from './src/core/AvatarOverlay';
   export * from './src/theme/tokens';
   export * from './src/review/timelineIndex';
 `;
@@ -684,4 +685,112 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   });
   assert.equal(enUnapprovedGroups.length, 1);
   assert.equal(enUnapprovedGroups[0].visibleScenes[0].sc.sceneId, 'ch2_s1');
+});
+
+test('5. live_web_showcase full_bleed frameless video mode (schema + SSR + fade-only)', () => {
+  const schema = runtime.PRIMITIVE_DATA_SCHEMAS.live_web_showcase;
+  assert.ok(schema.safeParse({ mode: 'full_bleed', videoFile: 'assets/hf_intro.mp4' }).success);
+  assert.ok(schema.safeParse({ fullBleed: true, objectFit: 'contain', videoFile: 'assets/hf_intro.mp4', footnote: 'HyperFrames 1080p' }).success);
+  assert.equal(schema.safeParse({ mode: 'invalid_mode', videoFile: 'assets/hf_intro.mp4' }).success, false);
+
+  const payloadFullBleed = makeTestPayload({
+    id: 'fb_s1',
+    primitive: 'live_web_showcase',
+    data: { mode: 'full_bleed', videoFile: 'assets/hf_intro.mp4' },
+  });
+  const htmlFullBleed = renderPayloadAtFrame(payloadFullBleed, 45);
+  assert.ok(htmlFullBleed.includes('data-full-bleed="true"'), 'full_bleed mode must render frameless full-bleed stage');
+  assert.ok(htmlFullBleed.includes('object-fit:cover'), 'full_bleed mode defaults to edge-to-edge cover');
+  assert.ok(!htmlFullBleed.includes('border-radius:16px'), 'full_bleed mode must not wrap video in framed 16px card');
+  assert.ok(!htmlFullBleed.includes('width:1160px'), 'full_bleed mode must not shrink video into 1160px box');
+
+  const payloadFramed = makeTestPayload({
+    id: 'framed_s1',
+    primitive: 'live_web_showcase',
+    data: { videoFile: 'assets/web_demo.mp4' },
+  });
+  const htmlFramed = renderPayloadAtFrame(payloadFramed, 45);
+  assert.ok(!htmlFramed.includes('data-full-bleed="true"'), 'default live_web_showcase stays framed');
+  assert.ok(htmlFramed.includes('border-radius:16px'), 'default live_web_showcase keeps rounded card frame');
+});
+
+test('6. PNGTuber AvatarOverlay (200px default, lip-sync, blink, mood pop-in, zero green glow, subtitle safety)', () => {
+  const avatarCfg = {
+    enabled: true,
+    packName: 'brown_bear_default',
+    sizePx: 200,
+    shape: 'sticker',
+    glowMode: 'amber',
+    motion: 'editorial',
+    position: 'bottom_left',
+    sensitivity: 'balanced',
+    reactionDurationSec: 2.0,
+    sprites: {
+      idle: 'preview_test/avatar_idle.png',
+      blink: 'preview_test/avatar_blink.png',
+      talk: 'preview_test/avatar_talk.png',
+      talk_blink: 'preview_test/avatar_talk_blink.png',
+      question: 'preview_test/avatar_question.png',
+      inspect: 'preview_test/avatar_inspect.png',
+      alert: 'preview_test/avatar_alert.png',
+    },
+  };
+
+  // Waveform: quiet frames 0..19, loud frames 20..120
+  const wf = Array.from({ length: 180 }, (_, f) => Array(16).fill(f >= 20 && f <= 120 ? 0.65 : 0.01));
+  const payload = makeTestPayload(
+    {
+      id: 'av_s1',
+      primitive: 'flow_3node',
+      avatarMood: 'inspect',
+      avatarMoodDurationSec: 1.5,
+      clauses: [
+        { sceneId: 'av_s1', clauseIndex: 0, displayText: '先扒一下底层源码', ttsText: '先扒一下底层源码，', start: 0.0, end: 1.6, chars: [] },
+        { sceneId: 'av_s1', clauseIndex: 1, displayText: '正常张嘴继续讲', ttsText: '正常张嘴继续讲，', start: 1.7, end: 3.1, chars: [] },
+        { sceneId: 'av_s1', clauseIndex: 2, displayText: '最崩溃的瞬间是什么？', ttsText: '最崩溃的瞬间是什么？', start: 3.2, end: 4.8, chars: [], avatarMood: 'question' },
+      ],
+      data: { nodes: [{ title: '入口' }, { title: '内核' }] },
+    },
+    { avatar: avatarCfg, waveform: wf }
+  );
+
+  // Frame 10 (0.33s): scene-level avatarMood 'inspect' pops in at 200px & narrows subtitle max-width
+  const htmlInspect = renderPayloadAtFrame(payload, 10);
+  assert.ok(htmlInspect.includes('data-avatar-overlay="true"'), 'Avatar overlay must render');
+  assert.ok(htmlInspect.includes('data-avatar-sprite="inspect"'), 'Scene mood must pop in during reaction window');
+  assert.ok(htmlInspect.includes('data-avatar-size="200"'), 'Default sticker size must be 200px');
+  assert.ok(htmlInspect.includes('max-width:68%'), 'Subtitle max-width must narrow to avoid avatar overlap');
+  assert.ok(!htmlInspect.includes('#10B981') && !htmlInspect.includes('16, 185, 129'), 'Avatar must never emit green glow');
+
+  // Frame 75 (2.5s): past 1.5s reaction window -> returns to voice-synced talk sprite
+  const htmlTalk = renderPayloadAtFrame(payload, 75);
+  assert.ok(htmlTalk.includes('data-avatar-sprite="talk"'), 'After scene mood duration, must return to waveform-driven talk sprite');
+
+  // Frame 102 (3.4s): clause 2 has explicit avatarMood='question'
+  const htmlClauseMood = renderPayloadAtFrame(payload, 102);
+  assert.ok(htmlClauseMood.includes('data-avatar-sprite="question"'), 'Clause-level avatarMood must trigger during clause');
+
+  // Frame 153 (5.1s, past clause 2's 0.14s caption hold & quiet tail): mouth closes cleanly back to idle/blink
+  const htmlQuiet = renderPayloadAtFrame(payload, 153);
+  assert.ok(
+    htmlQuiet.includes('data-avatar-sprite="idle"') || htmlQuiet.includes('data-avatar-sprite="blink"'),
+    'Quiet tail must close mouth cleanly'
+  );
+
+  // Scene with avatar: false hides avatar and restores wide 78% subtitle max-width
+  const hiddenPayload = makeTestPayload(
+    { id: 'av_hide', primitive: 'chapter_card', avatar: false, data: { headline: 'Hidden Avatar' } },
+    { avatar: avatarCfg, waveform: wf }
+  );
+  const htmlHidden = renderPayloadAtFrame(hiddenPayload, 30);
+  assert.ok(!htmlHidden.includes('data-avatar-overlay="true"'), 'scene.avatar=false must hide avatar');
+  assert.ok(htmlHidden.includes('max-width:78%'), 'Hidden avatar must restore full 78% subtitle width');
+
+  // Verify ALL mood glow modes emit zero green
+  for (const mode of ['amber', 'white', 'mood', 'none']) {
+    for (const mood of ['normal', 'hello', 'idea', 'emphasize', 'inspect', 'approve', 'question', 'awkward', 'wait', 'alert']) {
+      const st = runtime.resolveAvatarGlowStyle(mode, mood, true, 0.7);
+      assert.ok(!/10b981|139f6b|17b7a6|1ec286|16,\s*185,\s*129/i.test(`${st.ringColor} ${st.glowColor}`), `Green glow forbidden (${mode}/${mood})`);
+    }
+  }
 });

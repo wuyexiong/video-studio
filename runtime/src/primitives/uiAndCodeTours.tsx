@@ -318,17 +318,92 @@ export const PrimitiveFocusHudDemo: React.FC<{ scene: StudioScene }> = ({ scene 
   );
 };
 
-// 7. live_web_showcase — True 60fps Video Stream + Footnote + Non-Overlapping Side Forensic Callout
+// 7. live_web_showcase — True 60fps Video Stream + Footnote + Non-Overlapping Side Forensic Callout (plus `mode: 'full_bleed'` frameless 1920×1080 passthrough)
 export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const d = scene.data || {};
   const callout = d.callout;
+  const isFullBleed = d.mode === 'full_bleed' || d.fullBleed === true;
   const beat2 = getBeatFrame(scene, 1, fps, 0.48);
 
   const enter = settle(spring({ frame, fps, config: SPRING_SNAPPY }));
   const sideEnter = settle(spring({ frame: frame - beat2, fps, config: SPRING_SNAPPY }));
   const pal = tonePalette(callout?.tone || 'coral');
+
+  if (isFullBleed) {
+    const fitMode: 'cover' | 'contain' = d.objectFit === 'contain' ? 'contain' : 'cover';
+    return (
+      <AbsoluteFill data-full-bleed="true" style={{ background: TOKENS.canvas, overflow: 'hidden' }}>
+        {d.videoFile ? (
+          <PreviewSafeVideo src={safeStaticSrc(d.videoFile)} objectFit={fitMode} background={TOKENS.canvas} />
+        ) : (
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: TOKENS.fontMono, fontSize: 28, color: TOKENS.inkMuted }}>
+            {d.placeholderLabel || 'Full-Bleed Video'}
+          </div>
+        )}
+
+        {d.footnote && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 26,
+              right: 40,
+              padding: '6px 16px',
+              borderRadius: 999,
+              background: 'rgba(20, 20, 22, 0.74)',
+              border: `1px solid ${TOKENS.border}`,
+              backdropFilter: 'blur(10px)',
+              WebkitBackdropFilter: 'blur(10px)',
+              fontFamily: TOKENS.fontMono,
+              fontSize: 18,
+              fontWeight: 600,
+              color: TOKENS.inkSecondary,
+              zIndex: 20,
+            }}
+          >
+            {d.footnote}
+          </div>
+        )}
+
+        {callout && (
+          <div
+            style={{
+              position: 'absolute',
+              right: 52,
+              top: '46%',
+              width: 420,
+              background: 'rgba(38, 38, 38, 0.9)',
+              border: `2px solid ${pal.border}`,
+              borderRadius: 18,
+              padding: '26px 28px',
+              boxShadow: '0 24px 54px rgba(0,0,0,0.58)',
+              backdropFilter: 'blur(12px)',
+              WebkitBackdropFilter: 'blur(12px)',
+              opacity: sideEnter,
+              transform: `translate3d(${interpolate(sideEnter, [0, 1], [32, 0]).toFixed(2)}px, -50%, 0)`,
+              zIndex: 20,
+            }}
+          >
+            {callout.badge && (
+              <div style={{ display: 'inline-block', padding: '5px 14px', borderRadius: 999, background: pal.bg, border: `1px solid ${pal.border}`, color: pal.fg, fontFamily: TOKENS.fontMono, fontSize: 17, fontWeight: 800, marginBottom: 14 }}>
+                {callout.badge}
+              </div>
+            )}
+            <div style={{ fontSize: 28, fontWeight: 800, color: TOKENS.ink, marginBottom: 10, lineHeight: 1.28, textWrap: 'balance' as any }}>{callout.title}</div>
+            {callout.bigMetric && (
+              <div style={{ fontFamily: TOKENS.fontMono, fontSize: 50, fontWeight: 800, color: pal.fg, lineHeight: 1.08 }}>
+                {formatRollingMetric(callout.bigMetric, sideEnter)}
+              </div>
+            )}
+            {callout.note && (
+              <div style={{ fontSize: 20, fontWeight: 600, color: TOKENS.inkSecondary, marginTop: 10, lineHeight: 1.42, textWrap: 'balance' as any }}>{callout.note}</div>
+            )}
+          </div>
+        )}
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>

@@ -87,7 +87,7 @@ PRIMITIVE_SPECIFIC_KEYS: dict[str, set[str]] = {
         "agentReply",
         "agentSubTree",
     },
-    "live_web_showcase": {"videoFile", "placeholderLabel", "footnote", "callout"},
+    "live_web_showcase": {"mode", "fullBleed", "objectFit", "videoFile", "placeholderLabel", "footnote", "callout"},
     "terminal_code_live": {"windowTitle", "badge", "lines"},
     "ranked_bars": {"heading", "heroStat", "bars"},
     "evidence_clip": {"docType", "docMeta", "docTitle", "excerpts"},
@@ -377,6 +377,7 @@ PRIMITIVE_ALLOWED_KEYS: dict[str, set[str]] = {
 
 PRIMITIVE_ALLOWED_MODES: dict[str, set[str]] = {
     "focus_hud_demo": {"default", "blur_handoff", "blur_strikethrough"},
+    "live_web_showcase": {"default", "full_bleed"},
     "skill_editor_spotlight": {"default", "lint_cleanup"},
     "traffic_gate_box": {"default", "github_pr_checks", "checks_gate", "deep_module"},
     "pipeline_timeline_flow": {"default", "dual_track_race"},
@@ -516,6 +517,10 @@ def validate_scene_data_schema(sc_id: str, prim: str, sc_data: Any, strict: bool
             valid_modes = PRIMITIVE_ALLOWED_MODES.get(prim)
             if valid_modes and val not in valid_modes:
                 issues.append(f"[Schema Invalid Mode] Scene '{sc_id}' ({prim}) data.mode={val!r} must be one of {sorted(valid_modes)}.")
+        elif k == "objectFit" and val is not None and val not in {"cover", "contain"}:
+            issues.append(f"[Schema Invalid Enum] Scene '{sc_id}' ({prim}) data.objectFit={val!r} must be one of ['contain', 'cover'].")
+        elif k == "fullBleed" and val is not None and not isinstance(val, bool):
+            issues.append(f"[Schema Type Error] Scene '{sc_id}' ({prim}) data.fullBleed must be a boolean, got {type(val).__name__}.")
         elif k == "rows" and val is not None:
             if prim == "row_permission_table":
                 if not isinstance(val, list):

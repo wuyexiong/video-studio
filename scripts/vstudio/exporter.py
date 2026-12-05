@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 from .config import CHROME_PATH, FFMPEG, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, sha256_str
+from .avatar import resolve_avatar_config, stage_avatar_pack
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon
 from .linter import describe_primitives, lint_project
@@ -366,6 +367,8 @@ def main():
     parser.add_argument("--out-dir", required=False, help="Output directory for MP4, SRT, and preview props")
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. default, narrator, female_01, 女声)")
+    parser.add_argument("--avatar", type=str, default=None, help="Override PNGTuber avatar pack ('default', pack directory path, or 'none' to disable)")
+    parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay even if enabled in video_project.json")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
@@ -448,7 +451,15 @@ def main():
         print(f"==> [{'Stopped' if was_stopped else 'No Running Studio Found'}] Project '{slug}' ({proj_dir})")
         return
 
-    warnings = lint_project(proj, strict_sync=args.strict_sync, voice_override=args.voice, warn_missing_oov_dict=True)
+    effective_avatar = "none" if args.no_avatar else args.avatar
+    warnings = lint_project(
+        proj,
+        strict_sync=args.strict_sync,
+        voice_override=args.voice,
+        warn_missing_oov_dict=True,
+        proj_dir=proj_dir,
+        avatar_override=effective_avatar,
+    )
     for w in warnings:
         print("LINT WARN:", w)
     if args.lint_only:
@@ -477,6 +488,7 @@ def main():
             slug=slug,
             fps=fps,
             mode_name="dry-preview",
+            avatar_override=effective_avatar,
         )
         if not args.no_storyboard:
             render_storyboard_sheet_jpg(
@@ -562,6 +574,7 @@ def main():
             slug=slug,
             fps=fps,
             mode_name="preview",
+            avatar_override=effective_avatar,
         )
         if not args.no_storyboard:
             render_storyboard_sheet_jpg(
@@ -606,6 +619,10 @@ def main():
 
     try:
         job_pub_dir.mkdir(parents=True, exist_ok=True)
+        avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=effective_avatar)
+        avatar_payload, _, avatar_mtime = stage_avatar_pack(
+            avatar_cfg, job_pub_dir, job_rel, use_hardlink=True
+        )
         chapter_jobs: list[dict] = []
         all_ch_durs = [c_item["chapterDurationSec"] for c_item in chapters]
         flex_weights = quantize_chapter_flex_weights(all_ch_durs)
@@ -617,7 +634,10 @@ def main():
 
             # Stage any scene videoFile / avatarFile / imageFile paths relative to project dir
             staged_scenes = json.loads(json.dumps(ch["scenes"]))
-            latest_asset_mtime = stage_scene_media_files(staged_scenes, proj_dir, job_pub_dir, job_rel)
+            latest_asset_mtime = max(
+                avatar_mtime,
+                stage_scene_media_files(staged_scenes, proj_dir, job_pub_dir, job_rel),
+            )
 
             waveform_frames = compute_voice_waveform_frames(ch["audioAbsPath"], fps=fps, n_bars=16)
 
@@ -640,6 +660,8 @@ def main():
                 "scenes": staged_scenes,
                 "captions": ch["captions"],
             }
+            if avatar_payload:
+                payload["avatar"] = avatar_payload
             props_json = json.dumps({"payload": payload}, ensure_ascii=False, sort_keys=True)
             render_key = build_chapter_render_cache_key(
                 payload=payload,

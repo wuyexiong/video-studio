@@ -17,6 +17,7 @@ import webbrowser
 from pathlib import Path
 
 from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
+from .avatar import resolve_avatar_config, stage_avatar_pack
 from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
 
@@ -273,6 +274,7 @@ def stage_preview_bundle(
     slug: str,
     fps: int,
     mode_name: str,
+    avatar_override: str | None = None,
 ) -> tuple[Path, Path, str, Path]:
     """
     Persistently stage chapter WAVs & visual media into isolated `<public_root>/<preview_key>/`
@@ -291,6 +293,12 @@ def stage_preview_bundle(
     all_ch_durs = [c_item["chapterDurationSec"] for c_item in chapters]
     chapter_payloads: list[dict] = []
     keep_files: set[str] = {"preview_bundle.json"}
+
+    avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=avatar_override)
+    avatar_payload, avatar_keep, _ = stage_avatar_pack(
+        avatar_cfg, preview_pub_dir, preview_rel, use_hardlink=False
+    )
+    keep_files.update(avatar_keep)
 
     for ch in chapters:
         c_num = ch["chapterIndex"]
@@ -335,7 +343,7 @@ def stage_preview_bundle(
                     if field == "videoFile" and not d.get("placeholderLabel"):
                         d["placeholderLabel"] = f"Preview Pending Capture · {Path(raw_ref).name}"
 
-        chapter_payloads.append({
+        ch_payload_obj = {
             "fps": fps,
             "chapterIndex": c_num,
             "totalChapters": total_ch,
@@ -352,7 +360,10 @@ def stage_preview_bundle(
             "waveform": waveform_frames,
             "scenes": staged_scenes,
             "captions": ch["captions"],
-        })
+        }
+        if avatar_payload:
+            ch_payload_obj["avatar"] = avatar_payload
+        chapter_payloads.append(ch_payload_obj)
 
     resolved_proj_dir = str(proj_dir.resolve())
     project_title = proj.get("title", slug)
@@ -617,6 +628,8 @@ def launch_or_refresh_studio(
                 already_running = False
 
         if already_running:
+            if desired_engine == "review-player":
+                ensure_review_app_built(RUNTIME_DIR)
             srv_meta = {
                 "port": port,
                 "url": url,

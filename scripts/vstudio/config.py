@@ -153,6 +153,16 @@ MLX_AUDIO_LOG_PATH = Path(os.environ.get("VSTUDIO_MLX_LOG_PATH", "/tmp/vstudio_m
 DEFAULT_VOICE_ID = str(os.environ.get("VSTUDIO_DEFAULT_VOICE") or LOCAL_CONFIG.get("default_voice") or "default").strip()
 
 
+DEFAULT_AVATAR_DIR = (
+    Path(str(os.environ.get("VSTUDIO_DEFAULT_AVATAR") or LOCAL_CONFIG.get("default_avatar"))).expanduser()
+    if (os.environ.get("VSTUDIO_DEFAULT_AVATAR") or LOCAL_CONFIG.get("default_avatar"))
+    else None
+)
+
+
+AVATAR_DEFAULTS = dict(LOCAL_CONFIG.get("avatar_defaults") or {}) if isinstance(LOCAL_CONFIG.get("avatar_defaults"), dict) else {}
+
+
 VOICE_CLONE_ROOT = Path(
     os.environ.get("VSTUDIO_VOICE_ROOT") or LOCAL_CONFIG.get("voice_clone_root") or "~/VoiceClone"
 ).expanduser()

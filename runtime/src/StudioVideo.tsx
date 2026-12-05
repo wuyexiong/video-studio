@@ -20,7 +20,9 @@ import {
   hasDistinctPhoneticTts,
 } from './core/reviewHud';
 import { VoiceWaveformHud } from './core/VoiceWaveformHud';
+import { AvatarOverlay, computeAvatarSubtitleMaxWidthPct, isAvatarVisibleOnScene } from './core/AvatarOverlay';
 import type {
+  AvatarRenderConfig,
   ChapterRenderPayload,
   CharTiming,
   ClauseTiming,
@@ -73,6 +75,7 @@ import {
 import { SPRING_SILKY, TOKENS, settle } from './theme/tokens';
 
 export type {
+  AvatarRenderConfig,
   ChapterRenderPayload,
   CharTiming,
   ClauseTiming,
@@ -219,6 +222,7 @@ export const StudioVideo: React.FC<{
       : null;
   const showSegmentedBar = TOKENS.segmentedTopBarDefault !== false && segWeights !== null;
   const showWaveform = payload?.showWaveform ?? TOKENS.showWaveformDefault;
+  const avatarVisible = isAvatarVisibleOnScene(payload?.avatar, activeScene);
 
   return (
     <AbsoluteFill
@@ -375,14 +379,18 @@ export const StudioVideo: React.FC<{
         const durTag = `${(sc.duration || (endF - fromF) / fps).toFixed(1)}s`;
         const seqTrackName = `${diffPrefix}${sc.id} · ${sc.primitive} (${durTag})${leadCaption ? ` · ${leadCaption}` : ''}`;
         const PrimComp = resolvePrimitiveComponent(sc);
+        const isFullBleedScene =
+          sc.primitive === 'live_web_showcase' &&
+          (sc.data?.mode === 'full_bleed' || sc.data?.fullBleed === true);
         const headerSafeTop = computeSceneHeaderSafeTop(sc.data, headerMinTop);
-        const needsAutoSafeShift = headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
+        const needsAutoSafeShift =
+          !isFullBleedScene && headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
         const extraY = needsAutoSafeShift ? Math.min(54, Math.round(headerSafeTop * 0.22)) : 0;
         const safeScale = headerSafeTop >= 250 ? 0.94 : 1;
 
         return (
           <Sequence key={sc.id} name={seqTrackName} from={fromF} durationInFrames={durF}>
-            <SceneStageTransition durationInFrames={durF}>
+            <SceneStageTransition durationInFrames={durF} fadeOnly={isFullBleedScene}>
               <SceneThesisHeader scene={sc} minTop={headerMinTop} />
               {extraY > 0 || safeScale < 1 ? (
                 <AbsoluteFill
@@ -412,6 +420,7 @@ export const StudioVideo: React.FC<{
         });
         const showTtsHint =
           previewHud && hasDistinctPhoneticTts(activeCaption.displayText, activeCaption.ttsText);
+        const subMaxPct = computeAvatarSubtitleMaxWidthPct(payload?.avatar, avatarVisible, isXlSub ? 78 : 76);
         return (
           <>
             <div
@@ -436,7 +445,7 @@ export const StudioVideo: React.FC<{
                   color: TOKENS.ink,
                   letterSpacing: '0.015em',
                   boxShadow: '0 12px 32px rgba(0,0,0,0.46)',
-                  maxWidth: isXlSub ? '78%' : '76%',
+                  maxWidth: `${subMaxPct}%`,
                   textAlign: 'center',
                   opacity: capFade,
                   transform: 'none',
@@ -451,6 +460,11 @@ export const StudioVideo: React.FC<{
           </>
         );
       })()}
+
+      {/* Bottom-Left Deterministic PNGTuber Companion Mascot Overlay */}
+      {payload?.avatar && (
+        <AvatarOverlay avatar={payload.avatar} waveform={payload.waveform} frame={frame} fps={fps} activeScene={activeScene} activeCaption={activeCaption} allScenes={scenes} />
+      )}
 
       {/* Bottom-Right Real-Time Voice Waveform HUD (defaults to 'silk_prism'; preserves 'silk_ribbon' and original 'bars') */}
       {showWaveform !== false && Array.isArray(payload?.waveform) && payload.waveform.length > 0 && (() => {

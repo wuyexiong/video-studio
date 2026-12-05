@@ -58,6 +58,7 @@ export interface ClauseTiming {
   start: number; // chapter-relative seconds
   end: number;
   chars: CharTiming[];
+  avatarMood?: string;
 }
 
 export type SceneDataPayload = Record<string, any>;
@@ -73,6 +74,9 @@ export interface StudioScene<P extends PrimitiveType = PrimitiveType> {
   clauses: ClauseTiming[];
   data: SceneDataPayload;
   diffStatus?: SceneDiffStatus;
+  avatar?: boolean;
+  avatarMood?: string;
+  avatarMoodDurationSec?: number;
 }
 
 export interface DiffSceneWindow {
@@ -90,6 +94,26 @@ export interface DiffSceneWindow {
 
 export type WaveformStyle = 'bars' | 'silk_ribbon' | 'silk_prism';
 
+export type AvatarShape = 'sticker' | 'circle' | 'rounded';
+export type AvatarGlowMode = 'amber' | 'white' | 'mood' | 'none';
+export type AvatarMotion = 'editorial' | 'bouncy' | 'still';
+export type AvatarPosition = 'bottom_left' | 'bottom_right';
+export type AvatarSensitivity = 'calm' | 'balanced' | 'lively';
+
+export interface AvatarRenderConfig {
+  enabled?: boolean;
+  packName?: string;
+  sizePx?: number;
+  shape?: AvatarShape;
+  glowMode?: AvatarGlowMode;
+  motion?: AvatarMotion;
+  position?: AvatarPosition;
+  sensitivity?: AvatarSensitivity;
+  reactionDurationSec?: number;
+  hideOnChapterCards?: boolean;
+  sprites: Record<string, string>;
+}
+
 export interface ChapterRenderPayload {
   fps: number;
   chapterIndex: number;
@@ -106,6 +130,7 @@ export interface ChapterRenderPayload {
   subtitleFontSize?: number;
   chapterHudFontSize?: number;
   waveform?: number[][];
+  avatar?: AvatarRenderConfig;
   scenes: StudioScene[];
   captions: ClauseTiming[];
 }

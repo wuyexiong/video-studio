@@ -85,10 +85,11 @@ export function getSmoothClauseValue(
   return Math.max(0, Math.min(1, val));
 }
 
-export const SceneStageTransition: React.FC<{ durationInFrames: number; children: React.ReactNode }> = ({
-  durationInFrames,
-  children,
-}) => {
+export const SceneStageTransition: React.FC<{
+  durationInFrames: number;
+  fadeOnly?: boolean;
+  children: React.ReactNode;
+}> = ({ durationInFrames, fadeOnly = false, children }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const enterP = settle(spring({ frame, fps, config: SPRING_SILKY }));
@@ -101,7 +102,7 @@ export const SceneStageTransition: React.FC<{ durationInFrames: number; children
         easing: Easing.in(Easing.cubic),
       })
     : 1;
-  const isStationary = enterP === 1 && !isExiting;
+  const isStationary = fadeOnly || (enterP === 1 && !isExiting);
   const scale = interpolate(enterP, [0, 1], [0.985, 1]) * interpolate(exitP, [0, 1], [0.99, 1]);
   const translateY = interpolate(enterP, [0, 1], [14, 0]);
 

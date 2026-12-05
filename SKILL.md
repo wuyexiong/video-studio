@@ -43,7 +43,7 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
    python3 <SKILL_ROOT>/scripts/build_video.py \
      --describe-primitives chapter_card,focus_hud_demo,flow_3node,matrix_compare
    ```
-3. Keep `"default_preset": "chat"` consistent across scenes, write plain strings inside `clauses[]` unless brand phonetic respelling or speaker override is needed, and lint before rendering:
+3. Keep `"default_preset": "chat"` consistent across scenes, add `"avatar": "default"` at top level whenever the user's global PNGTuber IP pack (`default_avatar` in `.vstudio.local.json`) should appear (using optional scene/clause `avatarMood` tags like `"hello"`, `"idea"`, `"emphasize"`, `"inspect"`, `"approve"`, `"question"`, `"awkward"`, `"wait"`, `"alert"` — or `--no-avatar` to disable), write plain strings inside `clauses[]` unless brand phonetic respelling or speaker/mood override is needed, and lint before rendering:
    ```bash
    python3 <SKILL_ROOT>/scripts/build_video.py \
      --project ./video_project.json \

@@ -61,6 +61,7 @@ def compute_scene_content_hash(raw_sc: dict, proj_dir: Path) -> str:
             "t": str(c.get("ttsText") or c.get("tts_text") or c.get("displayText") or c.get("display_text") or "").strip(),
             "v": str(c.get("voice") or ""),
             "p": str(c.get("preset") or ""),
+            "m": str(c.get("avatarMood") or c.get("avatar_mood") or ""),
         }
         for c in (raw_sc.get("clauses") or [])
     ]
@@ -69,6 +70,9 @@ def compute_scene_content_hash(raw_sc: dict, proj_dir: Path) -> str:
             "primitive": str(raw_sc.get("primitive") or ""),
             "data": raw_data,
             "clauses": clauses_sig,
+            "avatar": raw_sc.get("avatar"),
+            "avatarMood": raw_sc.get("avatarMood") or raw_sc.get("avatar_mood"),
+            "avatarMoodDurationSec": raw_sc.get("avatarMoodDurationSec") or raw_sc.get("avatar_mood_duration_sec"),
         },
         ensure_ascii=False,
         sort_keys=True,
