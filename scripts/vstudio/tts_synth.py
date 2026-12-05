@@ -95,10 +95,11 @@ def _select_next_retry_config(
 
 PODCAST_MASTER_AF = (
     "highpass=f=75,"
-    "equalizer=f=175:t=q:w=1.1:g=1.3,"
-    "equalizer=f=6400:t=q:w=2.0:g=-2.2,"
-    "acompressor=threshold=-20dB:ratio=2.6:attack=12:release=140:makeup=1.8,"
-    "loudnorm=I=-16.5:TP=-1.0:LRA=3.5"
+    "equalizer=f=175:t=q:w=1.1:g=1.2,"
+    "equalizer=f=3200:t=q:w=1.4:g=1.0,"
+    "equalizer=f=6800:t=q:w=2.0:g=-1.6,"
+    "acompressor=threshold=-18dB:ratio=1.8:attack=16:release=160:makeup=1.2,"
+    "loudnorm=I=-15.0:TP=-1.0:LRA=5.5"
 )
 
 
@@ -119,21 +120,25 @@ def compute_semantic_pause_ms(
     scene_pause_override: int | None = None,
     chapter_tail_override: int | None = None,
     multi_chapter: bool = True,
+    speed_factor: float = 1.0,
 ) -> int:
     """
-    Forensic 3-Tier Semantic Breath & Suspense Pause Engine:
-    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV:
-      * L1 Intra-thought continuation (comma / enjambment): ~150ms silence -> ~205ms true acoustic breath
-      * L2 Full statement / scene transition (period / exclamation): ~475ms silence -> ~530ms true reset
-      * L3 Rhetorical question or contrast pivot ('但'/'不過'/'最關鍵'): ~690-820ms silence -> ~750-875ms suspense!
+    Speed-Aware 3-Tier Semantic Breath & Suspense Pause Engine:
+    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV and scales
+      silences inversely with speed_factor (>1.0) to prevent dead-air voids on brisk cuts.
     """
     s = tts_txt.strip()
     jitter = (int(sha256_str(s)[:4], 16) % 31) - 15  # deterministic +-15ms human micro-variance
+    spd = max(0.85, float(speed_factor or 1.0))
+    scale = (1.0 / (spd ** 1.15)) if spd > 1.01 else 1.0
+
+    def _s(base_ms: int, floor_ms: int) -> int:
+        return max(int(round(floor_ms * scale)), int(round((base_ms + jitter) * scale)))
 
     if is_chapter_end:
         if chapter_tail_override is not None:
-            return int(chapter_tail_override)
-        return max(340, (620 if multi_chapter else 380) + jitter)
+            return max(260, int(round(int(chapter_tail_override) * scale)))
+        return _s(540 if multi_chapter else 360, 320)
 
     is_question = bool(
         re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s)
@@ -149,22 +154,22 @@ def compute_semantic_pause_ms(
 
     if is_scene_end:
         if scene_pause_override is not None:
-            return int(scene_pause_override)
+            return max(220, int(round(int(scene_pause_override) * scale)))
         if is_question:
-            return max(520, 760 + jitter)
+            return _s(585, 520)
         if next_is_contrast:
-            return max(460, 620 + jitter)
-        return max(380, 485 + jitter)
+            return _s(500, 420)
+        return _s(415, 340)
 
     # Intra-scene boundary between clauses
     if is_question:
-        return max(520, 690 + jitter)
+        return _s(555, 520)
     if ends_full_stop:
-        return max(380, 465 + jitter)
+        return _s(385, 320)
     if next_is_contrast:
-        return max(240, 310 + jitter)
+        return _s(285, 240)
     # Continuation comma / short breath
-    return max(120, 152 + (jitter // 2))
+    return max(int(round(105 * scale)), int(round((145 + (jitter // 2)) * scale)))
 
 
 def _bilingual_preset_guard(preset: str | None, text: str, vcfg: dict | None = None) -> str | None:
@@ -218,6 +223,23 @@ def _resolve_asr_lang_hint(resolved_lang: str, text: str) -> str | None:
     return resolved_lang
 
 
+_MOOD_PRESET_MAP = {"question": "hook", "idea": "hook", "emphasize": "hook", "alert": "alert", "awkward": "alert"}
+
+
+def _resolve_clause_preset(
+    cl: dict, scene_preset: str | None, vcfg: dict | None, text: str,
+    scene_mood: str | None = None, auto_mood_presets: bool = True,
+) -> str | None:
+    if cl.get("preset"):
+        return _bilingual_preset_guard(cl.get("preset"), text, vcfg)
+    base_p = scene_preset or (vcfg or {}).get("default_preset") or "chat"
+    if auto_mood_presets and base_p in ("chat", "zh"):
+        cand = _MOOD_PRESET_MAP.get((cl.get("avatarMood") or scene_mood or "").strip().lower())
+        if cand and cand in ((vcfg or {}).get("presets") or {}) and _count_bilingual_en_tokens(text, base_p) <= 2:
+            return cand
+    return _bilingual_preset_guard(base_p, text, vcfg)
+
+
 def _plan_scene_clause_groups(
     clauses_in: list[dict],
     sc_voice: str,
@@ -229,15 +251,10 @@ def _plan_scene_clause_groups(
     max_group_units: int = 88,
     max_bilingual_group_units: int = 78,
     max_group_en_tokens: int = 4,
+    scene_mood: str | None = None,
+    auto_mood_presets: bool = True,
 ) -> list[tuple[list[int], list[str], str, str | None]]:
-    """
-    Coherent Bilingual & Pure-Chinese Clause Grouping:
-    - Contiguous clauses sharing (voice, effective_preset) group into smooth scene-level `cut0` AR passes
-      even when they contain everyday English terms (AI, API, SOP, Context, KV Cache, Claude), relying on
-      whole-group Whisper English verification + per-clause partial-salvage instead of fragmenting the scene.
-    - Caps English token density (`max_group_en_tokens`) and bilingual group length (`max_bilingual_group_units`)
-      so ultra-dense English clauses isolate cleanly without triggering GPT-SoVITS AR attention drift.
-    """
+    """Coherent bilingual & emotion-aware clause grouping into smooth cut0 AR passes."""
     clauses_in = [normalize_clause_entry(c) for c in clauses_in]
     out: list[tuple[list[int], list[str], str, str | None]] = []
     n = len(clauses_in)
@@ -247,8 +264,7 @@ def _plan_scene_clause_groups(
         v0 = voice_override or cl0.get("voice") or sc_voice
         _, vcfg0 = resolve_voice_entry(v0, reg)
         t0 = (cl0.get("tts_text") or cl0["display_text"]).strip()
-        raw_p0 = cl0.get("preset") or preset or vcfg0.get("default_preset") or "chat"
-        p0 = _bilingual_preset_guard(raw_p0, t0, vcfg0)
+        p0 = _resolve_clause_preset(cl0, preset, vcfg0, t0, scene_mood=scene_mood, auto_mood_presets=auto_mood_presets)
         u0 = count_units(t0)
         en0 = _count_bilingual_en_tokens(t0, p0)
         cap0 = max_bilingual_group_units if en0 > 0 else max_group_units
@@ -268,8 +284,7 @@ def _plan_scene_clause_groups(
             vj = voice_override or clj.get("voice") or sc_voice
             _, vcfgj = resolve_voice_entry(vj, reg)
             tj = (clj.get("tts_text") or clj["display_text"]).strip()
-            raw_pj = clj.get("preset") or preset or vcfgj.get("default_preset") or "chat"
-            pj = _bilingual_preset_guard(raw_pj, tj, vcfgj)
+            pj = _resolve_clause_preset(clj, preset, vcfgj, tj, scene_mood=scene_mood, auto_mood_presets=auto_mood_presets)
             uj = count_units(tj)
             enj = _count_bilingual_en_tokens(tj, pj)
             next_en = grp_en + enj
@@ -744,35 +759,28 @@ def synth_and_align_group(
 
 def make_warm_sfx(kind: str, sr: int = 48000) -> np.ndarray:
     if kind == "warm_pop":
-        dur = 0.050
+        dur = 0.055
         t = np.linspace(0, dur, int(sr * dur), endpoint=False)
-        freq = np.linspace(290, 135, len(t))
-        env = np.exp(-t * 72.0) * np.sin(np.pi * np.minimum(1.0, t / 0.006) * 0.5)
-        return (np.sin(2 * np.pi * np.cumsum(freq) / sr) * env * 0.032).astype(np.float32)
+        freq = np.linspace(310, 140, len(t))
+        env = np.exp(-t * 62.0) * np.sin(np.pi * np.minimum(1.0, t / 0.006) * 0.5)
+        return (np.sin(2 * np.pi * np.cumsum(freq) / sr) * env * 0.080).astype(np.float32)
     else:
-        dur = 0.12
+        dur = 0.13
         t = np.linspace(0, dur, int(sr * dur), endpoint=False)
         noise = np.random.default_rng(42).normal(0, 1, len(t))
-        sos = signal.butter(3, [220, 980], btype="bandpass", fs=sr, output="sos")
-        return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.8) * 0.016).astype(np.float32)
+        sos = signal.butter(3, [220, 1100], btype="bandpass", fs=sr, output="sos")
+        return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.7) * 0.050).astype(np.float32)
 
 
 class _LazyTTSRuntime:
-    """
-    Defer TTS server check, ForcedAligner, and Whisper ASR loading until an actual cache miss occurs.
-    Uses the singleton warm MLX Audio Daemon by default (zero cold-load tax on iterative edits + shared
-    GPU memory across concurrent multi-video agents), falling back cleanly to in-process STTEngine.
-    """
+    """Defer TTS server check, ForcedAligner, and Whisper ASR loading until cache miss (warm MLX daemon by default)."""
 
     def __init__(self, enable_asr_guard: bool = True, use_daemon: bool | None = None):
         self.enable_asr_guard = enable_asr_guard
         self.use_daemon = is_mlx_daemon_enabled() if use_daemon is None else bool(use_daemon)
-        self._tts_ready = False
-        self._daemon_checked = False
+        self._tts_ready = self._daemon_checked = self._asr_loaded = False
         self._daemon_url: str | None = None
-        self._aligner = None
-        self._asr_loaded = False
-        self._asr_guard = None
+        self._aligner = self._asr_guard = None
 
     def ensure_ready(self) -> None:
         if not self._tts_ready:
@@ -794,14 +802,11 @@ class _LazyTTSRuntime:
     def get_aligner(self):
         if self._aligner is None:
             daemon_url = self._get_daemon_url()
-            if daemon_url:
-                self._aligner = RemoteSTTEngineClient(
-                    DEFAULT_ALIGNER_MODEL,
-                    base_url=daemon_url,
-                    disable_vad_pretrim=False,
-                )
-            else:
-                self._aligner = create_local_stt_engine(DEFAULT_ALIGNER_MODEL, disable_vad_pretrim=False)
+            self._aligner = (
+                RemoteSTTEngineClient(DEFAULT_ALIGNER_MODEL, base_url=daemon_url, disable_vad_pretrim=False)
+                if daemon_url
+                else create_local_stt_engine(DEFAULT_ALIGNER_MODEL, disable_vad_pretrim=False)
+            )
         return self._aligner
 
     def get_asr_guard(self):
@@ -810,11 +815,7 @@ class _LazyTTSRuntime:
             if self.enable_asr_guard:
                 daemon_url = self._get_daemon_url()
                 if daemon_url:
-                    self._asr_guard = RemoteSTTEngineClient(
-                        DEFAULT_ASR_MODEL,
-                        base_url=daemon_url,
-                        disable_vad_pretrim=True,
-                    )
+                    self._asr_guard = RemoteSTTEngineClient(DEFAULT_ASR_MODEL, base_url=daemon_url, disable_vad_pretrim=True)
                     print(f"[ASR Guard] Connected to warm MLX Audio Daemon ({daemon_url}) for whisper-large-v3-turbo.")
                 else:
                     try:

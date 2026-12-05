@@ -14,6 +14,17 @@ from .text_norm import count_units, normalize_project_clauses, normalize_tts_tex
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
 
 
+_CLAUSE_MOOD_GAIN = {
+    "alert": 1.14,       # +1.1 dB warning / punch
+    "emphasize": 1.12,   # +1.0 dB thesis punch
+    "question": 1.06,    # +0.5 dB lifted curiosity
+    "idea": 1.06,
+    "approve": 1.04,
+    "wait": 0.94,        # -0.5 dB reflective setup
+    "inspect": 0.96,
+}
+
+
 def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: int = 30) -> np.ndarray:
     """Pad mono PCM float32 array to exact video-frame sample boundaries (and >= min_frames floor)."""
     samples_per_frame = max(1, sr // max(1, fps))
@@ -46,6 +57,7 @@ def build_chapters_clone_mode(
     chapters_in = proj["chapters"]
     enable_group_tts = bool(proj.get("coherent_group_tts", True))
     enable_ambient_bed = bool(proj.get("ambient_bed", False))
+    auto_mood_presets = bool(proj.get("auto_mood_presets", True))
 
     for ch_idx, ch in enumerate(chapters_in):
         chunks = [np.zeros(int(0.10 * sr), dtype=np.float32)]
@@ -69,6 +81,7 @@ def build_chapters_clone_mode(
             clauses_out = []
 
             # Pre-synthesize scene clauses using Scene-Level Coherent AR grouping (up to 5 clauses / 88 units across punctuation)
+            sc_mood = sc.get("avatarMood") if isinstance(sc.get("avatarMood"), str) else None
             synthed_clauses: list[tuple[Path, float, list, str, str] | None] = [None] * len(clauses_in)
             planned_groups = _plan_scene_clause_groups(
                 clauses_in=clauses_in,
@@ -77,6 +90,8 @@ def build_chapters_clone_mode(
                 reg=reg,
                 voice_override=voice_override,
                 enable_group_tts=enable_group_tts,
+                scene_mood=sc_mood,
+                auto_mood_presets=auto_mood_presets,
             )
             for grp_indices, grp_texts, v0, p0 in planned_groups:
                 if len(grp_indices) >= 2:
@@ -99,6 +114,10 @@ def build_chapters_clone_mode(
                 assert res_tuple is not None
                 wav_p, c_dur, rel_chars, used_vid, used_preset = res_tuple
                 samples, _ = sf.read(str(wav_p), dtype="float32")
+                eff_mood = (extract_clause_avatar_mood(cl) or sc_mood or "").strip().lower()
+                mood_gain = _CLAUSE_MOOD_GAIN.get(eff_mood, 0.96 if sc.get("primitive") == "chapter_card" else 1.0)
+                if mood_gain != 1.0:
+                    samples = np.clip(samples * float(mood_gain), -0.92, 0.92).astype(np.float32)
                 chunks.append(samples)
 
                 abs_chars = [
@@ -147,6 +166,7 @@ def build_chapters_clone_mode(
                         scene_pause_override=sc.get("pause_after_ms"),
                         chapter_tail_override=ch.get("chapter_tail_pause_ms"),
                         multi_chapter=len(chapters_in) > 1,
+                        speed_factor=speed,
                     )
 
                 chunks.append(np.zeros(int((gap_ms / 1000.0) * sr), dtype=np.float32))
@@ -171,7 +191,7 @@ def build_chapters_clone_mode(
         )
 
         ch_hash_payload = {
-            "v": "v8_coherent_chat_master_lra35",
+            "v": "v9_dynamic_prosody_lra55",
             "fps": fps,
             "speed_default": speed_default,
             "ambient_bed": enable_ambient_bed,
@@ -708,6 +728,7 @@ def build_chapters_dry_preview_mode(
                         scene_pause_override=sc.get("pause_after_ms"),
                         chapter_tail_override=ch.get("chapter_tail_pause_ms"),
                         multi_chapter=len(chapters_in) > 1,
+                        speed_factor=speed,
                     )
                 cur += gap_ms / 1000.0
 

@@ -218,13 +218,31 @@ class TestBuildVideoUnit(unittest.TestCase):
 
     def test_compute_semantic_pause_ms_simplified_and_traditional(self) -> None:
         for q in ("为什么差这么多。", "这真的有用吗。", "怎么会这样", "為什麼差這麼多。"):
-            self.assertGreaterEqual(bv.compute_semantic_pause_ms(q, None, False, False), 520)
+            base_q = bv.compute_semantic_pause_ms(q, None, False, False)
+            fast_q = bv.compute_semantic_pause_ms(q, None, False, False, speed_factor=1.18)
+            self.assertGreaterEqual(base_q, 520)
+            self.assertLess(fast_q, base_q)
 
         for c in ("不过事情没那么简单", "最关键的是这个", "反过来想", "不過事情沒那麼簡單"):
             self.assertGreaterEqual(bv.compute_semantic_pause_ms("这是第一句，", c, False, False), 240)
 
         plain = bv.compute_semantic_pause_ms("这是第一句，", "紧接着第二句。", False, False)
         self.assertLess(plain, 200)
+
+        # Auto mood-preset routing uses registered hook/alert presets without breaking voices that lack them
+        reg_emo = {
+            "default_voice": "narrator",
+            "voices": {
+                "narrator": {"default_preset": "chat", "presets": {"chat": {}, "mix": {}, "hook": {}, "alert": {}}},
+            },
+        }
+        emo_clauses = [
+            {"display_text": "最崩溃的瞬间是什么？", "avatarMood": "question"},
+            {"display_text": "编辑器一重开全军覆没。", "avatarMood": "alert"},
+            {"display_text": "我们看底层实现细节。"},
+        ]
+        emo_groups = bv._plan_scene_clause_groups(emo_clauses, sc_voice="narrator", preset=None, reg=reg_emo)
+        self.assertEqual([g[3] for g in emo_groups], ["hook", "alert", "chat"])
 
     def test_compact_intra_clause_silences(self) -> None:
         sr = 48000
