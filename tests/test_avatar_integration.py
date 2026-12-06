@@ -163,6 +163,23 @@ class TestAvatarIntegration(unittest.TestCase):
             h2 = compute_scene_content_hash(sc2, root)
             self.assertNotEqual(h1, h2)
 
+    def test_oversized_avatar_sprites_are_pre_downscaled_on_stage(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pack = root / "hi_res_bear"
+            pack.mkdir()
+            for name in ("idle", "talk"):
+                Image.new("RGBA", (1024, 1024), (180, 120, 70, 255)).save(pack / f"{name}.png")
+            cfg = resolve_avatar_config({"avatar": str(pack)}, proj_dir=root, local_config={})
+            dst = root / "pub" / "job_hi"
+            payload, _, _ = stage_avatar_pack(cfg, dst, "job_hi", use_hardlink=True)
+            assert payload is not None
+            staged_idle = root / "pub" / payload["sprites"]["idle"]
+            with Image.open(staged_idle) as im:
+                self.assertEqual(im.size, (512, 512))
+
 
 if __name__ == "__main__":
     unittest.main()

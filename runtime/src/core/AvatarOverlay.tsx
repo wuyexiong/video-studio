@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Img, interpolate, spring } from 'remotion';
 import { SPRING_SILKY, settle } from '../theme/tokens';
 import { safeStaticSrc } from './motion';
@@ -126,6 +126,14 @@ export function resolveActiveAvatarMood(
   return { mood: 'normal', popStartSec: -99 };
 }
 
+export function quantizeAvatarMotionFrame(frame: number, fps: number): number {
+  const safeFps = Math.max(1, fps || 30);
+  // Step companion bounce/blink/glow on a crisp ~15fps animation grid ("on fours" at 60fps, "on twos" at 30fps):
+  // keeps PNGTuber lively while slashing 4K60 inter-frame bitrate & Skia repaint churn by ~4x.
+  const step = Math.max(1, Math.round(safeFps / 15));
+  return Math.floor(Math.max(0, frame) / step) * step;
+}
+
 export function resolveAvatarGlowStyle(
   glowMode: AvatarGlowMode | undefined,
   activeMood: string,
@@ -184,7 +192,7 @@ export const AvatarOverlay: React.FC<{
   const sensitivity = avatar.sensitivity || 'balanced';
   const sprites = avatar.sprites || {};
 
-  // Mount only core 4 sprites + moods referenced in this chapter to keep headless render fast & decode-flash free
+  // Preload chapter sprites into browser memory cache for zero-flash live playback without stacking hidden DOM layers
   const mountedKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const coreKey of ['idle', 'blink', 'talk', 'talk_blink']) {
@@ -205,17 +213,31 @@ export const AvatarOverlay: React.FC<{
     return Array.from(keys);
   }, [sprites, allScenes, activeScene?.avatarMood, activeCaption?.avatarMood]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+    for (const key of mountedKeys) {
+      const url = safeStaticSrc(sprites[key]);
+      if (!url) continue;
+      const img = new Image();
+      img.decoding = 'sync';
+      img.src = url;
+    }
+  }, [mountedKeys, sprites]);
+
   if (!visible || mountedKeys.length === 0) {
     return null;
   }
 
-  const { open: mouthOpen, smoothRms } = resolveMouthStateDeterministic(waveform, frame, safeFps, sensitivity);
+  const animFrame = quantizeAvatarMotionFrame(frame, safeFps);
+  const animSec = animFrame / safeFps;
+
+  const { open: mouthOpen, smoothRms } = resolveMouthStateDeterministic(waveform, animFrame, safeFps, sensitivity);
   const { mood: activeMood, popStartSec } = resolveActiveAvatarMood(avatar, activeScene, activeCaption, curSec);
 
-  // Deterministic natural blink: ~0.13s blink every 3.6s
+  // Deterministic natural blink: ~0.13s blink every 3.6s (quantized to the 15fps animation grid)
   const blinkPeriod = Math.max(24, Math.round(3.6 * safeFps));
   const blinkDur = Math.max(2, Math.round(0.13 * safeFps));
-  const blinkPhase = frame % blinkPeriod;
+  const blinkPhase = animFrame % blinkPeriod;
   const isBlink = blinkPhase >= blinkPeriod - blinkDur - 4 && blinkPhase < blinkPeriod - 4;
 
   let activeSpriteKey = 'idle';
@@ -225,6 +247,11 @@ export const AvatarOverlay: React.FC<{
     activeSpriteKey = isBlink && sprites.talk_blink ? 'talk_blink' : sprites.talk ? 'talk' : 'idle';
   } else {
     activeSpriteKey = isBlink && sprites.blink ? 'blink' : 'idle';
+  }
+
+  const activeSrc = safeStaticSrc(sprites[activeSpriteKey] || sprites.idle);
+  if (!activeSrc) {
+    return null;
   }
 
   // Smooth chapter / re-entry spring
@@ -238,7 +265,7 @@ export const AvatarOverlay: React.FC<{
     : 1;
 
   // Snappy scale impulse on mood sticker switch
-  const sincePopSec = popStartSec >= 0 ? Math.max(0, curSec - popStartSec) : 99;
+  const sincePopSec = popStartSec >= 0 ? Math.max(0, animSec - popStartSec) : 99;
   const popPulse = sincePopSec < 0.26 ? Math.sin((sincePopSec / 0.26) * Math.PI) * 0.068 : 0;
 
   const talking = mouthOpen || smoothRms > 0.14;
@@ -249,26 +276,34 @@ export const AvatarOverlay: React.FC<{
   if (motion === 'editorial') {
     if (activeMood === 'alert' && talking) {
       liftY = -(1.8 + smoothRms * 4.0);
-      tiltDeg = Math.sin(curSec * 18.0) * (1.1 + smoothRms * 1.2);
+      tiltDeg = Math.sin(animSec * 18.0) * (1.1 + smoothRms * 1.2);
     } else if (activeMood === 'hello') {
-      liftY = -(2.0 + Math.sin(curSec * 8.0) * 1.5);
-      tiltDeg = Math.sin(curSec * 7.5) * 2.0;
+      liftY = -(2.0 + Math.sin(animSec * 8.0) * 1.5);
+      tiltDeg = Math.sin(animSec * 7.5) * 2.0;
     } else {
-      liftY = talking ? -(1.4 + smoothRms * 3.8) : Math.sin(curSec * 2.2) * 0.7;
-      tiltDeg = talking ? Math.sin(curSec * 5.2) * (0.85 + smoothRms * 0.85) : 0;
+      liftY = talking ? -(1.4 + smoothRms * 3.8) : Math.sin(animSec * 2.2) * 0.7;
+      tiltDeg = talking ? Math.sin(animSec * 5.2) * (0.85 + smoothRms * 0.85) : 0;
     }
     scalePop += talking ? smoothRms * 0.02 : 0;
   } else if (motion === 'bouncy') {
-    liftY = talking ? -(3.0 + smoothRms * 9.5) : Math.sin(curSec * 3.0) * 1.3;
-    tiltDeg = talking ? Math.sin(curSec * 8.0) * (2.2 + smoothRms * 2.0) : 0;
+    liftY = talking ? -(3.0 + smoothRms * 9.5) : Math.sin(animSec * 3.0) * 1.3;
+    tiltDeg = talking ? Math.sin(animSec * 8.0) * (2.2 + smoothRms * 2.0) : 0;
     scalePop += talking ? smoothRms * 0.045 : 0;
   }
 
   const { ringColor, glowColor, glowPx } = resolveAvatarGlowStyle(avatar.glowMode, activeMood, talking, smoothRms);
 
+  const enterSettled = enterProgress >= 0.999;
   const enterTranslateY = interpolate(enterProgress, [0, 1], [18, 0]);
   const enterScale = interpolate(enterProgress, [0, 1], [0.9, 1]);
+  const isStaticSpriteTransform =
+    Math.abs(liftY) < 0.05 && Math.abs(tiltDeg) < 0.05 && Math.abs(scalePop - 1) < 0.001;
+  const spriteTransform = isStaticSpriteTransform
+    ? 'none'
+    : `translate(0px, ${liftY.toFixed(1)}px) rotate(${tiltDeg.toFixed(2)}deg) scale(${scalePop.toFixed(3)})`;
 
+  // Sticker mode uses pure radial-gradient halo + ground ellipse (NO CSS `filter: drop-shadow`) to prevent
+  // Chromium Skia Graphite from dropping 4K offscreen filter RenderPasses under multi-tab concurrency.
   const frameStyle: React.CSSProperties =
     shape === 'sticker'
       ? {
@@ -276,10 +311,6 @@ export const AvatarOverlay: React.FC<{
           height: sizePx,
           position: 'relative',
           overflow: 'visible',
-          filter:
-            glowPx > 0
-              ? `drop-shadow(0 10px 22px rgba(0, 0, 0, 0.64)) drop-shadow(0 0 ${glowPx}px ${glowColor})`
-              : 'drop-shadow(0 10px 22px rgba(0, 0, 0, 0.64))',
         }
       : {
           width: sizePx,
@@ -295,6 +326,8 @@ export const AvatarOverlay: React.FC<{
               : '0 14px 32px rgba(0, 0, 0, 0.56)',
         };
 
+  const haloScale = glowPx > 0 ? 1 + Math.min(0.18, glowPx / 120) : 1;
+
   return (
     <div
       data-avatar-overlay="true"
@@ -308,41 +341,62 @@ export const AvatarOverlay: React.FC<{
         bottom: 26,
         zIndex: 58,
         pointerEvents: 'none',
-        opacity: enterProgress,
-        transform: `translate3d(0, ${enterTranslateY.toFixed(2)}px, 0) scale(${enterScale.toFixed(4)})`,
+        opacity: enterSettled ? 1 : enterProgress,
+        transform: enterSettled
+          ? 'none'
+          : `translate(0px, ${enterTranslateY.toFixed(1)}px) scale(${enterScale.toFixed(3)})`,
         transformOrigin: '50% 92%',
       }}
     >
       <div style={frameStyle}>
+        {shape === 'sticker' && (
+          <>
+            <div
+              style={{
+                position: 'absolute',
+                left: '10%',
+                right: '10%',
+                bottom: -6,
+                height: 22,
+                borderRadius: '50%',
+                background: 'radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.52) 0%, rgba(0, 0, 0, 0) 72%)',
+              }}
+            />
+            {glowPx > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: -14,
+                  borderRadius: '50%',
+                  background: `radial-gradient(circle at 50% 56%, ${glowColor} 0%, rgba(0, 0, 0, 0) 68%)`,
+                  transform: `scale(${haloScale.toFixed(3)})`,
+                }}
+              />
+            )}
+          </>
+        )}
         <div
           style={{
             position: 'relative',
             width: '100%',
             height: '100%',
-            transform: `translate3d(0, ${liftY.toFixed(2)}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${scalePop.toFixed(4)})`,
+            transform: spriteTransform,
             transformOrigin: '50% 92%',
           }}
         >
-          {mountedKeys.map((key) => {
-            const src = safeStaticSrc(sprites[key]);
-            if (!src) return null;
-            const isActive = key === activeSpriteKey;
-            return (
-              <Img
-                key={key}
-                src={src}
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'contain',
-                  objectPosition: 'bottom center',
-                  opacity: isActive ? 1 : 0,
-                }}
-              />
-            );
-          })}
+          <Img
+            src={activeSrc}
+            decoding="sync"
+            loading="eager"
+            style={{
+              position: 'relative',
+              display: 'block',
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              objectPosition: 'bottom center',
+            }}
+          />
         </div>
       </div>
     </div>

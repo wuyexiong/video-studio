@@ -43,6 +43,40 @@ def _hardlink_or_copy(src: Path, dst: Path, use_hardlink: bool = True) -> None:
     shutil.copy2(src, dst)
 
 
+def _stage_sprite_image(src: Path, dst: Path, max_px: int, use_hardlink: bool = True) -> None:
+    """
+    Stage a PNGTuber sprite into `dst`.
+    Downscales oversized AI sprites (> max_px, e.g. 1024x1024 -> 512x512) with LANCZOS so 4K
+    multi-tab Chromium renders consume 4x less GPU texture memory without visual softening.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        return
+    try:
+        from PIL import Image
+
+        with Image.open(src) as im:
+            w, h = im.size
+            if max(w, h) > max_px:
+                resized = im.convert("RGBA")
+                resized.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+                tmp = dst.with_name(f".tmp_{os.getpid()}_{dst.name}")
+                try:
+                    ext = dst.suffix.lower()
+                    if ext == ".webp":
+                        resized.save(tmp, format="WEBP", lossless=True)
+                    else:
+                        resized.save(tmp, format="PNG", optimize=True, compress_level=6)
+                    tmp.replace(dst)
+                    return
+                finally:
+                    if tmp.exists():
+                        tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
+    _hardlink_or_copy(src, dst, use_hardlink=use_hardlink)
+
+
 def _pick_opt(d: dict[str, Any], camel: str, snake: str, default: Any = None) -> Any:
     if camel in d and d[camel] is not None:
         return d[camel]
@@ -283,6 +317,7 @@ def stage_avatar_pack(
     keep_files: set[str] = set()
     latest_mtime = 0.0
     file_to_staged_name: dict[Path, str] = {}
+    target_max_px = max(512, int(avatar_cfg.get("sizePx", 200)) * 2)
 
     for key, src_p in sorted(avatar_cfg["sprites"].items()):
         src_path = Path(src_p)
@@ -291,10 +326,10 @@ def stage_avatar_pack(
         else:
             st = src_path.stat()
             latest_mtime = max(latest_mtime, st.st_mtime)
-            sig = sha256_str(f"{src_path}|{st.st_size}|{st.st_mtime_ns}")[:8]
+            sig = sha256_str(f"{src_path}|{st.st_size}|{st.st_mtime_ns}|max{target_max_px}")[:8]
             staged_name = f"avatar_{src_path.stem}_{sig}{src_path.suffix.lower()}"
             dst_p = dst_dir / staged_name
-            _hardlink_or_copy(src_path, dst_p, use_hardlink=use_hardlink)
+            _stage_sprite_image(src_path, dst_p, max_px=target_max_px, use_hardlink=use_hardlink)
             file_to_staged_name[src_path] = staged_name
         keep_files.add(staged_name)
         staged_paths[key] = f"{rel_prefix}/{staged_name}"
