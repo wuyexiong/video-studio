@@ -126,14 +126,6 @@ export function resolveActiveAvatarMood(
   return { mood: 'normal', popStartSec: -99 };
 }
 
-export function quantizeAvatarMotionFrame(frame: number, fps: number): number {
-  const safeFps = Math.max(1, fps || 30);
-  // Step companion bounce/blink/glow on a crisp ~15fps animation grid ("on fours" at 60fps, "on twos" at 30fps):
-  // keeps PNGTuber lively while slashing 4K60 inter-frame bitrate & Skia repaint churn by ~4x.
-  const step = Math.max(1, Math.round(safeFps / 15));
-  return Math.floor(Math.max(0, frame) / step) * step;
-}
-
 export function resolveAvatarGlowStyle(
   glowMode: AvatarGlowMode | undefined,
   activeMood: string,
@@ -228,16 +220,13 @@ export const AvatarOverlay: React.FC<{
     return null;
   }
 
-  const animFrame = quantizeAvatarMotionFrame(frame, safeFps);
-  const animSec = animFrame / safeFps;
-
-  const { open: mouthOpen, smoothRms } = resolveMouthStateDeterministic(waveform, animFrame, safeFps, sensitivity);
+  const { open: mouthOpen, smoothRms } = resolveMouthStateDeterministic(waveform, frame, safeFps, sensitivity);
   const { mood: activeMood, popStartSec } = resolveActiveAvatarMood(avatar, activeScene, activeCaption, curSec);
 
-  // Deterministic natural blink: ~0.13s blink every 3.6s (quantized to the 15fps animation grid)
+  // Deterministic natural blink: ~0.13s blink every 3.6s
   const blinkPeriod = Math.max(24, Math.round(3.6 * safeFps));
   const blinkDur = Math.max(2, Math.round(0.13 * safeFps));
-  const blinkPhase = animFrame % blinkPeriod;
+  const blinkPhase = frame % blinkPeriod;
   const isBlink = blinkPhase >= blinkPeriod - blinkDur - 4 && blinkPhase < blinkPeriod - 4;
 
   let activeSpriteKey = 'idle';
@@ -265,7 +254,7 @@ export const AvatarOverlay: React.FC<{
     : 1;
 
   // Snappy scale impulse on mood sticker switch
-  const sincePopSec = popStartSec >= 0 ? Math.max(0, animSec - popStartSec) : 99;
+  const sincePopSec = popStartSec >= 0 ? Math.max(0, curSec - popStartSec) : 99;
   const popPulse = sincePopSec < 0.26 ? Math.sin((sincePopSec / 0.26) * Math.PI) * 0.068 : 0;
 
   const talking = mouthOpen || smoothRms > 0.14;
@@ -276,18 +265,18 @@ export const AvatarOverlay: React.FC<{
   if (motion === 'editorial') {
     if (activeMood === 'alert' && talking) {
       liftY = -(1.8 + smoothRms * 4.0);
-      tiltDeg = Math.sin(animSec * 18.0) * (1.1 + smoothRms * 1.2);
+      tiltDeg = Math.sin(curSec * 18.0) * (1.1 + smoothRms * 1.2);
     } else if (activeMood === 'hello') {
-      liftY = -(2.0 + Math.sin(animSec * 8.0) * 1.5);
-      tiltDeg = Math.sin(animSec * 7.5) * 2.0;
+      liftY = -(2.0 + Math.sin(curSec * 8.0) * 1.5);
+      tiltDeg = Math.sin(curSec * 7.5) * 2.0;
     } else {
-      liftY = talking ? -(1.4 + smoothRms * 3.8) : Math.sin(animSec * 2.2) * 0.7;
-      tiltDeg = talking ? Math.sin(animSec * 5.2) * (0.85 + smoothRms * 0.85) : 0;
+      liftY = talking ? -(1.4 + smoothRms * 3.8) : Math.sin(curSec * 2.2) * 0.7;
+      tiltDeg = talking ? Math.sin(curSec * 5.2) * (0.85 + smoothRms * 0.85) : 0;
     }
     scalePop += talking ? smoothRms * 0.02 : 0;
   } else if (motion === 'bouncy') {
-    liftY = talking ? -(3.0 + smoothRms * 9.5) : Math.sin(animSec * 3.0) * 1.3;
-    tiltDeg = talking ? Math.sin(animSec * 8.0) * (2.2 + smoothRms * 2.0) : 0;
+    liftY = talking ? -(3.0 + smoothRms * 9.5) : Math.sin(curSec * 3.0) * 1.3;
+    tiltDeg = talking ? Math.sin(curSec * 8.0) * (2.2 + smoothRms * 2.0) : 0;
     scalePop += talking ? smoothRms * 0.045 : 0;
   }
 

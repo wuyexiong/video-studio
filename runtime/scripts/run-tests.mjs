@@ -794,7 +794,7 @@ test('6. PNGTuber AvatarOverlay (200px default, lip-sync, blink, mood pop-in, ze
     }
   }
 
-  // Skia Graphite flicker & 4K60 bitrate guards:
+  // Skia Graphite flicker guards:
   // 1) Sticker mode must NEVER emit CSS filter:drop-shadow or translate3d layers inside AvatarOverlay
   const avatarSlice = htmlTalk.slice(htmlTalk.indexOf('data-avatar-overlay="true"'));
   assert.ok(!avatarSlice.includes('drop-shadow'), 'Sticker avatar must not use CSS filter:drop-shadow (prevents 4K Skia Graphite 1-frame vanishes)');
@@ -803,8 +803,12 @@ test('6. PNGTuber AvatarOverlay (200px default, lip-sync, blink, mood pop-in, ze
   const imgTags = avatarSlice.match(/<img\b[^>]*>/g) || [];
   assert.equal(imgTags.length, 1, `Expected single active avatar <img>, got ${imgTags.length}`);
   assert.ok(imgTags[0].includes('decoding="sync"'), 'Avatar <img> must specify decoding="sync"');
-  // 3) 15fps stepped motion ("on fours" at 60fps): frames 60..63 quantize identically
-  assert.equal(runtime.quantizeAvatarMotionFrame(60, 60), 60);
-  assert.equal(runtime.quantizeAvatarMotionFrame(63, 60), 60);
-  assert.equal(runtime.quantizeAvatarMotionFrame(64, 60), 64);
+  // 3) Native smooth per-frame animation at 60fps (consecutive frames interpolate tilt continuously)
+  const html60a = renderPayloadAtFrame(payload, 140, 60);
+  const html60b = renderPayloadAtFrame(payload, 141, 60);
+  assert.notEqual(
+    html60a.slice(html60a.indexOf('data-avatar-overlay="true"')),
+    html60b.slice(html60b.indexOf('data-avatar-overlay="true"')),
+    'Avatar motion should update smoothly at native 60fps'
+  );
 });
