@@ -228,7 +228,7 @@ _MOOD_PRESET_MAP = {"question": "hook", "idea": "hook", "emphasize": "hook", "al
 
 def _resolve_clause_preset(
     cl: dict, scene_preset: str | None, vcfg: dict | None, text: str,
-    scene_mood: str | None = None, auto_mood_presets: bool = True,
+    scene_mood: str | None = None, auto_mood_presets: bool = False,
 ) -> str | None:
     if cl.get("preset"):
         return _bilingual_preset_guard(cl.get("preset"), text, vcfg)
@@ -252,7 +252,7 @@ def _plan_scene_clause_groups(
     max_bilingual_group_units: int = 78,
     max_group_en_tokens: int = 4,
     scene_mood: str | None = None,
-    auto_mood_presets: bool = True,
+    auto_mood_presets: bool = False,
 ) -> list[tuple[list[int], list[str], str, str | None]]:
     """Coherent bilingual & emotion-aware clause grouping into smooth cut0 AR passes."""
     clauses_in = [normalize_clause_entry(c) for c in clauses_in]

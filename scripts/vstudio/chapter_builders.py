@@ -58,7 +58,7 @@ def build_chapters_clone_mode(
     chapters_in = proj["chapters"]
     enable_group_tts = bool(proj.get("coherent_group_tts", True))
     enable_ambient_bed = bool(proj.get("ambient_bed", False))
-    auto_mood_presets = bool(proj.get("auto_mood_presets", True))
+    auto_mood_presets = bool(proj.get("auto_mood_presets", False))
 
     for ch_idx, ch in enumerate(chapters_in):
         chunks = [np.zeros(int(0.10 * sr), dtype=np.float32)]

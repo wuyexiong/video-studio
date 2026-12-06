@@ -229,7 +229,7 @@ class TestBuildVideoUnit(unittest.TestCase):
         plain = bv.compute_semantic_pause_ms("这是第一句，", "紧接着第二句。", False, False)
         self.assertLess(plain, 200)
 
-        # Auto mood-preset routing uses registered hook/alert presets without breaking voices that lack them
+        # Default keeps single-speaker preset consistency across avatarMoods; opt-in auto_mood_presets routes hook/alert
         reg_emo = {
             "default_voice": "narrator",
             "voices": {
@@ -241,7 +241,12 @@ class TestBuildVideoUnit(unittest.TestCase):
             {"display_text": "编辑器一重开全军覆没。", "avatarMood": "alert"},
             {"display_text": "我们看底层实现细节。"},
         ]
-        emo_groups = bv._plan_scene_clause_groups(emo_clauses, sc_voice="narrator", preset=None, reg=reg_emo)
+        default_groups = bv._plan_scene_clause_groups(emo_clauses, sc_voice="narrator", preset=None, reg=reg_emo)
+        self.assertEqual([g[0] for g in default_groups], [[0, 1, 2]])
+        self.assertEqual([g[3] for g in default_groups], ["chat"])
+        emo_groups = bv._plan_scene_clause_groups(
+            emo_clauses, sc_voice="narrator", preset=None, reg=reg_emo, auto_mood_presets=True
+        )
         self.assertEqual([g[3] for g in emo_groups], ["hook", "alert", "chat"])
 
     def test_compact_intra_clause_silences(self) -> None:
