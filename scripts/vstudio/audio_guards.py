@@ -79,12 +79,21 @@ def onset_safe_trim_48k(raw_wav: Path, out_wav: Path, sr_target: int = 48000) ->
     return len(clipped) / float(sr)
 
 
-def _has_punct_between_tokens(ref_text: str, chars: list[dict]) -> list[bool]:
-    """Return bool flags indicating whether pause punctuation exists in ref_text between chars[i] and chars[i+1]."""
+def _punct_kind_between_tokens(ref_text: str, chars: list[dict]) -> list[str]:
+    """
+    Classify pause punctuation between chars[i] and chars[i+1]:
+      - 'major': comma / colon / semicolon / dash ('，', ',', '：', ':', '；', ';', '—', '…')
+      - 'minor': Chinese enumeration comma ('、')
+      - '': none (numeric thousand separators like '41,786' are normalized out so they never false-trigger)
+    """
     n = len(chars)
     if n < 2 or not ref_text:
-        return [False] * max(0, n - 1)
-    low_ref = ref_text.lower()
+        return [""] * max(0, n - 1)
+    # Normalize digits & strip numeric thousand separators (e.g. '41,786') before matching aligned tokens
+    norm_ref = re.sub(r"(?<=\d),(?=\d{3}\b)", "", ref_text)
+    if re.search(r"\d", norm_ref):
+        norm_ref = normalize_tts_text(norm_ref, lang="zh")
+    low_ref = norm_ref.lower()
     spans: list[tuple[int, int]] = []
     pos = 0
     for c in chars:
@@ -104,11 +113,97 @@ def _has_punct_between_tokens(ref_text: str, chars: list[dict]) -> list[bool]:
         else:
             spans.append((idx, idx + len(tok)))
             pos = idx + len(tok)
-    flags: list[bool] = []
+    kinds: list[str] = []
     for i in range(n - 1):
-        mid = ref_text[spans[i][1] : spans[i + 1][0]] if spans[i + 1][0] >= spans[i][1] else ""
-        flags.append(bool(re.search(r"[，,、：:；;—…]", mid)))
-    return flags
+        mid = norm_ref[spans[i][1] : spans[i + 1][0]] if spans[i + 1][0] >= spans[i][1] else ""
+        if re.search(r"[，,：:；;—…]", mid):
+            kinds.append("major")
+        elif "、" in mid:
+            kinds.append("minor")
+        else:
+            kinds.append("")
+    return kinds
+
+
+def _has_punct_between_tokens(ref_text: str, chars: list[dict]) -> list[bool]:
+    """Return bool flags indicating whether pause punctuation exists in ref_text between chars[i] and chars[i+1]."""
+    return [bool(k) for k in _punct_kind_between_tokens(ref_text, chars)]
+
+
+def ensure_comma_pauses(
+    wav: np.ndarray,
+    sr: int,
+    chars: list[dict],
+    ref_text: str = "",
+    min_comma_gap: float = 0.120,
+    target_comma_gap: float = 0.185,
+) -> tuple[np.ndarray, list[dict]]:
+    """
+    Idempotently restore natural breath pauses at swallowed internal commas/colons ('，', '：', '；')
+    when TTS rushes straight through them (gap < min_comma_gap). Finds the exact minimum-RMS 4ms
+    energy valley around the aligned boundary and splices a cosine-faded breath gap, shifting all
+    subsequent character timestamps in lockstep so subtitles & lip-sync remain frame-accurate.
+    """
+    if len(wav) == 0 or len(chars) < 2 or not ref_text:
+        return wav, chars
+
+    kinds = _punct_kind_between_tokens(ref_text, chars)
+    if not any(k == "major" for k in kinds):
+        return wav, chars
+
+    cur_wav = wav.copy()
+    cur_chars = [dict(c) for c in chars]
+    win = max(1, int(0.004 * sr))
+    fade_out_n = max(4, int(0.014 * sr))
+    fade_in_n = max(4, int(0.010 * sr))
+
+    for i in range(len(cur_chars) - 1):
+        if i >= len(kinds) or kinds[i] != "major":
+            continue
+        t0 = float(cur_chars[i]["end"])
+        t1 = float(cur_chars[i + 1]["start"])
+        gap = max(0.0, t1 - t0)
+        if gap >= min_comma_gap:
+            continue
+
+        needed_add = max(0.045, target_comma_gap - gap)
+        # Search for lowest-energy valley around [t0, t1] without cutting into vowel cores
+        prev_st = float(cur_chars[i]["start"])
+        next_ed = float(cur_chars[i + 1]["end"])
+        lo_s = max(prev_st + min(0.035, 0.55 * max(0.0, t0 - prev_st)), t0 - 0.028)
+        hi_s = min(next_ed - min(0.035, 0.55 * max(0.0, next_ed - t1)), t1 + 0.028)
+        dur_now = len(cur_wav) / float(sr)
+        lo_s = max(0.015, min(dur_now - 0.015, lo_s))
+        hi_s = max(lo_s, min(dur_now - 0.015, hi_s))
+        s_lo = int(round(lo_s * sr))
+        s_hi = int(round(hi_s * sr))
+        if s_hi - s_lo >= win * 2:
+            seg = cur_wav[s_lo:s_hi]
+            n_w = len(seg) // win
+            rms_w = np.sqrt(np.mean(seg[: n_w * win].reshape(n_w, win) ** 2, axis=1) + 1e-12)
+            cut_idx = s_lo + int(np.argmin(rms_w)) * win + (win // 2)
+        else:
+            cut_idx = int(round(0.5 * (t0 + t1) * sr))
+        cut_idx = max(fade_out_n + 1, min(len(cur_wav) - fade_in_n - 1, cut_idx))
+
+        left = cur_wav[:cut_idx].copy()
+        right = cur_wav[cut_idx:].copy()
+        fo = min(fade_out_n, len(left) // 4)
+        fi = min(fade_in_n, len(right) // 4)
+        if fo > 1:
+            left[-fo:] *= 0.5 * (1.0 + np.cos(np.pi * np.linspace(0.0, 1.0, fo, dtype=np.float32)))
+        if fi > 1:
+            right[:fi] *= 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fi, dtype=np.float32)))
+
+        ins_n = int(round(needed_add * sr))
+        cur_wav = np.concatenate([left, np.zeros(ins_n, dtype=np.float32), right]).astype(np.float32)
+        added_sec = ins_n / float(sr)
+        new_dur = len(cur_wav) / float(sr)
+        for k in range(i + 1, len(cur_chars)):
+            cur_chars[k]["start"] = round(min(new_dur, float(cur_chars[k]["start"]) + added_sec), 3)
+            cur_chars[k]["end"] = round(min(new_dur, float(cur_chars[k]["end"]) + added_sec), 3)
+
+    return cur_wav, cur_chars
 
 
 def compact_intra_clause_silences(
@@ -118,15 +213,13 @@ def compact_intra_clause_silences(
     ref_text: str = "",
 ) -> tuple[np.ndarray, list[dict]]:
     """
-    Surgically compact unnatural GPT-SoVITS dead-silence stalls inside a clause
-    (especially at CJK <-> English boundaries like '第一波 [2.08s] AI' or '两年 [1.04s] AI')
-    while preserving 100% of unaligned active speech (e.g. '%' spoken as '百分之'), vowel tails,
-    and consonant pre-rolls via 5ms envelope scanning + 10ms cosine crossfade.
+    Surgically compact unnatural dead-silence stalls inside a clause while preserving natural
+    comma breaths and restoring swallowed internal commas ('，', '：', '；').
     """
     if len(wav) == 0 or len(chars) < 2:
         return wav, chars
 
-    punct_flags = _has_punct_between_tokens(ref_text, chars)
+    punct_kinds = _punct_kind_between_tokens(ref_text, chars)
     win = max(1, int(0.005 * sr))
     xfade_n = max(4, int(0.010 * sr))
 
@@ -137,9 +230,13 @@ def compact_intra_clause_silences(
         t0 = float(cur_chars[i]["end"])
         t1 = float(cur_chars[i + 1]["start"])
         gap = t1 - t0
-        has_punct = punct_flags[i] if i < len(punct_flags) else False
-        max_allowed_gap = 0.28 if has_punct else 0.14
-        target_keep_sil = 0.14 if has_punct else 0.025
+        pk = punct_kinds[i] if i < len(punct_kinds) else ""
+        if pk == "major":
+            max_allowed_gap, target_keep_sil = 0.34, 0.19
+        elif pk == "minor":
+            max_allowed_gap, target_keep_sil = 0.20, 0.10
+        else:
+            max_allowed_gap, target_keep_sil = 0.14, 0.025
         if gap <= max_allowed_gap:
             continue
 
@@ -195,7 +292,7 @@ def compact_intra_clause_silences(
             cur_chars[k]["start"] = round(max(0.0, min(new_dur, float(cur_chars[k]["start"]) - removed_sec)), 3)
             cur_chars[k]["end"] = round(max(cur_chars[k]["start"], min(new_dur, float(cur_chars[k]["end"]) - removed_sec)), 3)
 
-    return cur_wav, cur_chars
+    return ensure_comma_pauses(cur_wav, sr, cur_chars, ref_text=ref_text)
 
 
 def _max_silent_mid_gap(wav_arr: np.ndarray, sr: int, chars: list[dict], expected_text: str = "") -> tuple[float, str]:

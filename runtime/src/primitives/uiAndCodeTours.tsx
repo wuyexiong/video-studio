@@ -911,7 +911,7 @@ export const PrimitiveSkillEditorSpotlight: React.FC<{ scene: StudioScene }> = (
             color: TOKENS.inkMuted,
           }}
         >
-          <span>{d.statusLeft || 'UTF-8 · Prompt Pruning Enabled'}</span>
+          <span>{d.statusLeft || 'UTF-8 · LF'}</span>
           <span>{d.statusRight || (items.length > 0 ? `Active Line: ${activeItemIdx + 1} / ${items.length}` : 'Ready')}</span>
         </div>
       </div>

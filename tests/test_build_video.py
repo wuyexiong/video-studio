@@ -262,6 +262,31 @@ class TestBuildVideoUnit(unittest.TestCase):
         self.assertLess(comp_chars[1]["start"], 0.65)
         self.assertGreater(comp_chars[1]["end"], comp_chars[1]["start"])
 
+        # Swallowed internal comma (0ms gap) must get a natural breath pause, while numeric '41,786' must NOT
+        from vstudio.audio_guards import ensure_comma_pauses
+        glued = np.concatenate([seg1, seg2])
+        glued_chars = [
+            {"text": "桌", "start": 0.02, "end": 0.30},
+            {"text": "人", "start": 0.30, "end": 0.58},
+        ]
+        fixed_wav, fixed_chars = ensure_comma_pauses(glued, sr, glued_chars, ref_text="桌，人")
+        gap_after = fixed_chars[1]["start"] - fixed_chars[0]["end"]
+        self.assertGreaterEqual(gap_after, 0.16)
+        self.assertAlmostEqual(len(fixed_wav) / float(sr), len(glued) / float(sr) + gap_after, delta=0.015)
+        # Idempotency check: second call leaves an already-healthy comma untouched
+        fixed_wav2, fixed_chars2 = ensure_comma_pauses(fixed_wav, sr, fixed_chars, ref_text="桌，人")
+        self.assertEqual(len(fixed_wav2), len(fixed_wav))
+        self.assertEqual(fixed_chars2, fixed_chars)
+        # Numeric thousand separator must never trigger comma breath
+        num_chars = [
+            {"text": "四", "start": 0.02, "end": 0.15},
+            {"text": "万", "start": 0.15, "end": 0.30},
+            {"text": "一", "start": 0.30, "end": 0.45},
+        ]
+        num_wav, num_chars2 = ensure_comma_pauses(glued, sr, num_chars, ref_text="41,786")
+        self.assertEqual(len(num_wav), len(glued))
+        self.assertEqual(num_chars2, num_chars)
+
     def test_partition_aligned_segments(self) -> None:
         texts = ["第一句有四个字", "第二句也有五个字啊", "最后一句收尾"]
         segs = [{"text": ch, "start": i * 0.1, "end": (i + 1) * 0.1} for i, ch in enumerate("".join(texts))]

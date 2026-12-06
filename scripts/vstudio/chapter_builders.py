@@ -11,6 +11,7 @@ from .config import DEFAULT_VOICE_ID, FFMPEG, sha256_str
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields
 from .voice_registry import load_voice_registry
 from .text_norm import count_units, normalize_project_clauses, normalize_tts_text
+from .audio_guards import ensure_comma_pauses
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
 
 
@@ -114,6 +115,8 @@ def build_chapters_clone_mode(
                 assert res_tuple is not None
                 wav_p, c_dur, rel_chars, used_vid, used_preset = res_tuple
                 samples, _ = sf.read(str(wav_p), dtype="float32")
+                samples, rel_chars = ensure_comma_pauses(samples, sr, rel_chars, ref_text=tts_txt)
+                c_dur = round(len(samples) / float(sr), 3)
                 eff_mood = (extract_clause_avatar_mood(cl) or sc_mood or "").strip().lower()
                 mood_gain = _CLAUSE_MOOD_GAIN.get(eff_mood, 0.96 if sc.get("primitive") == "chapter_card" else 1.0)
                 if mood_gain != 1.0:
@@ -191,7 +194,7 @@ def build_chapters_clone_mode(
         )
 
         ch_hash_payload = {
-            "v": "v9_dynamic_prosody_lra55",
+            "v": "v10_comma_pause_lra55",
             "fps": fps,
             "speed_default": speed_default,
             "ambient_bed": enable_ambient_bed,
