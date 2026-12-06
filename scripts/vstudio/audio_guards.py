@@ -135,14 +135,18 @@ def ensure_comma_pauses(
     sr: int,
     chars: list[dict],
     ref_text: str = "",
-    min_comma_gap: float = 0.120,
-    target_comma_gap: float = 0.185,
+    min_comma_gap: float = 0.105,
+    target_comma_gap: float = 0.160,
 ) -> tuple[np.ndarray, list[dict]]:
     """
-    Idempotently restore natural breath pauses at swallowed internal commas/colons ('，', '：', '；')
-    when TTS rushes straight through them (gap < min_comma_gap). Finds the exact minimum-RMS 4ms
-    energy valley around the aligned boundary and splices a cosine-faded breath gap, shifting all
-    subsequent character timestamps in lockstep so subtitles & lip-sync remain frame-accurate.
+    Idempotently extend short natural breath pauses at internal commas/colons ('，', '：', '；')
+    WITHOUT ever slicing into continuous co-articulated voiced speech.
+
+    Acoustic valley gate (prevents mid-syllable chops caused by 80ms ForcedAligner quantization):
+    - Searches +/-75ms around the aligned boundary using 6ms RMS frames.
+    - Requires a genuine quiet valley (min_rms < -34 dBFS, contiguous quiet span >= 24ms).
+    - Skips boundaries that already contain >= min_comma_gap of real acoustic quietness, and skips
+      co-articulated continuous syllables that have no acoustic valley at all.
     """
     if len(wav) == 0 or len(chars) < 2 or not ref_text:
         return wav, chars
@@ -153,37 +157,62 @@ def ensure_comma_pauses(
 
     cur_wav = wav.copy()
     cur_chars = [dict(c) for c in chars]
-    win = max(1, int(0.004 * sr))
+    win = max(1, int(0.006 * sr))
     fade_out_n = max(4, int(0.014 * sr))
     fade_in_n = max(4, int(0.010 * sr))
+    valley_deep_rms = 0.020   # ~ -34.0 dBFS: must have true quiet core
+    valley_edge_rms = 0.028   # ~ -31.0 dBFS: quiet valley span boundary
+    min_valley_sec = 0.024    # >= 24ms genuine quiet dip (rejects mid-vowel / micro-closure)
 
     for i in range(len(cur_chars) - 1):
         if i >= len(kinds) or kinds[i] != "major":
             continue
         t0 = float(cur_chars[i]["end"])
         t1 = float(cur_chars[i + 1]["start"])
-        gap = max(0.0, t1 - t0)
-        if gap >= min_comma_gap:
+        aligned_gap = max(0.0, t1 - t0)
+        if aligned_gap >= min_comma_gap:
             continue
 
-        needed_add = max(0.045, target_comma_gap - gap)
-        # Search for lowest-energy valley around [t0, t1] without cutting into vowel cores
+        # Search +/-75ms around [t0, t1] (covers 80ms ForcedAligner frame quantization) while staying inside [prev, next]
         prev_st = float(cur_chars[i]["start"])
         next_ed = float(cur_chars[i + 1]["end"])
-        lo_s = max(prev_st + min(0.035, 0.55 * max(0.0, t0 - prev_st)), t0 - 0.028)
-        hi_s = min(next_ed - min(0.035, 0.55 * max(0.0, next_ed - t1)), t1 + 0.028)
+        lo_s = max(prev_st + min(0.040, 0.45 * max(0.0, t0 - prev_st)), t0 - 0.075)
+        hi_s = min(next_ed - min(0.040, 0.45 * max(0.0, next_ed - t1)), t1 + 0.075)
         dur_now = len(cur_wav) / float(sr)
         lo_s = max(0.015, min(dur_now - 0.015, lo_s))
         hi_s = max(lo_s, min(dur_now - 0.015, hi_s))
         s_lo = int(round(lo_s * sr))
         s_hi = int(round(hi_s * sr))
-        if s_hi - s_lo >= win * 2:
-            seg = cur_wav[s_lo:s_hi]
-            n_w = len(seg) // win
-            rms_w = np.sqrt(np.mean(seg[: n_w * win].reshape(n_w, win) ** 2, axis=1) + 1e-12)
-            cut_idx = s_lo + int(np.argmin(rms_w)) * win + (win // 2)
-        else:
-            cut_idx = int(round(0.5 * (t0 + t1) * sr))
+        if s_hi - s_lo < win * 4:
+            continue
+
+        seg = cur_wav[s_lo:s_hi]
+        n_w = len(seg) // win
+        if n_w < 4:
+            continue
+        rms_w = np.sqrt(np.mean(seg[: n_w * win].reshape(n_w, win) ** 2, axis=1) + 1e-12)
+        min_idx = int(np.argmin(rms_w))
+        if float(rms_w[min_idx]) >= valley_deep_rms:
+            # Continuous co-articulated speech with no breath dip -> never chop live voice!
+            continue
+
+        # Measure true contiguous quiet valley around min_idx
+        q_start = min_idx
+        while q_start > 0 and float(rms_w[q_start - 1]) < valley_edge_rms:
+            q_start -= 1
+        q_end = min_idx + 1
+        while q_end < n_w and float(rms_w[q_end]) < valley_edge_rms:
+            q_end += 1
+
+        quiet_sec = (q_end - q_start) * (win / float(sr))
+        if quiet_sec < min_valley_sec:
+            continue
+        effective_gap = max(aligned_gap, quiet_sec)
+        if effective_gap >= min_comma_gap:
+            continue
+
+        needed_add = max(0.035, min(0.115, target_comma_gap - effective_gap))
+        cut_idx = s_lo + int(round(0.5 * (q_start + q_end) * win))
         cut_idx = max(fade_out_n + 1, min(len(cur_wav) - fade_in_n - 1, cut_idx))
 
         left = cur_wav[:cut_idx].copy()
