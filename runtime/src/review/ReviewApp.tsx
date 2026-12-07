@@ -783,6 +783,7 @@ export const ReviewApp: React.FC = () => {
       mode: bundle?.mode,
       previewHud,
       reviewSubMode: hasReviewText ? reviewSubMode : 'orig',
+      masterAudioFile: bundle?.masterAudioFile,
       chapters,
       payload: chapters[0],
       diffWindows,

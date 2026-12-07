@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
-import { AbsoluteFill, Composition, Freeze, Sequence, Series, staticFile } from 'remotion';
+import { AbsoluteFill, Audio, Composition, Freeze, Sequence, staticFile } from 'remotion';
 import type { DiffSceneWindow, ReviewSubtitleMode, StudioScene } from './core/types';
+import { safeStaticSrc } from './core/motion';
 import { ChapterRenderPayload, StudioVideo, hasDistinctPhoneticTts } from './StudioVideo';
 import { TOKENS } from './theme/tokens';
 
@@ -36,6 +37,7 @@ export interface StudioPreviewProps {
   mode?: 'dry-preview' | 'preview' | 'export';
   previewHud?: boolean;
   reviewSubMode?: ReviewSubtitleMode;
+  masterAudioFile?: string;
   chapters?: ChapterRenderPayload[];
   payload?: ChapterRenderPayload;
   diffWindows?: DiffSceneWindow[];
@@ -97,6 +99,7 @@ async function resolvePreviewBundle(props?: StudioPreviewProps): Promise<{
   resolvedList: ChapterRenderPayload[];
   resolvedTitle?: string;
   resolvedSlug?: string;
+  resolvedMasterAudio?: string;
   previewKey?: string;
   diffWindows: DiffSceneWindow[];
   diffSummary?: DiffSummaryMeta;
@@ -105,6 +108,7 @@ async function resolvePreviewBundle(props?: StudioPreviewProps): Promise<{
   let activeChapters: ChapterRenderPayload[] | null = null;
   let resolvedTitle = typedProps.projectTitle;
   let resolvedSlug = typedProps.slug;
+  let resolvedMasterAudio = typedProps.masterAudioFile || '';
   let resolvedDiffWindows: DiffSceneWindow[] | undefined = typedProps.diffWindows;
   let resolvedDiffSummary: DiffSummaryMeta | undefined = typedProps.diffSummary;
 
@@ -128,6 +132,7 @@ async function resolvePreviewBundle(props?: StudioPreviewProps): Promise<{
           activeChapters = diskData.chapters!;
           resolvedTitle = diskData.projectTitle || resolvedTitle;
           resolvedSlug = diskData.slug || resolvedSlug;
+          resolvedMasterAudio = diskData.masterAudioFile || resolvedMasterAudio;
           resolvedDiffWindows = diskData.diffWindows || resolvedDiffWindows;
           resolvedDiffSummary = diskData.diffSummary || resolvedDiffSummary;
         }
@@ -152,6 +157,7 @@ async function resolvePreviewBundle(props?: StudioPreviewProps): Promise<{
           activeChapters = diskData.chapters!;
           resolvedTitle = diskData.projectTitle || resolvedTitle;
           resolvedSlug = diskData.slug || resolvedSlug;
+          resolvedMasterAudio = diskData.masterAudioFile || resolvedMasterAudio;
           resolvedDiffWindows = diskData.diffWindows || resolvedDiffWindows;
           resolvedDiffSummary = diskData.diffSummary || resolvedDiffSummary;
         }
@@ -177,6 +183,7 @@ async function resolvePreviewBundle(props?: StudioPreviewProps): Promise<{
     resolvedList,
     resolvedTitle,
     resolvedSlug,
+    resolvedMasterAudio,
     previewKey: previewKey || undefined,
     diffWindows: finalDiffWindows,
     diffSummary: resolvedDiffSummary,
@@ -201,6 +208,7 @@ function useStudioDocumentTitle(slug?: string, projectTitle?: string, suffix = '
 export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
   projectTitle,
   slug,
+  masterAudioFile,
   chapters,
   payload,
   previewHud = true,
@@ -215,11 +223,18 @@ export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
       ? [payload]
       : [DEFAULT_PAYLOAD];
 
+  const useMasterAudio = Boolean(masterAudioFile && list.length > 1);
+  let cursorFrame = 0;
+
   return (
-    <Series>
+    <AbsoluteFill>
+      {useMasterAudio ? <Audio src={safeStaticSrc(masterAudioFile!)} /> : null}
       {list.map((ch, idx) => {
         const chFps = ch.fps || 30;
         const chFrames = Math.max(30, Math.round((ch.chapterDurationSec || 5) * chFps));
+        const fromFrame = cursorFrame;
+        cursorFrame += chFrames;
+        const premountFrames = idx > 0 ? Math.min(Math.round(chFps * 2), fromFrame) : 0;
         const chNum = String(ch.chapterIndex || idx + 1).padStart(2, '0');
         const nScenes = Array.isArray(ch.scenes) ? ch.scenes.length : 0;
         const hasDiff = Array.isArray(ch.scenes)
@@ -227,16 +242,23 @@ export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
           : false;
         const chLabel = `${hasDiff ? '[DIFF] ' : ''}Ch${chNum} · ${ch.chapterTitle || `Chapter ${idx + 1}`} (${nScenes}幕)`;
         return (
-          <Series.Sequence
+          <Sequence
             key={`ch-${ch.chapterIndex || idx + 1}-${idx}`}
+            from={fromFrame}
             durationInFrames={chFrames}
+            premountFor={premountFrames}
             name={chLabel}
           >
-            <StudioVideo payload={ch} previewHud={previewHud} reviewSubMode={reviewSubMode} />
-          </Series.Sequence>
+            <StudioVideo
+              payload={ch}
+              previewHud={previewHud}
+              reviewSubMode={reviewSubMode}
+              muteAudio={useMasterAudio}
+            />
+          </Sequence>
         );
       })}
-    </Series>
+    </AbsoluteFill>
   );
 };
 
@@ -305,8 +327,10 @@ export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
     );
   }
 
+  let cursorFrame = 0;
+
   return (
-    <Series>
+    <AbsoluteFill>
       {windows.map((win, idx) => {
         const ch =
           list.find((c) => c.chapterIndex === win.chapterIndex) || list[0] || DEFAULT_PAYLOAD;
@@ -318,18 +342,27 @@ export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
           Math.max(startFrame + 15, Math.round(win.clipEndSec * chFps))
         );
         const clipFrames = Math.max(15, endFrame - startFrame);
+        const fromFrame = cursorFrame;
+        cursorFrame += clipFrames;
+        const premountFrames = idx > 0 ? Math.min(Math.round(chFps * 3), fromFrame) : 0;
         const chTag = `Ch${String(win.chapterIndex).padStart(2, '0')}`;
         const label = `[${win.status === 'added' ? 'NEW' : 'DIFF'}] ${chTag} · ${win.sceneIds.join('+')} (${(clipFrames / chFps).toFixed(1)}s)`;
 
         return (
-          <Series.Sequence key={`${win.id}-${idx}`} durationInFrames={clipFrames} name={label}>
+          <Sequence
+            key={`${win.id}-${idx}`}
+            from={fromFrame}
+            durationInFrames={clipFrames}
+            premountFor={premountFrames}
+            name={label}
+          >
             <Sequence from={-startFrame} durationInFrames={chTotalFrames}>
               <StudioVideo payload={ch} previewHud={previewHud} reviewSubMode={reviewSubMode} />
             </Sequence>
-          </Series.Sequence>
+          </Sequence>
         );
       })}
-    </Series>
+    </AbsoluteFill>
   );
 };
 
@@ -662,6 +695,7 @@ export const StudioRoot: React.FC = () => {
             resolvedList,
             resolvedTitle,
             resolvedSlug,
+            resolvedMasterAudio,
             previewKey,
             diffWindows,
             diffSummary,
@@ -683,6 +717,7 @@ export const StudioRoot: React.FC = () => {
               ...typedProps,
               projectTitle: resolvedTitle,
               slug: resolvedSlug,
+              masterAudioFile: resolvedMasterAudio,
               previewKey,
               chapters: resolvedList,
               payload: resolvedList[0],
