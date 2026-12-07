@@ -304,7 +304,10 @@ def write_script_review_sheet(
                 c_num_1 = int(cl.get("clauseIndex", 0)) + 1
                 disp = str(cl.get("displayText") or "").strip()
                 tts = str(cl.get("ttsText") or "").strip()
+                rev = str(cl.get("reviewText") or "").strip()
                 lines.append(f"- **句#{c_num_1}**: {disp}")
+                if rev:
+                    lines.append(f"  - `中译`: {rev}")
                 if has_distinct_phonetic_tts(disp, tts):
                     lines.append(f"  - `TTS`: `{tts}`")
             lines.append("")

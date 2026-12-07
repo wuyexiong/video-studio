@@ -50,11 +50,14 @@ export interface CharTiming {
   end: number;
 }
 
+export type ReviewSubtitleMode = 'orig' | 'bilingual' | 'zh';
+
 export interface ClauseTiming {
   sceneId: string;
   clauseIndex: number;
   displayText: string;
   ttsText: string;
+  reviewText?: string;
   start: number; // chapter-relative seconds
   end: number;
   chars: CharTiming[];

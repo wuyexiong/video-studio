@@ -16,7 +16,7 @@ import {
 } from './core/motion';
 import {
   PreviewBurnInHud,
-  PreviewPhoneticSubPill,
+  SubtitleCapsuleOverlay,
   hasDistinctPhoneticTts,
 } from './core/reviewHud';
 import { VoiceWaveformHud } from './core/VoiceWaveformHud';
@@ -27,6 +27,7 @@ import type {
   CharTiming,
   ClauseTiming,
   PrimitiveType,
+  ReviewSubtitleMode,
   StudioScene,
   Tone,
 } from './core/types';
@@ -80,6 +81,7 @@ export type {
   CharTiming,
   ClauseTiming,
   PrimitiveType,
+  ReviewSubtitleMode,
   StudioScene,
   Tone,
 };
@@ -172,8 +174,9 @@ export { hasDistinctPhoneticTts };
 export const StudioVideo: React.FC<{
   payload: ChapterRenderPayload;
   previewHud?: boolean;
+  reviewSubMode?: ReviewSubtitleMode;
   muteAudio?: boolean;
-}> = ({ payload, previewHud = false, muteAudio = false }) => {
+}> = ({ payload, previewHud = false, reviewSubMode = 'orig', muteAudio = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const curSec = frame / fps;
@@ -411,53 +414,21 @@ export const StudioVideo: React.FC<{
       {/* Forensic Locked #090909 Borderless Subtitle Capsule */}
       {activeCaption && (() => {
         const subFontSize = payload?.subtitleFontSize || TOKENS.subtitleFontSizeDefault || 56;
-        const isXlSub = subFontSize >= 54;
-        const isLargeSub = subFontSize > 44;
         const capLocalFrame = Math.max(0, frame - Math.round(activeCaption.start * fps));
         const capFade = interpolate(capLocalFrame, [0, 5], [0.62, 1], {
           extrapolateLeft: 'clamp',
           extrapolateRight: 'clamp',
         });
-        const showTtsHint =
-          previewHud && hasDistinctPhoneticTts(activeCaption.displayText, activeCaption.ttsText);
-        const subMaxPct = computeAvatarSubtitleMaxWidthPct(payload?.avatar, avatarVisible, isXlSub ? 78 : 76);
+        const subMaxPct = computeAvatarSubtitleMaxWidthPct(payload?.avatar, avatarVisible, subFontSize >= 54 ? 78 : 76);
         return (
-          <>
-            <div
-              style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                bottom: isXlSub ? 48 : isLargeSub ? 54 : 61,
-                display: 'flex',
-                justifyContent: 'center',
-                pointerEvents: 'none',
-                zIndex: 60,
-              }}
-            >
-              <div
-                style={{
-                  background: TOKENS.subtitleBg,
-                  borderRadius: 14,
-                  padding: isXlSub ? '16px 42px' : '16px 38px',
-                  fontSize: subFontSize,
-                  fontWeight: 800,
-                  color: TOKENS.ink,
-                  letterSpacing: '0.015em',
-                  boxShadow: '0 12px 32px rgba(0,0,0,0.46)',
-                  maxWidth: `${subMaxPct}%`,
-                  textAlign: 'center',
-                  opacity: capFade,
-                  transform: 'none',
-                }}
-              >
-                {activeCaption.displayText}
-              </div>
-            </div>
-            {showTtsHint && (
-              <PreviewPhoneticSubPill ttsText={activeCaption.ttsText} opacity={capFade} />
-            )}
-          </>
+          <SubtitleCapsuleOverlay
+            caption={activeCaption}
+            subFontSize={subFontSize}
+            subMaxPct={subMaxPct}
+            capFade={capFade}
+            previewHud={previewHud}
+            reviewSubMode={reviewSubMode}
+          />
         );
       })()}
 

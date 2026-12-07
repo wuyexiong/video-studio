@@ -10,7 +10,7 @@ import soundfile as sf
 from .config import DEFAULT_VOICE_ID, FFMPEG, sha256_str
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields
 from .voice_registry import load_voice_registry
-from .text_norm import count_units, normalize_project_clauses, normalize_tts_text
+from .text_norm import count_units, extract_clause_review_text, normalize_project_clauses, normalize_tts_text
 from .audio_guards import ensure_comma_pauses
 from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
 
@@ -143,6 +143,9 @@ def build_chapters_clone_mode(
                 cl_mood = extract_clause_avatar_mood(cl)
                 if cl_mood:
                     c_obj["avatarMood"] = cl_mood
+                cl_rev = extract_clause_review_text(cl)
+                if cl_rev:
+                    c_obj["reviewText"] = cl_rev
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
@@ -455,6 +458,9 @@ def build_chapters_passthrough_mode(
                 cl_mood = extract_clause_avatar_mood(cl)
                 if cl_mood:
                     c_obj["avatarMood"] = cl_mood
+                cl_rev = extract_clause_review_text(cl)
+                if cl_rev:
+                    c_obj["reviewText"] = cl_rev
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
@@ -493,22 +499,48 @@ def build_chapters_passthrough_mode(
     return chapters_out
 
 
-def export_srt(chapters: list[dict], out_srt: Path) -> None:
-    def fmt_ts(sec: float) -> str:
-        ms = int(round(sec * 1000))
-        hh, rem = divmod(ms, 3600000)
-        mm, rem = divmod(rem, 60000)
-        ss, mmm = divmod(rem, 1000)
-        return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
+def _format_srt_timestamp(sec: float) -> str:
+    ms = int(round(max(0.0, float(sec)) * 1000))
+    hh, rem = divmod(ms, 3600000)
+    mm, rem = divmod(rem, 60000)
+    ss, mmm = divmod(rem, 1000)
+    return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
 
+
+def export_srt(chapters: list[dict], out_srt: Path) -> None:
     lines = []
     idx = 1
     for ch in chapters:
         off = ch["chapterStartOffsetSec"]
         for cap in ch["captions"]:
-            lines.append(f"{idx}\n{fmt_ts(off + cap['start'])} --> {fmt_ts(off + cap['end'])}\n{cap['displayText']}\n")
+            lines.append(
+                f"{idx}\n{_format_srt_timestamp(off + cap['start'])} --> {_format_srt_timestamp(off + cap['end'])}\n{cap['displayText']}\n"
+            )
             idx += 1
     out_srt.write_text("\n".join(lines), encoding="utf-8")
+
+
+def export_review_srt(chapters: list[dict], out_srt: Path) -> Path | None:
+    """Export companion reference-translation SRT (e.g. `<slug>.zh.srt`) when clauses carry `reviewText`."""
+    has_review = any(
+        str(cap.get("reviewText") or "").strip()
+        for ch in chapters
+        for cap in ch.get("captions", [])
+    )
+    if not has_review:
+        return None
+    lines = []
+    idx = 1
+    for ch in chapters:
+        off = ch["chapterStartOffsetSec"]
+        for cap in ch["captions"]:
+            txt = str(cap.get("reviewText") or "").strip() or cap["displayText"]
+            lines.append(
+                f"{idx}\n{_format_srt_timestamp(off + cap['start'])} --> {_format_srt_timestamp(off + cap['end'])}\n{txt}\n"
+            )
+            idx += 1
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+    return out_srt
 
 
 def build_qa_sheet_ffmpeg_cmd(video_path: Path, out_jpg: Path, total_dur_sec: float) -> list[str]:
@@ -706,6 +738,9 @@ def build_chapters_dry_preview_mode(
                 cl_mood = extract_clause_avatar_mood(cl)
                 if cl_mood:
                     c_obj["avatarMood"] = cl_mood
+                cl_rev = extract_clause_review_text(cl)
+                if cl_rev:
+                    c_obj["reviewText"] = cl_rev
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
                 cur += c_dur

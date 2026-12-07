@@ -28,6 +28,7 @@ from .chapter_builders import (
     build_chapters_dry_preview_mode,
     build_chapters_passthrough_mode,
     compute_voice_waveform_frames,
+    export_review_srt,
     export_srt,
     generate_qa_contact_sheet,
 )
@@ -562,6 +563,9 @@ def main():
         raise
 
     export_srt(chapters, out_dir / f"{slug}.srt")
+    rev_srt = export_review_srt(chapters, out_dir / f"{slug}.zh.srt")
+    if rev_srt is not None:
+        print(f"==> [Review SRT] Reference Chinese subtitles: {rev_srt}")
 
     # Gate 2: Full Audio + Captures Real-Time Browser Preview (--preview, zero MP4 encoding wait!)
     if args.preview and not args.export:

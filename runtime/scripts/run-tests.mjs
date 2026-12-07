@@ -532,6 +532,47 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   );
   assert.ok(!mutedTileHtml.includes('<audio'), 'Storyboard tile muteAudio must suppress <audio> element');
 
+  // 4e2. Bilingual review subtitle switcher (orig / bilingual / zh) + strict export isolation
+  const bilingualPayload = makeTestPayload({
+    id: 'ch1_en',
+    primitive: 'chapter_card',
+    clauses: [
+      {
+        sceneId: 'ch1_en',
+        clauseIndex: 0,
+        displayText: 'Only 141 US ratings total',
+        ttsText: 'Only 141 US ratings total,',
+        reviewText: '美区一共只有 141 条评分',
+        start: 0.0,
+        end: 2.5,
+        chars: [],
+      },
+    ],
+    data: { headline: 'East Asia Giant' },
+  });
+  mockState = { frame: 20, fps: 30, width: 1920, height: 1080, durationInFrames: 90 };
+  const enExportHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: bilingualPayload })
+  );
+  assert.ok(enExportHtml.includes('Only 141 US ratings total'), 'Export mode must render original displayText');
+  assert.ok(!enExportHtml.includes('美区一共只有 141 条评分'), 'Export mode must NEVER leak reviewText');
+
+  const enBilingualHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: bilingualPayload, previewHud: true, reviewSubMode: 'bilingual' })
+  );
+  assert.ok(enBilingualHtml.includes('Only 141 US ratings total') && enBilingualHtml.includes('美区一共只有 141 条评分'), 'Bilingual mode must render both displayText and reviewText');
+
+  const enZhOnlyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: bilingualPayload, previewHud: true, reviewSubMode: 'zh' })
+  );
+  assert.ok(enZhOnlyHtml.includes('美区一共只有 141 条评分'), 'ZH mode must render reviewText in main caption');
+  assert.ok(!enZhOnlyHtml.includes('Only 141 US ratings total'), 'ZH mode must replace displayText with reviewText');
+
+  const enIdx = runtime.buildFullTimelineIndex([bilingualPayload]);
+  assert.equal(enIdx.clauses[0].hasReviewText, true);
+  const zhSearch = runtime.filterTimelineChapters(enIdx.chapters, { searchQuery: '141 条评分' });
+  assert.equal(zhSearch.length, 1, 'Inspector search must match Chinese reviewText glosses');
+
   // 4f. deriveDiffWindowsFromChapters coalesces adjacent changed scenes with +/-2s context & computeStoryboardSheetGeometry scales cols
   const chForDiff = {
     ...reviewPayload,

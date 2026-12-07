@@ -23,6 +23,29 @@ def derive_display_text_from_tts(raw_text: str) -> str:
     return re.sub(r"[，,。；;、]+$", "", s).strip() or s
 
 
+_REVIEW_TEXT_KEYS = (
+    "review_text",
+    "reviewText",
+    "zh_text",
+    "zhText",
+    "review_zh",
+    "reviewZh",
+    "translation",
+    "zh",
+)
+
+
+def extract_clause_review_text(cl: object) -> str:
+    """Extract optional preview-only reference translation (e.g. Chinese gloss for English scripts)."""
+    if not isinstance(cl, dict):
+        return ""
+    for key in _REVIEW_TEXT_KEYS:
+        val = cl.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
 def normalize_clause_entry(cl: str | dict) -> dict:
     """
     Normalize compact clause shorthand into canonical {'tts_text': ..., 'display_text': ...}:
@@ -58,6 +81,9 @@ def normalize_clause_entry(cl: str | dict) -> dict:
     else:
         out["display_text"] = str(out.get("display_text") or "").strip()
         out["tts_text"] = str(out.get("tts_text") or "").strip()
+    rev_txt = extract_clause_review_text(out)
+    if rev_txt:
+        out["review_text"] = rev_txt
     return out
 
 

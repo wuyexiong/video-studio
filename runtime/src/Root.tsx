@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { AbsoluteFill, Composition, Freeze, Sequence, Series, staticFile } from 'remotion';
-import type { DiffSceneWindow, StudioScene } from './core/types';
+import type { DiffSceneWindow, ReviewSubtitleMode, StudioScene } from './core/types';
 import { ChapterRenderPayload, StudioVideo, hasDistinctPhoneticTts } from './StudioVideo';
 import { TOKENS } from './theme/tokens';
 
@@ -35,6 +35,7 @@ export interface StudioPreviewProps {
   bundleVersion?: string;
   mode?: 'dry-preview' | 'preview' | 'export';
   previewHud?: boolean;
+  reviewSubMode?: ReviewSubtitleMode;
   chapters?: ChapterRenderPayload[];
   payload?: ChapterRenderPayload;
   diffWindows?: DiffSceneWindow[];
@@ -203,6 +204,7 @@ export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
   chapters,
   payload,
   previewHud = true,
+  reviewSubMode = 'orig',
 }) => {
   useStudioDocumentTitle(slug, projectTitle);
 
@@ -230,7 +232,7 @@ export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
             durationInFrames={chFrames}
             name={chLabel}
           >
-            <StudioVideo payload={ch} previewHud={previewHud} />
+            <StudioVideo payload={ch} previewHud={previewHud} reviewSubMode={reviewSubMode} />
           </Series.Sequence>
         );
       })}
@@ -245,6 +247,7 @@ export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
   diffWindows,
   diffSummary,
   previewHud = true,
+  reviewSubMode = 'orig',
 }) => {
   useStudioDocumentTitle(slug, projectTitle, 'Diff Review');
 
@@ -321,7 +324,7 @@ export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
         return (
           <Series.Sequence key={`${win.id}-${idx}`} durationInFrames={clipFrames} name={label}>
             <Sequence from={-startFrame} durationInFrames={chTotalFrames}>
-              <StudioVideo payload={ch} previewHud={previewHud} />
+              <StudioVideo payload={ch} previewHud={previewHud} reviewSubMode={reviewSubMode} />
             </Sequence>
           </Series.Sequence>
         );

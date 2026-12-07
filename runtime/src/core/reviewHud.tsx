@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ClauseTiming, StudioScene } from './types';
+import type { ClauseTiming, ReviewSubtitleMode, StudioScene } from './types';
 import { TOKENS } from '../theme/tokens';
 
 export function hasDistinctPhoneticTts(displayText?: string, ttsText?: string): boolean {
@@ -122,5 +122,98 @@ export const PreviewPhoneticSubPill: React.FC<{
         TTS · {ttsText}
       </div>
     </div>
+  );
+};
+
+export const PreviewTranslationPill: React.FC<{
+  reviewText: string;
+  fontSize: number;
+  maxWidthPct: number;
+  opacity: number;
+}> = ({ reviewText, fontSize, maxWidthPct, opacity }) => {
+  return (
+    <div
+      style={{
+        background: 'rgba(11, 18, 28, 0.90)',
+        border: '1.5px solid rgba(56, 189, 248, 0.48)',
+        borderRadius: 11,
+        padding: '8px 26px',
+        fontSize,
+        fontWeight: 700,
+        color: '#E0F2FE',
+        letterSpacing: '0.015em',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.42)',
+        maxWidth: `${maxWidthPct}%`,
+        textAlign: 'center',
+        lineHeight: 1.32,
+        opacity,
+      }}
+    >
+      {reviewText}
+    </div>
+  );
+};
+
+export const SubtitleCapsuleOverlay: React.FC<{
+  caption: ClauseTiming;
+  subFontSize: number;
+  subMaxPct: number;
+  capFade: number;
+  previewHud: boolean;
+  reviewSubMode: ReviewSubtitleMode;
+}> = ({ caption, subFontSize, subMaxPct, capFade, previewHud, reviewSubMode }) => {
+  const isXlSub = subFontSize >= 54;
+  const isLargeSub = subFontSize > 44;
+  const showTtsHint = previewHud && hasDistinctPhoneticTts(caption.displayText, caption.ttsText);
+  const reviewTxt = String(caption.reviewText || '').trim();
+  const effSubMode: ReviewSubtitleMode =
+    reviewTxt && reviewSubMode !== 'orig' ? reviewSubMode : 'orig';
+  const mainCaptionText = effSubMode === 'zh' ? reviewTxt : caption.displayText;
+  const reviewFontSize = Math.max(26, Math.round(subFontSize * 0.68));
+  return (
+    <>
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: isXlSub ? 48 : isLargeSub ? 54 : 61,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 8,
+          pointerEvents: 'none',
+          zIndex: 60,
+        }}
+      >
+        {effSubMode === 'bilingual' && (
+          <PreviewTranslationPill
+            reviewText={reviewTxt}
+            fontSize={reviewFontSize}
+            maxWidthPct={subMaxPct}
+            opacity={capFade}
+          />
+        )}
+        <div
+          style={{
+            background: TOKENS.subtitleBg,
+            borderRadius: 14,
+            padding: isXlSub ? '16px 42px' : '16px 38px',
+            fontSize: subFontSize,
+            fontWeight: 800,
+            color: TOKENS.ink,
+            letterSpacing: '0.015em',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.46)',
+            maxWidth: `${subMaxPct}%`,
+            textAlign: 'center',
+            opacity: capFade,
+            transform: 'none',
+          }}
+        >
+          {mainCaptionText}
+        </div>
+      </div>
+      {showTtsHint && <PreviewPhoneticSubPill ttsText={caption.ttsText} opacity={capFade} />}
+    </>
   );
 };

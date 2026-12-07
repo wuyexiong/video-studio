@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Player, type CallbackListener, type PlayerRef } from '@remotion/player';
+import type { ReviewSubtitleMode } from '../core/types';
 import {
   StudioDiffVideo,
   StudioFullVideo,
@@ -20,32 +21,22 @@ import {
   type ReviewNoteEntry,
 } from './timelineIndex';
 import { APP_STYLES } from './reviewStyles';
+import {
+  CLAUSE_TAGS,
+  ReviewSubModeToggle,
+  SCENE_TAGS,
+  SPEED_OPTIONS,
+  SUB_MODE_LS_KEY,
+  SUB_MODE_OPTIONS,
+  StoryboardContactView,
+  loadInitialSubMode,
+  renderClauseDisplayText,
+} from './ReviewControls';
 import { WaveformScrubBar, type LoopRange } from './WaveformScrubBar';
 
 type ViewMode = 'full' | 'diff' | 'storyboard';
 type LowerDeckTab = 'timeline' | 'scene_detail';
 type LoopMode = 'off' | 'scene' | 'clause';
-
-const SCENE_TAGS = ['换画面原语', '画面溢出/裁切', '字太密/放大', '节奏调整', '删减本幕'];
-const CLAUSE_TAGS = ['读音不自然', '语速慢一点', '停顿加长', '改台词文案', '删掉这句'];
-const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
-const ENGLISH_TOKEN_SPLIT_RE =
-  /(\$?\d+(?:\.\d+)?[A-Za-z]+|[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A][A-Za-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]*(?:[._/-][A-Za-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]+|\+)*)/g;
-
-function renderClauseDisplayText(text: string, highlightEnglish: boolean): React.ReactNode {
-  if (!highlightEnglish || !text) return text;
-  const parts = text.split(ENGLISH_TOKEN_SPLIT_RE);
-  if (parts.length <= 1) return text;
-  return parts.map((part, idx) =>
-    idx % 2 === 1 ? (
-      <mark key={idx} className="rv-en-hl">
-        {part}
-      </mark>
-    ) : (
-      part
-    )
-  );
-}
 
 interface BundleApiResponse extends StudioPreviewProps {
   hasStoryboard?: boolean;
@@ -61,6 +52,7 @@ export const ReviewApp: React.FC = () => {
   const [loopMode, setLoopMode] = useState<LoopMode>('off');
   const [loopTarget, setLoopTarget] = useState<LoopRange | null>(null);
   const [previewHud, setPreviewHud] = useState<boolean>(true);
+  const [reviewSubMode, setReviewSubMode] = useState<ReviewSubtitleMode>(loadInitialSubMode);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
   const [currentFrame, setCurrentFrame] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -603,7 +595,35 @@ export const ReviewApp: React.FC = () => {
     [viewMode, diffIndex.totalFrames, fullIndex.totalFrames, currentFrame]
   );
 
-  // Pro NLE Keyboard Shortcuts: J / K / L shuttle, [ / ] prev/next scene, Shift+A approve, Shift+C copy, Shift+M mark
+  const hasReviewText = useMemo(
+    () => fullIndex.clauses.some((c) => c.hasReviewText),
+    [fullIndex.clauses]
+  );
+
+  const selectReviewSubMode = useCallback(
+    (mode: ReviewSubtitleMode, notify = false) => {
+      setReviewSubMode(mode);
+      try {
+        localStorage.setItem(SUB_MODE_LS_KEY, mode);
+      } catch {
+        // ignore
+      }
+      if (notify) {
+        const hit = SUB_MODE_OPTIONS.find((o) => o.value === mode);
+        if (hit) showToast(`💬 ${hit.toast}`);
+      }
+    },
+    [showToast]
+  );
+
+  const cycleReviewSubMode = useCallback(() => {
+    if (!hasReviewText) return;
+    const order: ReviewSubtitleMode[] = ['orig', 'bilingual', 'zh'];
+    const next = order[(order.indexOf(reviewSubMode) + 1) % order.length];
+    selectReviewSubMode(next, true);
+  }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
+
+  // Pro NLE Keyboard Shortcuts: J / K / L shuttle, [ / ] prev/next scene, Shift+A approve, Shift+C copy, Shift+M mark, Shift+T subtitle mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -622,6 +642,9 @@ export const ReviewApp: React.FC = () => {
       } else if (e.shiftKey && lower === 'a') {
         e.preventDefault();
         if (activeLocation.scene) toggleSceneApproval(activeLocation.scene.sceneId);
+      } else if (e.shiftKey && lower === 't') {
+        e.preventDefault();
+        cycleReviewSubMode();
       } else if (!e.shiftKey && lower === 'k' && viewMode !== 'storyboard') {
         e.preventDefault();
         playerRef.current?.pause();
@@ -661,6 +684,7 @@ export const ReviewApp: React.FC = () => {
     copyToClipboard,
     markCurrentPlayheadClause,
     toggleSceneApproval,
+    cycleReviewSubMode,
     viewMode,
     playbackRate,
     stepPlayhead,
@@ -758,12 +782,13 @@ export const ReviewApp: React.FC = () => {
       bundleVersion: bundle?.bundleVersion,
       mode: bundle?.mode,
       previewHud,
+      reviewSubMode: hasReviewText ? reviewSubMode : 'orig',
       chapters,
       payload: chapters[0],
       diffWindows,
       diffSummary: bundle?.diffSummary,
     }),
-    [bundle, chapters, diffWindows, previewHud]
+    [bundle, chapters, diffWindows, previewHud, hasReviewText, reviewSubMode]
   );
 
   const playheadPct = useMemo(() => {
@@ -901,6 +926,12 @@ export const ReviewApp: React.FC = () => {
               >
                 HUD:{previewHud ? '开' : '关'}
               </button>
+              {hasReviewText && (
+                <ReviewSubModeToggle
+                  mode={reviewSubMode}
+                  onSelect={(mode) => selectReviewSubMode(mode, true)}
+                />
+              )}
             </div>
           </div>
 
@@ -918,7 +949,7 @@ export const ReviewApp: React.FC = () => {
               </div>
             </div>
             <span style={{ fontSize: 11, color: '#A1A1AA', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-              J/K/L · [/] 切幕 · Shift+A/C/M
+              {hasReviewText ? 'J/K/L · [/] · Shift+A/C/M/T' : 'J/K/L · [/] 切幕 · Shift+A/C/M'}
             </span>
           </div>
         </header>
@@ -928,42 +959,13 @@ export const ReviewApp: React.FC = () => {
           {/* Left Stage */}
           <section className="rv-stage">
             {viewMode === 'storyboard' ? (
-              <div className="rv-sb-view">
-                {bundle.hasStoryboard && (
-                  <img
-                    className="rv-sb-img"
-                    src={`/api/storyboard.jpg?t=${sbCacheBust}`}
-                    alt="Storyboard Contact Sheet"
-                    onClick={() => window.open(`/api/storyboard.jpg?t=${sbCacheBust}`, '_blank')}
-                    title="点击在新标签页放大查看原图"
-                  />
-                )}
-                <div style={{ fontSize: 12.5, color: '#A1A1AA', fontWeight: 700 }}>
-                  点击下方任意分镜卡片，立即跳播该幕画面与真声：
-                </div>
-                <div className="rv-sb-grid">
-                  {fullIndex.scenes.map((sc) => (
-                    <div
-                      key={sc.key}
-                      className={`rv-sb-card ${activeScene?.key === sc.key ? 'active' : ''}`}
-                      onClick={() => seekFullAndPlay(sc.globalStartFrame, true)}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span className="rv-sc-id">{sc.sceneId}</span>
-                        <span className="rv-sc-ts">
-                          @{formatTimecode(sc.globalStartSec)} · {sc.durationSec}s
-                        </span>
-                      </div>
-                      <div className="rv-sc-prim" style={{ alignSelf: 'flex-start' }}>
-                        {sc.primitive}
-                      </div>
-                      <div style={{ fontSize: 12.5, color: '#E4E4E7', lineHeight: 1.4 }}>
-                        {sc.clauses[0]?.displayText || '(无字幕)'}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <StoryboardContactView
+                hasStoryboard={bundle.hasStoryboard}
+                sbCacheBust={sbCacheBust}
+                scenes={fullIndex.scenes}
+                activeSceneKey={activeScene?.key}
+                onSelectScene={(frame) => seekFullAndPlay(frame, true)}
+              />
             ) : (
               <>
                 <div className="rv-player-area">
@@ -1006,6 +1008,9 @@ export const ReviewApp: React.FC = () => {
                     <div className="rv-ph-text">
                       {activeClause?.displayText || activeScene?.chapterTitle || '准备就绪'}
                     </div>
+                    {activeClause?.reviewText && (
+                      <div className="rv-ph-zh">中 · {activeClause.reviewText}</div>
+                    )}
                     {activeClause?.hasTtsDiff && (
                       <div className="rv-ph-tts">TTS · {activeClause.ttsText}</div>
                     )}
@@ -1241,6 +1246,9 @@ export const ReviewApp: React.FC = () => {
                                   句#{cl.clauseIdx1}
                                 </span>
                                 <span className="rv-kv-v">{cl.displayText}</span>
+                                {cl.reviewText && (
+                                  <div className="rv-cl-zh">中 · {cl.reviewText}</div>
+                                )}
                                 {cl.hasTtsDiff && (
                                   <div className="rv-cl-tts" style={{ display: 'block', marginTop: 3 }}>
                                     TTS · {cl.ttsText}
@@ -1276,7 +1284,11 @@ export const ReviewApp: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜台词、ch2_s3、品牌或原语..."
+                  placeholder={
+                    hasReviewText
+                      ? '搜英文/中文译文、ch2_s3 或原语...'
+                      : '搜台词、ch2_s3、品牌或原语...'
+                  }
                 />
                 <button
                   className={`rv-btn ${autoFollow ? 'active' : ''}`}
@@ -1497,6 +1509,9 @@ export const ReviewApp: React.FC = () => {
                                           {renderClauseDisplayText(cl.displayText, englishOnly)}
                                         </span>
                                       </div>
+                                      {cl.reviewText && (
+                                        <div className="rv-cl-zh">中 · {cl.reviewText}</div>
+                                      )}
                                       {cl.hasTtsDiff && (
                                         <div className="rv-cl-tts">TTS · {cl.ttsText}</div>
                                       )}

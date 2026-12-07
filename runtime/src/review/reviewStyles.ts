@@ -90,6 +90,17 @@ html, body, #root {
 }
 .rv-speed-pill:hover { background: #2B2B33; color: #FFF; }
 .rv-speed-pill.active { background: var(--amber); color: #141416; }
+.rv-sub-group {
+  display: inline-flex; align-items: center; gap: 2px;
+  background: #141E28; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 8px; padding: 2px;
+}
+.rv-sub-pill {
+  border: 0; background: transparent; color: #BAE6FD;
+  padding: 3px 6.5px; border-radius: 5px; font-size: 11px; font-weight: 800;
+  cursor: pointer; transition: all 0.12s ease; white-space: nowrap;
+}
+.rv-sub-pill:hover { background: rgba(56, 189, 248, 0.18); color: #FFF; }
+.rv-sub-pill.active { background: #38BDF8; color: #082F49; }
 
 /* Approval Progress Widget in Top-Right */
 .rv-approval-wrap {
@@ -173,6 +184,10 @@ html, body, #root {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .rv-ph-tts { font-size: 11px; color: #FDBA74; font-family: "SF Mono", Menlo, monospace; margin-top: 1px; }
+.rv-ph-zh {
+  font-size: 12px; font-weight: 600; color: #7DD3FC; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .rv-ph-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
 .rv-step-group {
   display: inline-flex; align-items: center; gap: 1px;
@@ -478,6 +493,10 @@ html, body, #root {
   background: rgba(254,138,0,0.1); border: 1px solid rgba(254,138,0,0.26);
   padding: 1px 6px; border-radius: 5px; display: inline-block;
   font-family: "SF Mono", Menlo, monospace;
+}
+.rv-cl-zh {
+  margin-top: 3px; font-size: 12px; font-weight: 500; color: #7DD3FC;
+  line-height: 1.42;
 }
 .rv-en-hl {
   background: rgba(254, 138, 0, 0.2);

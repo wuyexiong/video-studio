@@ -845,6 +845,72 @@ class TestBuildVideoUnit(unittest.TestCase):
             self.assertIn("StudioStoryboardSheet", still_cmd)
             self.assertIn("--image-format=jpeg", still_cmd)
 
+    def test_review_text_bilingual_preview_and_srt_isolation(self) -> None:
+        import tempfile
+
+        proj = {
+            "slug": "en_bilingual_demo",
+            "title": "English Demo",
+            "chapters": [
+                {
+                    "title": "Hook",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "chapter_card",
+                            "clauses": [
+                                {"text": "Only 141 US ratings total.", "zh_text": "美区一共只有 141 条评分。"},
+                                {"display_text": "It pulls $1M+ a year.", "tts_text": "It pulls one million dollars a year.", "translation": "却悄悄年入百万美金。"},
+                            ],
+                            "data": {"headline": "Hook"},
+                        }
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir, out_dir = root / "proj", root / "out"
+            proj_dir.mkdir()
+            out_dir.mkdir()
+
+            ch_payloads = bv.build_chapters_dry_preview_mode(copy.deepcopy(proj), fps=30)
+            clauses = ch_payloads[0]["scenes"][0]["clauses"]
+            self.assertEqual(clauses[0]["reviewText"], "美区一共只有 141 条评分。")
+            self.assertEqual(clauses[1]["reviewText"], "却悄悄年入百万美金。")
+
+            # SRT export must NEVER include preview-only Chinese reviewText
+            srt_path = out_dir / "en_bilingual_demo.srt"
+            bv.export_srt(ch_payloads, srt_path)
+            srt_txt = srt_path.read_text(encoding="utf-8")
+            self.assertIn("Only 141 US ratings total", srt_txt)
+            self.assertNotIn("美区一共只有", srt_txt)
+            self.assertNotIn("悄悄年入百万", srt_txt)
+
+            # Companion review SRT (.zh.srt) exports aligned Chinese reference track when reviewText is present
+            zh_srt_path = out_dir / "en_bilingual_demo.zh.srt"
+            written_zh = bv.export_review_srt(ch_payloads, zh_srt_path)
+            self.assertEqual(written_zh, zh_srt_path)
+            zh_srt_txt = zh_srt_path.read_text(encoding="utf-8")
+            self.assertIn("美区一共只有 141 条评分。", zh_srt_txt)
+            self.assertIn("却悄悄年入百万美金。", zh_srt_txt)
+            self.assertNotIn("Only 141 US ratings total", zh_srt_txt)
+
+            # Projects without reviewText must NOT emit a stray .zh.srt file
+            plain_proj = {
+                "slug": "plain_zh",
+                "chapters": [{"title": "C1", "scenes": [{"id": "s1", "primitive": "chapter_card", "clauses": ["纯中文测试。"], "data": {}}]}],
+            }
+            plain_ch = bv.build_chapters_dry_preview_mode(plain_proj, fps=30)
+            self.assertIsNone(bv.export_review_srt(plain_ch, out_dir / "plain_zh.zh.srt"))
+            self.assertFalse((out_dir / "plain_zh.zh.srt").exists())
+
+            # Script review markdown sheet MUST include Chinese reference glosses
+            bv.stage_preview_bundle(proj, proj_dir, out_dir, ch_payloads, "en_bilingual_demo", 30, "dry-preview")
+            md_txt = (out_dir / "en_bilingual_demo_script_review.md").read_text(encoding="utf-8")
+            self.assertIn("`中译`: 美区一共只有 141 条评分。", md_txt)
+            self.assertIn("`中译`: 却悄悄年入百万美金。", md_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

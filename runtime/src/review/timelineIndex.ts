@@ -9,6 +9,8 @@ export interface IndexedClause {
   totalSceneClauses: number;
   displayText: string;
   ttsText: string;
+  reviewText: string;
+  hasReviewText: boolean;
   hasTtsDiff: boolean;
   hasEnglish: boolean;
   globalStartFrame: number;
@@ -138,6 +140,7 @@ export function buildFullTimelineIndex(chaptersRaw: ChapterRenderPayload[]): Ful
         const clEndFrame = Math.min(chEndFrame, Math.max(clStartFrame + 1, chStartFrame + Math.round(clLocalEnd * chFps)));
         const disp = String(cl.displayText || '').trim();
         const tts = String(cl.ttsText || '').trim();
+        const rev = String(cl.reviewText || '').trim();
         const item: IndexedClause = {
           key: `${sc.id}_c${clIdx1}`,
           chapterIndex: chNumber,
@@ -146,6 +149,8 @@ export function buildFullTimelineIndex(chaptersRaw: ChapterRenderPayload[]): Ful
           totalSceneClauses,
           displayText: disp,
           ttsText: tts,
+          reviewText: rev,
+          hasReviewText: Boolean(rev),
           hasTtsDiff: hasDistinctPhoneticTts(disp, tts),
           hasEnglish: hasEnglishText(disp, tts),
           globalStartFrame: clStartFrame,
@@ -475,7 +480,7 @@ export function filterTimelineChapters(
         if (englishOnly && !cl.hasEnglish) return false;
         if (markedOnly && !notes[cl.key] && !scHasNote) return false;
         if (qLower) {
-          const hay = `${sc.sceneId} ${sc.primitive} ${ch.chapterTitle} 句#${cl.clauseIdx1} ${cl.displayText} ${cl.ttsText}`.toLowerCase();
+          const hay = `${sc.sceneId} ${sc.primitive} ${ch.chapterTitle} 句#${cl.clauseIdx1} ${cl.displayText} ${cl.ttsText} ${cl.reviewText}`.toLowerCase();
           return hay.includes(qLower);
         }
         return true;
