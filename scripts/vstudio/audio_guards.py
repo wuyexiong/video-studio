@@ -12,7 +12,8 @@ import soundfile as sf
 from scipy import signal
 
 from .config import FFMPEG
-from .text_norm import count_units, normalize_tts_text
+from .en_num_norm import _EN_ONES, _EN_SCALES, _EN_SPELLED_ACRONYMS, _EN_TENS
+from .text_norm import _LETTER_ACRONYMS, count_cjk, count_units, normalize_tts_text
 from .linter import _WHISPER_EN_EQUIVALENTS
 
 
@@ -92,7 +93,8 @@ def _punct_kind_between_tokens(ref_text: str, chars: list[dict]) -> list[str]:
     # Normalize digits & strip numeric thousand separators (e.g. '41,786') before matching aligned tokens
     norm_ref = re.sub(r"(?<=\d),(?=\d{3}\b)", "", ref_text)
     if re.search(r"\d", norm_ref):
-        norm_ref = normalize_tts_text(norm_ref, lang="zh")
+        ref_lang = "en" if (count_cjk(norm_ref) == 0 and re.search(r"[A-Za-z]", norm_ref)) else "zh"
+        norm_ref = normalize_tts_text(norm_ref, lang=ref_lang)
     low_ref = norm_ref.lower()
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -350,67 +352,256 @@ def _max_silent_mid_gap(wav_arr: np.ndarray, sr: int, chars: list[dict], expecte
     return worst_gap, worst_tok
 
 
+_EN_NUM_WORDS_SET = (
+    set(_EN_ONES)
+    | set(_EN_TENS[2:])
+    | set(_EN_SCALES[1:])
+    | {"hundred", "point", "percent", "times", "plus", "minus", "first", "second", "third"}
+)
+_EN_CURRENCY_WORDS_SET = {"dollar", "dollars", "cent", "cents", "euro", "euros", "pound", "pounds", "penny", "pence"}
+_EN_TEEN_HUNDRED_MAP = {
+    "eleven": "one", "twelve": "two", "thirteen": "three", "fourteen": "four", "fifteen": "five",
+    "sixteen": "six", "seventeen": "seven", "eighteen": "eight", "nineteen": "nine",
+}
+_EN_COALESCE_ACRONYMS = _LETTER_ACRONYMS | _EN_SPELLED_ACRONYMS | {"MD", "PY", "TS", "JS", "SH", "RS", "GO", "US", "UK", "EU"}
+_EN_LOWER_ASR_ACRONYMS = {a.lower(): " ".join(a) for a in (_EN_SPELLED_ACRONYMS - {"SOP", "COO", "IDE"})}
+
+
+def _normalize_en_for_asr(text: str) -> str:
+    """
+    Homomorphic English ASR normalizer applied identically to expected_text and heard_text so formatting
+    variants ('$120,000' == '$120K' == 'one hundred twenty thousand dollars', '$63.5K' == '$63,500',
+    '50%' == 'fifty percent', 'vs' == 'versus', 'a' == 'one', 'eleven hundred' == 'one thousand one hundred')
+    never trigger false-positive retries.
+    """
+    s = str(text or "").replace("’", "'")
+    if not s.strip():
+        return ""
+    # 1. Expand common English contractions & possessives symmetrically
+    s = re.sub(r"\bwon't\b", "will not", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bcan't\b", "cannot", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bshan't\b", "shall not", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z]+)n't\b", r"\1 not", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(that|it|what|there|here|he|she|who)'s\b", r"\1 is", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z]+)'re\b", r"\1 are", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z]+)'ve\b", r"\1 have", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z]+)'ll\b", r"\1 will", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bi'm\b", "i am", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z0-9]+)'s\b", r"\1", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([A-Za-z]+)'d\b", r"\1", s, flags=re.IGNORECASE)
+
+    # 2. Normalize dotted uppercase initialisms (e.g. 'M.R.R.' -> 'MRR', 'A.I.' -> 'AI')
+    s = re.sub(
+        r"(?<![A-Za-z])(?:[A-Z]\.){2,5}(?![A-Za-z])",
+        lambda m: m.group(0).replace(".", ""),
+        s,
+    )
+
+    # 3. Canonicalize decimal magnitudes ('$63.5K' -> '$63500', '$1.25 million' -> '$1250000') before verbalization
+    _mag_mult = {
+        "k": 1000, "thousand": 1000,
+        "m": 1_000_000, "million": 1_000_000,
+        "b": 1_000_000_000, "billion": 1_000_000_000,
+    }
+
+    def _scale_dec_mag(m: re.Match) -> str:
+        sym, num_p, mag = m.group(1) or "", m.group(2).replace(",", ""), m.group(3).lower()
+        return f"{sym}{int(round(float(num_p) * _mag_mult[mag]))}"
+
+    s = re.sub(
+        r"([$€£]?)\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d+)\s*(?:([KkMmBb])(?![A-Za-z0-9])|\s+(thousand|million|billion)\b)",
+        lambda m: _scale_dec_mag(m) if m.group(3) else f"{m.group(1) or ''}{int(round(float(m.group(2).replace(',', '')) * _mag_mult[m.group(4).lower()]))}",
+        s,
+        flags=re.IGNORECASE,
+    )
+
+    # 4. Run full Task-1 English TTS normalization
+    s = normalize_tts_text(s, lang="en")
+
+    # 5. Canonicalize spoken decimal-magnitude & 'eleven hundred' & 'a hundred' variants
+    _dig_val = {w: i for i, w in enumerate(_EN_ONES[:10])}
+    _dw = r"(zero|one|two|three|four|five|six|seven|eight|nine)"
+
+    def _rep_spoken_dec_mag(m: re.Match) -> str:
+        d1 = _dig_val[m.group(1).lower()]
+        d2 = _dig_val[m.group(2).lower()] if m.group(2) else 0
+        scale = m.group(3).lower()
+        sub_val = d1 * 100 + d2 * 10
+        sub_words = normalize_tts_text(str(sub_val), lang="en")
+        if scale == "thousand":
+            return f"thousand {sub_words}" if sub_val else "thousand"
+        if scale == "million":
+            return f"million {sub_words} thousand" if sub_val else "million"
+        return f"billion {sub_words} million" if sub_val else "billion"
+
+    s = re.sub(
+        rf"\bpoint\s+{_dw}(?:\s+{_dw})?\s+(thousand|million|billion)\b",
+        _rep_spoken_dec_mag,
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\s+hundred\b",
+        lambda m: f"one thousand {_EN_TEEN_HUNDRED_MAP[m.group(1).lower()]} hundred",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\ba\s+(hundred|thousand|million|billion|trillion|dollar|dollars|cent|cents|percent)\b",
+        r"one \1",
+        s,
+        flags=re.IGNORECASE,
+    )
+    return s
+
+
+def _coalesce_spelled_acronyms(tokens: list[str]) -> list[str]:
+    """Merge consecutive single-letter ALL-CAPS tokens that form a known acronym (e.g. ['M', 'R', 'R'] -> ['MRR'])."""
+    out: list[str] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if len(tokens[i]) == 1 and tokens[i].isupper():
+            j = i
+            while j < n and len(tokens[j]) == 1 and tokens[j].isupper():
+                j += 1
+            if j - i >= 2:
+                matched = False
+                for end in range(j, i + 1, -1):
+                    cand = "".join(tokens[i:end])
+                    if cand in _EN_COALESCE_ACRONYMS:
+                        out.append(cand)
+                        i = end
+                        matched = True
+                        break
+                if matched:
+                    continue
+        out.append(tokens[i])
+        i += 1
+    return out
+
+
+def _detect_en_cjk_bleed(heard_text: str) -> str | None:
+    """Return an en_cjk_bleed diagnostic string if any CJK ideograph appears in Whisper output for pure-English speech."""
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", str(heard_text or ""))
+    if not cjk_runs:
+        return None
+    sample = "".join(cjk_runs)[:24]
+    return f"en_cjk_bleed(cjk={sample!r}, heard={str(heard_text or '').strip()!r})"
+
+
 def _verify_english_tokens_in_asr(expected_text: str, heard_text: str) -> tuple[bool, list[str]]:
     """
     Verify that English words in expected_text were genuinely articulated and recognized by Whisper ASR
     (preventing 'Claude' -> '他', '给 AI 配' -> 'DiPay', 'Agent' -> '一整', '在 X 上' -> 'Exam' from slipping past unit-count checks).
+    Applies symmetric English homomorphic normalization on pure-English text so numeric/currency/acronym formatting
+    differences never cause false-positive retries.
     """
-    if not expected_text or not re.search(r"[A-Za-z]", expected_text):
+    if not expected_text:
         return True, []
 
-    # Skip intentional multi-syllable phonetic respelling runs (3+ consecutive short 1-4 char non-acronym syllables, e.g. 'Add dee Oz mah ni')
-    masked_expected = re.sub(
-        r"(?<![A-Za-z])(?:[A-Z]?[a-z]{1,3}\s+){2,}[A-Z]?[a-z]{1,3}(?![A-Za-z])",
-        " ",
-        expected_text,
-    )
-    raw_en_tokens = re.findall(r"[A-Za-z]+", masked_expected)
+    is_pure_en = count_cjk(expected_text) == 0
+    if is_pure_en:
+        exp_for_tokens = _normalize_en_for_asr(expected_text)
+        heard_norm = _normalize_en_for_asr(heard_text)
+    else:
+        if not re.search(r"[A-Za-z]", expected_text):
+            return True, []
+        # Skip intentional multi-syllable phonetic respelling runs (3+ consecutive short 1-4 char non-acronym syllables, e.g. 'Add dee Oz mah ni')
+        exp_for_tokens = re.sub(
+            r"(?<![A-Za-z])(?:[A-Z]?[a-z]{1,3}\s+){2,}[A-Z]?[a-z]{1,3}(?![A-Za-z])",
+            " ",
+            expected_text,
+        )
+        heard_norm = heard_text or ""
+
+    raw_en_tokens = _coalesce_spelled_acronyms(re.findall(r"[A-Za-z]+", exp_for_tokens))
     if not raw_en_tokens:
         return True, []
 
-    heard_low = (heard_text or "").lower()
+    heard_low = heard_norm.lower()
     heard_words = re.findall(r"[a-z0-9]+", heard_low)
+    heard_word_set = set(heard_words)
     heard_joined = "".join(heard_words)
     bigram_words = [heard_words[i] + heard_words[i + 1] for i in range(len(heard_words) - 1)]
 
     missing: list[str] = []
-    for tok in raw_en_tokens:
+    matched_prev = False
+    for idx, tok in enumerate(raw_en_tokens):
         tl = tok.lower()
+        prev_tl = raw_en_tokens[idx - 1].lower() if idx > 0 else ""
+        next_tl = raw_en_tokens[idx + 1].lower() if idx + 1 < len(raw_en_tokens) else ""
         if tl in {"st", "nd", "rd", "th", "dot"}:
             continue
-        # 1. Special exact/prefix guard for 'AI' (allow 'ai'/'aii'/'ait', reject 'dipay'/'i'/empty)
+        # 1. Special exact/prefix/compound guard for 'AI'
+        #    (allow 'ai'/'aii'/'ais' and merged compounds like 'wrestleai'/'openai' when prefix matches prev token; reject 'dipay'/'i')
         if tl == "ai":
             if any((w in {"ai", "aii", "ais"} or (w.startswith("ai") and len(w) <= 4)) for w in heard_words):
+                matched_prev = True
+                continue
+            if prev_tl and any(
+                w.endswith(("ai", "ais"))
+                and len(stem := (w[:-3] if w.endswith("ais") else w[:-2])) >= 2
+                and (stem == prev_tl or difflib.SequenceMatcher(None, prev_tl, stem).ratio() >= 0.72)
+                for w in heard_words
+            ):
+                matched_prev = True
                 continue
             missing.append(tok)
+            matched_prev = False
             continue
-        # 2. Single-letter tokens like 'X' (must appear as standalone 1-2 char token, rejecting 'exam')
+        # 2. Pure-English homomorphic tolerances ('a' <-> 'one', '$120,000' <-> '120K', 'fifty-nine dollars and ninety-nine cents' <-> 'fifty-nine ninety-nine')
+        if is_pure_en:
+            if tl == "a" and ({"a", "one", "an"} & heard_word_set):
+                matched_prev = True
+                continue
+            if tl == "one" and ({"one", "a"} & heard_word_set):
+                matched_prev = True
+                continue
+            if tl in {"vs", "versus"} and ({"vs", "versus"} & heard_word_set):
+                matched_prev = True
+                continue
+            if tl in _EN_CURRENCY_WORDS_SET and prev_tl in _EN_NUM_WORDS_SET and matched_prev:
+                continue
+            if tl == "and" and prev_tl in (_EN_NUM_WORDS_SET | _EN_CURRENCY_WORDS_SET) and next_tl in _EN_NUM_WORDS_SET and matched_prev:
+                continue
+            if tl == "zero" and next_tl == "point" and "point" in heard_word_set:
+                matched_prev = True
+                continue
+        # 3. Single-letter tokens like 'X' (must appear as standalone 1-2 char token, rejecting 'exam')
         if len(tl) == 1:
             if any((w == tl or (w.startswith(tl) and len(w) <= 2)) for w in heard_words):
+                matched_prev = True
                 continue
             missing.append(tok)
+            matched_prev = False
             continue
-        # 3. Known bilingual Whisper homophones / Chinese equivalents
+        # 4. Known bilingual Whisper homophones / Chinese equivalents
         aliases = _WHISPER_EN_EQUIVALENTS.get(tl, (tl,))
         if any(
             (al in heard_words) if (len(al) <= 2 and al.isascii()) else (al in heard_low or al in heard_joined)
             for al in aliases
         ):
+            matched_prev = True
             continue
-        # 4. Short 2-3 letter acronyms (API, SDK, CLI, MCP, PR, UI)
+        # 5. Short 2-3 letter acronyms (API, SDK, CLI, MCP, PR, UI, MRR, ARR, CPA, CTR, LTV, CAC, ROI, GEO, LLM)
         if len(tl) <= 3:
             if tl in heard_joined:
+                matched_prev = True
                 continue
             missing.append(tok)
+            matched_prev = False
             continue
-        # 5. Multi-letter English words: fuzzy match against ASR tokens & bigrams to tolerate minor Whisper spelling variance
+        # 6. Multi-letter English words: fuzzy match against ASR tokens & bigrams to tolerate minor Whisper spelling variance
         best_sim = max(
             (difflib.SequenceMatcher(None, tl, cand).ratio() for cand in (heard_words + bigram_words)),
             default=0.0,
         )
         if best_sim >= 0.72:
+            matched_prev = True
             continue
         missing.append(tok)
+        matched_prev = False
 
     return len(missing) == 0, missing
 
@@ -447,8 +638,17 @@ def _num_str_to_zh_approx(num_str: str) -> str:
     return "".join(digs[int(ch)] for ch in num_str)
 
 
-def _count_asr_spoken_units(s: str) -> int:
-    """Count spoken syllables fairly when Whisper formats '百分之六十二' as '62%' or '一千美元' as '$1,000'."""
+def _count_asr_spoken_units(s: str, lang: str = "zh") -> int:
+    """Count spoken syllables/words fairly across Whisper numeric formatting ('62%' <-> '百分之六十二', '$120,000' <-> 'one hundred twenty thousand dollars')."""
+    if lang == "en":
+        t = _normalize_en_for_asr(str(s or ""))
+        # Align Whisper's lowercase initialisms ('mrr', 'cpa', 'llm') with spaced TTS forms ('M R R') for fair unit counting
+        t = re.sub(
+            r"(?<![A-Za-z])([a-z]{3,5})(?![A-Za-z])",
+            lambda m: _EN_LOWER_ASR_ACRONYMS.get(m.group(1), m.group(0)),
+            t,
+        )
+        return count_units(t)
     t = re.sub(r"(\d+(?:\.\d+)?)\s*%", lambda m: f"百分之{_num_str_to_zh_approx(m.group(1))}", str(s or ""))
     t = normalize_tts_text(t, lang="zh")
     t = re.sub(r"(?<![A-Za-z])\d+(?:\.\d+)?(?![A-Za-z])", lambda m: _num_str_to_zh_approx(m.group(0)), t)
@@ -493,7 +693,8 @@ def is_healthy_clause_audio(
             return False, f"mid_clause_stall(gap={worst_gap:.2f}s after {worst_tok!r})"
 
     has_en = bool(expected_text and re.search(r"[A-Za-z]", expected_text))
-    if asr_engine is not None and expected_text and (n_units >= 5 or has_en):
+    is_pure_en = bool(expected_text and count_cjk(expected_text) == 0 and (asr_lang == "en" or has_en))
+    if asr_engine is not None and expected_text and (n_units >= 5 or has_en or asr_lang == "en"):
         fd_tmp, tmp_name = tempfile.mkstemp(prefix="vstudio_asr_chk_", suffix=".wav")
         os.close(fd_tmp)
         tmp_chk = Path(tmp_name)
@@ -501,14 +702,21 @@ def is_healthy_clause_audio(
             asr_sr = 16000
             asr_wav = resample_mono_audio(wav_arr, sr, asr_sr)
             sf.write(str(tmp_chk), asr_wav, asr_sr, subtype="PCM_16")
-            asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=asr_lang)
+            # Pure-English utterances MUST NOT force language="en" so Whisper auto-detect catches any Mandarin CJK bleed-through!
+            effective_asr_lang = None if is_pure_en else asr_lang
+            asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=effective_asr_lang)
             heard_str = asr_res.text or ""
-            exp_spoken_u = max(n_units, _count_asr_spoken_units(expected_text))
-            heard_spoken_u = max(count_units(heard_str), _count_asr_spoken_units(heard_str))
+            if is_pure_en:
+                bleed_reason = _detect_en_cjk_bleed(heard_str)
+                if bleed_reason:
+                    return False, bleed_reason
+            unit_lang = "en" if is_pure_en else "zh"
+            exp_spoken_u = max(n_units, _count_asr_spoken_units(expected_text, lang=unit_lang))
+            heard_spoken_u = max(count_units(heard_str), _count_asr_spoken_units(heard_str, lang=unit_lang))
             asr_reasons: list[str] = []
             if exp_spoken_u >= 5 and heard_spoken_u < max(3, int(round(exp_spoken_u * 0.78))):
                 asr_reasons.append(f"asr_word_drop(heard={heard_spoken_u}/{exp_spoken_u}: {heard_str!r})")
-            if has_en:
+            if has_en or is_pure_en:
                 en_ok, missed_en = _verify_english_tokens_in_asr(expected_text, heard_str)
                 if not en_ok:
                     asr_reasons.append(f"en_mispronounced(missed={missed_en}, heard={heard_str.strip()!r})")
@@ -536,8 +744,10 @@ def verify_group_audio_asr(
         return True, "ok"
     joined_expected = " ".join(norm_texts)
     has_en = bool(re.search(r"[A-Za-z]", joined_expected))
-    exp_units = sum(max(1, count_units(t), _count_asr_spoken_units(t)) for t in norm_texts)
-    if exp_units < 5 and not has_en:
+    is_pure_en = bool(joined_expected and count_cjk(joined_expected) == 0 and (asr_lang == "en" or has_en))
+    unit_lang = "en" if is_pure_en else "zh"
+    exp_units = sum(max(1, count_units(t), _count_asr_spoken_units(t, lang=unit_lang)) for t in norm_texts)
+    if exp_units < 5 and not has_en and asr_lang != "en":
         return True, "ok"
 
     fd_tmp, tmp_name = tempfile.mkstemp(prefix="vstudio_grp_asr_", suffix=".wav")
@@ -547,13 +757,18 @@ def verify_group_audio_asr(
         asr_sr = 16000
         asr_wav = resample_mono_audio(wav_arr, sr, asr_sr)
         sf.write(str(tmp_chk), asr_wav, asr_sr, subtype="PCM_16")
-        asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=asr_lang)
+        effective_asr_lang = None if is_pure_en else asr_lang
+        asr_res = _call_asr_transcribe(asr_engine, tmp_chk, asr_lang=effective_asr_lang)
         heard_str = asr_res.text or ""
-        heard_units = max(count_units(heard_str), _count_asr_spoken_units(heard_str))
+        if is_pure_en:
+            bleed_reason = _detect_en_cjk_bleed(heard_str)
+            if bleed_reason:
+                return False, bleed_reason
+        heard_units = max(count_units(heard_str), _count_asr_spoken_units(heard_str, lang=unit_lang))
         reasons: list[str] = []
         if exp_units >= 5 and heard_units < max(3, int(round(exp_units * 0.84))):
             reasons.append(f"group_asr_word_drop(heard={heard_units}/{exp_units})")
-        if has_en:
+        if has_en or is_pure_en:
             en_ok, missed_en = _verify_english_tokens_in_asr(joined_expected, heard_str)
             if not en_ok:
                 reasons.append(f"group_en_mispronounced(missed={missed_en})")

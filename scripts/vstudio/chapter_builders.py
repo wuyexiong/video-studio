@@ -294,7 +294,7 @@ def _ffmpeg_concat_escape(p: Path) -> str:
     return str(p).replace("'", "'\\''")
 
 
-def _partition_aligned_segments(raw_segs: list[dict], texts: list[str]) -> list[list[dict]]:
+def _partition_aligned_segments(raw_segs: list[dict], texts: list[str], lang: str = "zh") -> list[list[dict]]:
     """Partition ForcedAligner segments across clauses by cumulative spoken-character weight to prevent drift."""
     if not texts:
         return []
@@ -302,7 +302,7 @@ def _partition_aligned_segments(raw_segs: list[dict], texts: list[str]) -> list[
         return [[] for _ in texts]
 
     target_weights = [
-        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", normalize_tts_text(t))))
+        max(1, len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", normalize_tts_text(t, lang=lang))))
         for t in texts
     ]
     seg_weights = [
@@ -377,14 +377,15 @@ def build_chapters_passthrough_mode(
                 txt = cl.get("tts_text") or cl["display_text"]
                 flat_clauses.append((ch_i, sc_i, cl_i, txt, cl["display_text"], sc))
 
-    full_script = " ".join(item[3] for item in flat_clauses)
-    align_lang = "English" if proj.get("default_preset") == "en" else "Chinese"
+    proj_lang = "en" if proj.get("default_preset") == "en" else "zh"
+    full_script = " ".join(normalize_tts_text(item[3], lang="en") if proj_lang == "en" else item[3] for item in flat_clauses)
+    align_lang = "English" if proj_lang == "en" else "Chinese"
     aligner = _LazyTTSRuntime(enable_asr_guard=False).get_aligner()
     aligned = aligner.align(clean_full, full_script, language=align_lang)
     items = aligned.segments or []
 
     # Map aligned tokens back onto clauses by proportional cumulative character weight
-    buckets = _partition_aligned_segments(items, [item[3] for item in flat_clauses])
+    buckets = _partition_aligned_segments(items, [item[3] for item in flat_clauses], lang=proj_lang)
     clause_spans = {}
     prev_ed = 0.0
     for (ch_i, sc_i, cl_i, tts_txt, disp_txt, _), sub in zip(flat_clauses, buckets):

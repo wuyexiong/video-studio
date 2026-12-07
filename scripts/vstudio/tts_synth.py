@@ -202,9 +202,21 @@ def _join_group_clauses(norm_list: list[str], resolved_lang: str = "zh") -> str:
     return joined
 
 
-def _count_bilingual_en_tokens(text: str, resolved_p: str | None) -> int:
-    """Count ASCII English word tokens in a Chinese-base clause (0 for pure-Chinese or 'en' preset)."""
-    if (resolved_p or "") == "en":
+def _is_en_voice_preset(preset: str | None, vcfg: dict | None = None, prompt_lang: str | None = None) -> bool:
+    if (prompt_lang or "").strip().lower() == "en" or (preset or "").strip().lower() == "en":
+        return True
+    if isinstance(vcfg, dict):
+        p_obj = (vcfg.get("presets") or {}).get((preset or "").strip())
+        if isinstance(p_obj, dict) and str(p_obj.get("prompt_lang") or "").strip().lower() == "en":
+            return True
+        if not preset and str(vcfg.get("default_preset") or "").strip().lower() == "en":
+            return True
+    return False
+
+
+def _count_bilingual_en_tokens(text: str, resolved_p: str | None, vcfg: dict | None = None) -> int:
+    """Count ASCII English word tokens in a Chinese-base clause (0 for pure-Chinese or 'en' preset/prompt_lang)."""
+    if _is_en_voice_preset(resolved_p, vcfg):
         return 0
     return len(re.findall(r"[A-Za-z]+", normalize_tts_text(text, lang="zh")))
 
@@ -266,7 +278,7 @@ def _plan_scene_clause_groups(
         t0 = (cl0.get("tts_text") or cl0["display_text"]).strip()
         p0 = _resolve_clause_preset(cl0, preset, vcfg0, t0, scene_mood=scene_mood, auto_mood_presets=auto_mood_presets)
         u0 = count_units(t0)
-        en0 = _count_bilingual_en_tokens(t0, p0)
+        en0 = _count_bilingual_en_tokens(t0, p0, vcfg=vcfg0)
         cap0 = max_bilingual_group_units if en0 > 0 else max_group_units
 
         if not enable_group_tts or idx_c + 1 >= n or u0 > cap0 or en0 > max_group_en_tokens:
@@ -286,7 +298,7 @@ def _plan_scene_clause_groups(
             tj = (clj.get("tts_text") or clj["display_text"]).strip()
             pj = _resolve_clause_preset(clj, preset, vcfgj, tj, scene_mood=scene_mood, auto_mood_presets=auto_mood_presets)
             uj = count_units(tj)
-            enj = _count_bilingual_en_tokens(tj, pj)
+            enj = _count_bilingual_en_tokens(tj, pj, vcfg=vcfgj)
             next_en = grp_en + enj
             unit_cap = max_bilingual_group_units if next_en > 0 else max_group_units
             if vj != v0 or pj != p0 or (grp_units + uj) > unit_cap or enj > max_group_en_tokens or next_en > max_group_en_tokens:
@@ -321,7 +333,7 @@ def synth_and_align_clause(
     _, vcfg_pre = resolve_voice_entry(voice, reg)
     req_preset = _bilingual_preset_guard(preset, tts_text, vcfg_pre)
     vid, vcfg, eff_preset, ref_wav_init, ref_txt_init, ref_lang_init = resolve_voice_preset(voice, req_preset, reg)
-    resolved_lang_init = "en" if eff_preset == "en" else "zh"
+    resolved_lang_init = "en" if (_is_en_voice_preset(eff_preset, vcfg, ref_lang_init) or req_preset == "en") else "zh"
     clean_tts = normalize_tts_text(tts_text, lang=resolved_lang_init)
     clean_prompt_init = normalize_tts_text(ref_txt_init, lang=ref_lang_init)
     prompt_sig = f"|p={sha256_str(clean_prompt_init)[:6]}" if clean_prompt_init != ref_txt_init else ""
@@ -352,7 +364,7 @@ def synth_and_align_clause(
     aligner_obj = aligner.get_aligner() if hasattr(aligner, "get_aligner") else aligner
     asr_obj = asr_engine.get_asr_guard() if hasattr(asr_engine, "get_asr_guard") else asr_engine
 
-    eos_punct = "." if eff_preset == "en" else "。"
+    eos_punct = "." if resolved_lang_init == "en" else "。"
     has_trailing_cont = clean_tts.rstrip().endswith(("，", ",", "；", ";"))
     punct_text = clean_tts.rstrip("，,；; ") + ("" if clean_tts.rstrip().endswith(("。", "！", "？", ".", "!", "?")) else eos_punct)
     retry_cont_text = clean_tts if has_trailing_cont else punct_text
@@ -385,7 +397,7 @@ def synth_and_align_clause(
             raise FileNotFoundError(
                 f"Reference audio for voice '{vid}' preset '{cur_preset}' does not exist: {ref_wav}"
             )
-        resolved_lang = "en" if cur_preset == "en" else "zh"
+        resolved_lang = "en" if (_is_en_voice_preset(cur_preset, vcfg, ref_lang) or req_preset == "en") else "zh"
         clean_prompt_txt = normalize_tts_text(ref_txt, lang=ref_lang)
         payload = {
             "text": cfg["text"],
@@ -423,7 +435,7 @@ def synth_and_align_clause(
             wav, wav_16k = decode_and_resample_tts_wav(raw_bytes, target_sr=sr, align_sr=16000, cache_dir=cache_dir)
             sf.write(str(align16_tmp), wav_16k, 16000, subtype="PCM_16")
 
-            align_lang = "English" if cur_preset == "en" else "Chinese"
+            align_lang = "English" if resolved_lang == "en" else "Chinese"
             res = aligner_obj.align(align16_tmp, clean_tts, language=align_lang)
         finally:
             align16_tmp.unlink(missing_ok=True)
@@ -481,7 +493,7 @@ def synth_and_align_clause(
         worst_gap, _ = _max_silent_mid_gap(clipped, sr, chars, expected_text=clean_tts)
         reason_pen = 0.0
         if not ok:
-            if "word_drop" in reason or "collapse" in reason or "truncation" in reason:
+            if "word_drop" in reason or "collapse" in reason or "truncation" in reason or "en_cjk_bleed" in reason:
                 reason_pen += 5.0
             if "en_mispronounced" in reason:
                 reason_pen += 3.5
@@ -535,7 +547,7 @@ def synth_and_align_group(
     vid, vcfg, eff_preset, ref_wav, ref_txt, ref_lang = resolve_voice_preset(voice, req_preset, reg)
     if not os.path.isfile(ref_wav):
         return None
-    resolved_lang = "en" if eff_preset == "en" else "zh"
+    resolved_lang = "en" if (_is_en_voice_preset(eff_preset, vcfg, ref_lang) or req_preset == "en") else "zh"
     norm_list = [normalize_tts_text(t, lang=resolved_lang) for t in raw_texts]
     stripped = [t.rstrip("，,、；; ") for t in norm_list]
     joined = _join_group_clauses(norm_list, resolved_lang=resolved_lang)
@@ -612,7 +624,7 @@ def synth_and_align_group(
         wav = normalize_clause_rms(wav, target_rms=0.085)
         sf.write(str(align16_tmp), wav_16k, 16000, subtype="PCM_16")
 
-        align_lang = "English" if eff_preset == "en" else "Chinese"
+        align_lang = "English" if resolved_lang == "en" else "Chinese"
         res = aligner_obj.align(align16_tmp, joined, language=align_lang)
         align16_tmp.unlink(missing_ok=True)
         raw_segs = res.segments or []

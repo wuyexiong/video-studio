@@ -2,6 +2,16 @@
 
 import re
 
+from .en_num_norm import (
+    _EN_ONES,
+    _EN_SCALES,
+    _EN_SPELLED_ACRONYMS,
+    _EN_TENS,
+    _split_en_hyphens_preserving_numbers,
+    _verbalize_en_number,
+    verbalize_en_cardinal,
+)
+
 
 def count_units(s: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", s)) + len(re.findall(r"[A-Za-z0-9]+", s))
@@ -111,9 +121,9 @@ _LETTER_ACRONYMS = {
     "MPV", "VGA", "RGB", "FPS", "YMM", "AVX", "RTK", "AWS", "GCP", "NPM", "PNPM", "MLX",
     "MPS", "FP", "BF", "INT", "GGUF", "SEO", "ASO", "PLG", "SLG", "PMF", "DAU", "MAU",
     "GMV", "IAP", "IAA", "CPA", "CPS", "CPL", "KOL", "KOC", "UGC", "PGC", "AIGC", "CTA",
-    "CRM", "ERP", "CMS", "SKU", "SOP", "OKR", "FAQ", "ROI", "ARR", "MRR", "LTV", "CAC",
-    "CPC", "CPM", "CTR", "MVP", "GTM", "AFF", "CJ", "WP", "YC", "CEO", "CTO", "CFO",
-    "COO", "ADHD", "MIT", "VPN", "VPS", "NAS", "USB", "SSD", "HDD", "OS", "IO", "IP", "ID",
+    "CRM", "ERP", "CMS", "SKU", "SOP", "OKR", "FAQ", "ROI", "ARR", "MRR", "NRR", "GRR", "LTV", "CAC",
+    "CPC", "CPM", "CTR", "KPI", "NPS", "GEO", "MVP", "GTM", "AFF", "CJ", "WP", "YC", "CEO", "CTO", "CFO",
+    "COO", "IPO", "SSO", "ADHD", "MIT", "VPN", "VPS", "NAS", "USB", "SSD", "HDD", "OS", "IO", "IP", "ID",
 }
 
 
@@ -451,15 +461,16 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     t = raw.strip()
     if not t:
         return t
-    # 1. Strip thousand commas inside numbers: 1,000,000 -> 1000000
-    while re.search(r"(\d),(\d{3})(?!\d)", t):
-        t = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", t)
+    # 1. Strip thousand commas inside numbers for Chinese path (English path preserves comma vs year distinction)
+    if lang != "en":
+        while re.search(r"(\d),(\d{3})(?!\d)", t):
+            t = re.sub(r"(\d),(\d{3})(?!\d)", r"\1\2", t)
 
     # Pre-normalize Wi-Fi & B2B/B2C/C2C/D2C/O2O before hyphen or digit rules
     t = re.sub(r"(?<![A-Za-z])Wi-?Fi(?![A-Za-z])", "wifi", t, flags=re.IGNORECASE)
     t = re.sub(r"(?<![A-Za-z])([BCD]2[BC]|O2O)(?![A-Za-z0-9])", lambda m: f"{m.group(1)[0].upper()} to {m.group(1)[2].upper()}", t, flags=re.IGNORECASE)
 
-    # 2. Currency, financial magnitudes ($22M, $1.5B, $50K), dimensions (1920x1080), multipliers (3.2x), units, & Chinese cardinals
+    # 2. Currency, financial magnitudes ($22M, $1.5B, $50K), dimensions (1920x1080), multipliers (3.2x), units, & cardinals
     if lang != "en":
         t = re.sub(r"\$(\d+(?:\.\d+)?)\s*[Bb](?![A-Za-z])", lambda m: f"{_fmt_num_str(float(m.group(1)) * 10)}亿美元", t)
         t = re.sub(r"\$(\d+(?:\.\d+)?)\s*[Mm](?![A-Za-z])", lambda m: f"{_fmt_num_str(float(m.group(1)) * 100)}万美元", t)
@@ -494,6 +505,8 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
 
         # Verbalize quantified Chinese numbers so GPT-SoVITS never falls back to digit-by-digit RE_DEFAULT_NUM ('二零零')
         t = _verbalize_zh_quantified_numbers(t)
+    else:
+        t = _verbalize_en_number(t)
 
     # 3. Title-case honorifics (Mr./Dr. -> Mister/Doctor, keeping all-caps MR/DR acronyms intact),
     #    dotted JS frameworks, code/binary files, & SaaS product domains
@@ -540,6 +553,14 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     )
 
     # 4. Split unknown CamelCase English compound words while keeping hot-dict whole words & Apple casing intact
+    if lang == "en":
+        # Detach glued trailing acronyms (e.g. TrustMRR -> Trust MRR, OpenAI -> Open AI, DataForSEO -> DataFor SEO)
+        t = re.sub(
+            r"([A-Za-z][a-z]+)([A-Z]{2,5})(?![A-Za-z])",
+            lambda m: m.group(0) if (m.group(0) in _PRESERVE_EXACT_CASE or m.group(2) not in _LETTER_ACRONYMS) else f"{m.group(1)} {m.group(2)}",
+            t,
+        )
+
     def _split_camel(m: re.Match) -> str:
         full = m.group(0)
         if full in _PRESERVE_EXACT_CASE:
@@ -569,7 +590,10 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     t = re.sub(r"(?<![A-Za-z])[A-Za-z][A-Za-z0-9]*(?![A-Za-z])", _norm_ascii_token, t)
 
     # 5. Hyphenated / underscored / slashed ASCII tech identifiers -> space
-    t = re.sub(r"([A-Za-z0-9])[-_/]([A-Za-z0-9])", r"\1 \2", t)
+    if lang == "en":
+        t = _split_en_hyphens_preserving_numbers(t)
+    else:
+        t = re.sub(r"([A-Za-z0-9])[-_/]([A-Za-z0-9])", r"\1 \2", t)
 
     # Separate letter-digit & digit-letter boundaries (e.g. L1 -> L 1, Q8 -> Q 8, 20MB -> 20 MB, Qwen3 -> qwen 3)
     # while keeping English ordinals (1st, 2nd, 3rd, 21st) intact!
@@ -582,6 +606,16 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
 
     # Re-normalize any newly separated stem tokens (e.g. 'Qwen 3' -> 'qwen 3')
     t = re.sub(r"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])", _norm_ascii_token, t)
+
+    if lang == "en":
+        # Verbalize any residual digits exposed by letter-digit splitting (e.g. 'qwen 3' -> 'qwen three', '20 MB' -> 'twenty MB')
+        t = re.sub(r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?(?![A-Za-z0-9.])", lambda m: verbalize_en_cardinal(m.group(0)), t)
+        # Space out common English initialisms (MRR -> M R R, ARR -> A R R, LLM -> L L M, LLMs -> L L M's)
+        t = re.sub(
+            r"(?<![A-Za-z])([A-Z]{2,5})(s)?(?![A-Za-z])",
+            lambda m: (f"{' '.join(m.group(1))}'s" if m.group(2) else " ".join(m.group(1))) if m.group(1) in _EN_SPELLED_ACRONYMS else m.group(0),
+            t,
+        )
 
     # 6. Space CJK <-> ASCII boundaries for cleaner bilingual phoneme transitions
     t = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1 \2", t)
