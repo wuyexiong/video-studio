@@ -7,7 +7,7 @@ Serves:
   - GET  /api/version         : Live `bundleVersion` & `mode` poll endpoint for <200ms hot-reload
   - GET  /api/bundle          : Live `preview_bundle.json` payload + storyboard availability flags
   - GET  /api/storyboard.jpg  : Rendered all-scene storyboard contact sheet (`<out_dir>/<slug>_storyboard_sheet.jpg`)
-  - GET  /api/notes           : Saved structured review notes from `<out_dir>/.vstudio_cache/review_notes.json`
+  - GET  /api/notes           : Saved structured review notes from `<out_dir>/.vstudio_cache/review_notes_<slug>.json`
   - POST /api/notes           : Atomically persists review notes JSON + human/Agent `<out_dir>/<slug>_review_notes.md`
   - GET  /public/<rel>        : Path-contained static media under `public_root` with HTTP 206 byte-range seeking
 """
@@ -150,7 +150,8 @@ class ReviewServerState:
 
     def notes_paths(self, identity: dict[str, Any]) -> tuple[Path, Path]:
         slug = str(identity.get("slug") or "project")
-        cache_json = self.out_dir / ".vstudio_cache" / "review_notes.json"
+        safe_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", slug).strip("_") or "project"
+        cache_json = self.out_dir / ".vstudio_cache" / f"review_notes_{safe_slug}.json"
         out_md = self.out_dir / f"{slug}_review_notes.md"
         return cache_json, out_md
 

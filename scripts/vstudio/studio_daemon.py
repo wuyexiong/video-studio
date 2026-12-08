@@ -413,6 +413,7 @@ def stage_preview_bundle(
         chapter_payloads=chapter_payloads,
         proj_dir=proj_dir,
         out_dir=out_dir,
+        slug=slug,
     )
     bundle_version = sha256_str(
         json.dumps(

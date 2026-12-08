@@ -86,15 +86,18 @@ def compute_and_apply_preview_diff(
     proj_dir: Path,
     out_dir: Path,
     context_sec: float = 2.0,
+    slug: str | None = None,
 ) -> tuple[list[dict], dict]:
     """
-    Compare current scene content hashes against `<out_dir>/.vstudio_cache/prev_preview_manifest.json`,
+    Compare current scene content hashes against `<out_dir>/.vstudio_cache/prev_preview_manifest_<slug>.json`,
     stamp `diffStatus` ('added' | 'modified' | 'unchanged') onto `chapter_payloads`, and build coalesced
     `diffWindows` (each with +/- `context_sec` chapter padding) for `StudioDiffPreview`.
     """
     cache_dir = out_dir / ".vstudio_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = cache_dir / "prev_preview_manifest.json"
+    safe_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(slug or "").strip()).strip("_")
+    manifest_name = f"prev_preview_manifest_{safe_slug}.json" if safe_slug else "prev_preview_manifest.json"
+    manifest_path = cache_dir / manifest_name
 
     cur_hashes: dict[str, str] = {}
     for ch in chapters_raw:
@@ -119,6 +122,7 @@ def compute_and_apply_preview_diff(
         _atomic_write_json(
             manifest_path,
             {
+                "slug": safe_slug,
                 "round": round_num,
                 "sceneHashes": cur_hashes,
                 "lastDiffStatuses": {},
@@ -146,6 +150,7 @@ def compute_and_apply_preview_diff(
             _atomic_write_json(
                 manifest_path,
                 {
+                    "slug": safe_slug,
                     "round": round_num,
                     "sceneHashes": cur_hashes,
                     "lastDiffStatuses": {k: v for k, v in statuses.items() if v != "unchanged"},

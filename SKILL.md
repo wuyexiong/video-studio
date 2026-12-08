@@ -32,6 +32,16 @@ Turn any research artifact, product teardown HTML, YouTube transcript, GitHub re
 
 ## 2. Step-by-Step Production Workflow
 
+### Bilingual Default Policy (EN-First Dual-Language Output & Hard Isolation)
+Unless the user explicitly requests single-language only, **every `video-studio` project produces both English and Chinese editions — always authoring, previewing, and exporting English FIRST, then Chinese**. Enforce hard per-language directory isolation so caches, diff manifests (`prev_preview_manifest_<slug>.json`), review notes (`review_notes_<slug>.json`), web captures, covers, and final MP4s never mix:
+- **English Edition (Primary · Build & Export FIRST)**:
+  - Project: `./video_project_en.json` (`slug: "<topic>_en"`, `"default_voice": "english"`, `"default_preset": "en"`, `"speed_factor": 1.0`, every clause carries `"zh_text"` for bilingual preview & `<slug>.zh.srt` YouTube CC).
+  - Outputs & Assets: `--out-dir ./video_output_en`, language-specific captures/assets under `./assets/en/`, YouTube A/B covers under `./covers_en/`, publish kit at `./publish_kit_en.md` / `.html` (or `publish_kit_youtube_en.*`).
+- **Chinese Edition (Secondary · `/video-publisher` `vpub` Compatible)**:
+  - Project: `./video_project.json` (`slug: "<topic>"`, `"default_voice": "default"`, `"default_preset": "chat"`, `"speed_factor": 1.05~1.08`).
+  - Outputs & Assets: `--out-dir ./video_output`, language-specific captures/assets under `./assets/zh/`, 4-platform covers under `./covers/`, publish kit at `./publish_kit_and_covers.md` / `.html`.
+- **4K60 Master Export Cadence**: Keep `fps: 30` in JSON for snappy `1080p` preview loops; at final export, render **serially** (English first, then Chinese) with `--export --resolution 4k --fps 60 --crf 17 --x264-preset veryfast`.
+
 ### Step 1: Route Content Archetype & Target Duration
 Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to select the matching archetype (`teardown`, `yt-explainer`, `science`, `github`, `hands-on`) and chapter cadence (`35~65s` / `5~8 scenes` per chapter at `~345 CPM`).
 - **Approval Gate (`> 60s` videos)**: Unless the user explicitly says "直接直出全片", present the **Chapter Outline + Opening Sample / Script** for quick confirmation before synthesizing 10 minutes of audio.
