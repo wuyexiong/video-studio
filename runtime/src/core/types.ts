@@ -50,7 +50,7 @@ export interface CharTiming {
   end: number;
 }
 
-export type ReviewSubtitleMode = 'orig' | 'bilingual' | 'zh';
+export type ReviewSubtitleMode = 'off' | 'orig' | 'bilingual' | 'zh';
 
 export interface ClauseTiming {
   sceneId: string;
@@ -130,6 +130,7 @@ export interface ChapterRenderPayload {
   audioFile: string; // filename inside runtime/public/render_job/
   showWaveform?: boolean;
   waveformStyle?: WaveformStyle | string;
+  showSubtitles?: boolean;
   subtitleFontSize?: number;
   chapterHudFontSize?: number;
   waveform?: number[][];

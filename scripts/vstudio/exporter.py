@@ -370,6 +370,8 @@ def main():
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. default, narrator, female_01, 女声)")
     parser.add_argument("--avatar", type=str, default=None, help="Override PNGTuber avatar pack ('default', pack directory path, or 'none' to disable)")
     parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay even if enabled in video_project.json")
+    parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
+    parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
@@ -451,6 +453,13 @@ def main():
         was_stopped = stop_project_studio(proj_dir, out_dir_stop, slug)
         print(f"==> [{'Stopped' if was_stopped else 'No Running Studio Found'}] Project '{slug}' ({proj_dir})")
         return
+
+    if args.no_subtitles and args.subtitles:
+        raise ValueError("Choose either --subtitles or --no-subtitles, not both.")
+    if args.no_subtitles:
+        proj["show_subtitles"] = False
+    elif args.subtitles:
+        proj["show_subtitles"] = True
 
     effective_avatar = "none" if args.no_avatar else args.avatar
     warnings = lint_project(
@@ -658,6 +667,7 @@ def main():
                 "audioFile": f"{job_rel}/{audio_name}",
                 "showWaveform": bool(proj.get("show_waveform", True)),
                 "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
+                "showSubtitles": bool(proj.get("show_subtitles", True)),
                 "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
                 "chapterHudFontSize": int(proj.get("chapter_hud_font_size", 40)),
                 "waveform": waveform_frames,

@@ -617,9 +617,11 @@ export const ReviewApp: React.FC = () => {
   );
 
   const cycleReviewSubMode = useCallback(() => {
-    if (!hasReviewText) return;
-    const order: ReviewSubtitleMode[] = ['orig', 'bilingual', 'zh'];
-    const next = order[(order.indexOf(reviewSubMode) + 1) % order.length];
+    const order: ReviewSubtitleMode[] = hasReviewText
+      ? ['off', 'orig', 'bilingual', 'zh']
+      : ['off', 'orig'];
+    const cur = hasReviewText ? reviewSubMode : reviewSubMode === 'off' ? 'off' : 'orig';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
@@ -774,6 +776,13 @@ export const ReviewApp: React.FC = () => {
     showToast('已清空修改清单（验收打勾保留）');
   }, [approvedScenes, persistToServer, showToast]);
 
+  const exportSubtitlesEnabled = chapters.length === 0 || chapters[0]?.showSubtitles !== false;
+  const effectiveReviewSubMode: ReviewSubtitleMode = hasReviewText
+    ? reviewSubMode
+    : reviewSubMode === 'off'
+    ? 'off'
+    : 'orig';
+
   const playerInputProps: StudioPreviewProps = useMemo(
     () => ({
       projectTitle: bundle?.projectTitle,
@@ -782,14 +791,14 @@ export const ReviewApp: React.FC = () => {
       bundleVersion: bundle?.bundleVersion,
       mode: bundle?.mode,
       previewHud,
-      reviewSubMode: hasReviewText ? reviewSubMode : 'orig',
+      reviewSubMode: effectiveReviewSubMode,
       masterAudioFile: bundle?.masterAudioFile,
       chapters,
       payload: chapters[0],
       diffWindows,
       diffSummary: bundle?.diffSummary,
     }),
-    [bundle, chapters, diffWindows, previewHud, hasReviewText, reviewSubMode]
+    [bundle, chapters, diffWindows, previewHud, effectiveReviewSubMode]
   );
 
   const playheadPct = useMemo(() => {
@@ -909,17 +918,6 @@ export const ReviewApp: React.FC = () => {
             </div>
 
             <div className="rv-player-controls-top">
-              <div className="rv-speed-group" role="group" aria-label="播放倍速">
-                {SPEED_OPTIONS.map((sp) => (
-                  <button
-                    key={sp}
-                    className={`rv-speed-pill ${playbackRate === sp ? 'active' : ''}`}
-                    onClick={() => setPlaybackRate(sp)}
-                  >
-                    {sp.toFixed(2).replace(/0$/, '')}x
-                  </button>
-                ))}
-              </div>
               <button
                 className={`rv-btn ${previewHud ? 'active' : ''}`}
                 onClick={() => setPreviewHud((v) => !v)}
@@ -927,12 +925,12 @@ export const ReviewApp: React.FC = () => {
               >
                 HUD:{previewHud ? '开' : '关'}
               </button>
-              {hasReviewText && (
-                <ReviewSubModeToggle
-                  mode={reviewSubMode}
-                  onSelect={(mode) => selectReviewSubMode(mode, true)}
-                />
-              )}
+              <ReviewSubModeToggle
+                mode={effectiveReviewSubMode}
+                hasReviewText={hasReviewText}
+                exportSubtitlesEnabled={exportSubtitlesEnabled}
+                onSelect={(mode) => selectReviewSubMode(mode, true)}
+              />
             </div>
           </div>
 
@@ -1017,6 +1015,17 @@ export const ReviewApp: React.FC = () => {
                     )}
                   </div>
                   <div className="rv-ph-actions">
+                    <div className="rv-speed-group" role="group" aria-label="播放倍速">
+                      {SPEED_OPTIONS.map((sp) => (
+                        <button
+                          key={sp}
+                          className={`rv-speed-pill ${playbackRate === sp ? 'active' : ''}`}
+                          onClick={() => setPlaybackRate(sp)}
+                        >
+                          {sp.toFixed(2).replace(/0$/, '')}x
+                        </button>
+                      ))}
+                    </div>
                     <div className="rv-step-group" title="切幕与逐秒/逐帧控制（快捷键 [ / ] / J / K / L）">
                       <button className="rv-step-btn" onClick={() => jumpAdjacentScene(-1)} title="上一幕 ([)">
                         ⏮幕

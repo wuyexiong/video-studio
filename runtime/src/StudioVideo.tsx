@@ -176,7 +176,7 @@ export const StudioVideo: React.FC<{
   previewHud?: boolean;
   reviewSubMode?: ReviewSubtitleMode;
   muteAudio?: boolean;
-}> = ({ payload, previewHud = false, reviewSubMode = 'orig', muteAudio = false }) => {
+}> = ({ payload, previewHud = false, reviewSubMode, muteAudio = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const curSec = frame / fps;
@@ -225,6 +225,9 @@ export const StudioVideo: React.FC<{
       : null;
   const showSegmentedBar = TOKENS.segmentedTopBarDefault !== false && segWeights !== null;
   const showWaveform = payload?.showWaveform ?? TOKENS.showWaveformDefault;
+  const showSubtitles = payload?.showSubtitles !== false;
+  const effectiveSubMode: ReviewSubtitleMode =
+    reviewSubMode !== undefined ? reviewSubMode : showSubtitles ? 'orig' : 'off';
   const avatarVisible = isAvatarVisibleOnScene(payload?.avatar, activeScene);
 
   return (
@@ -411,8 +414,8 @@ export const StudioVideo: React.FC<{
         );
       })}
 
-      {/* Forensic Locked #090909 Borderless Subtitle Capsule */}
-      {activeCaption && (() => {
+      {/* Bottom Subtitle Overlay (toggleable via show_subtitles / --no-subtitles or Review Studio mode) */}
+      {activeCaption && effectiveSubMode !== 'off' && (() => {
         const subFontSize = payload?.subtitleFontSize || TOKENS.subtitleFontSizeDefault || 56;
         const capLocalFrame = Math.max(0, frame - Math.round(activeCaption.start * fps));
         const capFade = interpolate(capLocalFrame, [0, 5], [0.62, 1], {
@@ -427,7 +430,7 @@ export const StudioVideo: React.FC<{
             subMaxPct={subMaxPct}
             capFade={capFade}
             previewHud={previewHud}
-            reviewSubMode={reviewSubMode}
+            reviewSubMode={effectiveSubMode}
           />
         );
       })()}

@@ -24,31 +24,36 @@ html, body, #root {
 }
 .rv-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
 
-/* Integrated 2-Zone Compact Topbar (Speed + HUD live right above the player -> ZERO lost video height!) */
+/* Integrated 2-Zone 50/50 Symmetric Compact Topbar */
 .rv-topbar {
   flex: 0 0 auto;
-  height: 46px;
+  min-height: 46px;
   background: #121214;
   border-bottom: 1px solid var(--border);
-  display: flex; align-items: stretch;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch;
 }
 .rv-topbar-left {
-  width: 58%; min-width: 500px;
-  padding: 0 12px;
+  width: 100%;
+  padding: 0 10px;
   border-right: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
   min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 .rv-topbar-right {
-  flex: 1 1 auto; min-width: 360px;
-  padding: 0 14px;
+  width: 100%;
+  padding: 5px 14px;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-width: 0;
 }
-.rv-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.rv-brand-bar { width: 4px; height: 20px; border-radius: 2px; background: var(--amber); flex-shrink: 0; }
+.rv-brand { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.rv-brand-bar { width: 4px; height: 18px; border-radius: 2px; background: var(--amber); flex-shrink: 0; }
 .rv-title-compact {
-  font-size: 13px; font-weight: 800; color: var(--text);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px;
+  font-size: 12.5px; font-weight: 800; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
 .rv-meta-chip {
   font-size: 11px; color: var(--muted); font-family: "SF Mono", Menlo, monospace;
@@ -133,11 +138,17 @@ html, body, #root {
 .rv-btn.coral { background: var(--coral-soft); color: #FCA5A5; border-color: rgba(239,68,68,0.45); }
 .rv-btn.copied { background: var(--emerald); color: #052e16; border-color: var(--emerald); }
 
-.rv-main { flex: 1 1 auto; display: flex; min-height: 0; overflow: hidden; }
+.rv-main {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
 
-/* Left Stage: Larger 53vh Player Top + Waveform & Multi-Scene Deck Bottom */
+/* Left Stage (Exact 50% Left Half; Video Area >= 54% of Left Half => > 1/4 of Viewport) */
 .rv-stage {
-  width: 58%; min-width: 500px;
+  width: 100%; min-width: 0;
   display: flex; flex-direction: column;
   background: #141416;
   border-right: 1px solid var(--border);
@@ -146,15 +157,16 @@ html, body, #root {
 }
 .rv-player-area {
   flex: 0 0 auto;
+  min-height: 55%;
   display: flex; align-items: center; justify-content: center;
-  padding: 6px 12px 6px;
-  background: #111113;
+  padding: 4px 4px;
+  background: #0e0e10;
   border-bottom: 1px solid #2A2A2F;
 }
 .rv-player-frame {
-  width: min(100%, calc(53vh * 16 / 9));
+  width: min(100%, calc(64vh * 16 / 9));
   aspect-ratio: 16 / 9;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   border: 1px solid #343438;
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.52);
@@ -369,9 +381,9 @@ html, body, #root {
 .rv-sb-card:hover { border-color: var(--amber); transform: translateY(-1px); }
 .rv-sb-card.active { border-color: var(--amber); background: #342B20; }
 
-/* Right Inspector */
+/* Right Inspector (Exact 50% Right Half) */
 .rv-inspector {
-  flex: 1 1 auto; min-width: 360px;
+  width: 100%; min-width: 0;
   display: flex; flex-direction: column; min-height: 0;
   background: var(--surface);
 }
@@ -543,10 +555,11 @@ html, body, #root {
 .rv-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 @media (max-width: 1080px) {
-  .rv-topbar { height: auto; flex-wrap: wrap; }
+  .rv-topbar { height: auto; display: flex; flex-wrap: wrap; }
   .rv-topbar-left, .rv-topbar-right { width: 100%; min-width: 0; border-right: 0; padding: 6px 12px; }
-  .rv-main { flex-direction: column; }
-  .rv-stage { width: 100%; min-width: 0; height: 52%; border-right: 0; border-bottom: 1px solid var(--border); }
-  .rv-inspector { width: 100%; min-width: 0; height: 48%; }
+  .rv-main { display: flex; flex-direction: column; }
+  .rv-stage { width: 100%; min-width: 0; height: 54%; border-right: 0; border-bottom: 1px solid var(--border); }
+  .rv-player-area { min-height: 0; }
+  .rv-inspector { width: 100%; min-width: 0; height: 46%; }
 }
 `;

@@ -44,7 +44,7 @@ export const TOKENS = {
   violet: designTokens.violet_role,
   violetSoft: hexToRgba(designTokens.violet_role, 0.15),
   violetBorder: hexToRgba(designTokens.violet_role, 0.48),
-  subtitleBg: hexToRgba(designTokens.subtitle_capsule, 0.94),
+  subtitleBg: hexToRgba(designTokens.subtitle_capsule, 0.5),
   subtitleFontSizeDefault: designTokens.subtitle_font_size_px,
   chapterHudFontSizeDefault: designTokens.chapter_hud_font_size_px,
   showWaveformDefault: designTokens.show_waveform,

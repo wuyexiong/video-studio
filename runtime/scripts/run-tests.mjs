@@ -568,6 +568,22 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   assert.ok(enZhOnlyHtml.includes('美区一共只有 141 条评分'), 'ZH mode must render reviewText in main caption');
   assert.ok(!enZhOnlyHtml.includes('Only 141 US ratings total'), 'ZH mode must replace displayText with reviewText');
 
+  const noSubExportHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: { ...bilingualPayload, showSubtitles: false } })
+  );
+  assert.ok(!noSubExportHtml.includes('Only 141 US ratings total'), 'showSubtitles=false must hide burned-in subtitles on export');
+  const offReviewHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: bilingualPayload, previewHud: true, reviewSubMode: 'off' })
+  );
+  assert.ok(!offReviewHtml.includes('Only 141 US ratings total'), 'reviewSubMode=off must hide subtitles in Review Studio');
+  const overrideReviewHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(runtime.StudioVideo, { payload: { ...bilingualPayload, showSubtitles: false }, previewHud: true, reviewSubMode: 'bilingual' })
+  );
+  assert.ok(
+    overrideReviewHtml.includes('Only 141 US ratings total') && overrideReviewHtml.includes('美区一共只有 141 条评分'),
+    'Review Studio bilingual toggle must still preview subtitles even when export showSubtitles=false'
+  );
+
   const enIdx = runtime.buildFullTimelineIndex([bilingualPayload]);
   assert.equal(enIdx.clauses[0].hasReviewText, true);
   const zhSearch = runtime.filterTimelineChapters(enIdx.chapters, { searchQuery: '141 条评分' });

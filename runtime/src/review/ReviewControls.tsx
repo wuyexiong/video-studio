@@ -25,7 +25,8 @@ export function renderClauseDisplayText(text: string, highlightEnglish: boolean)
 }
 
 export const SUB_MODE_OPTIONS: Array<{ value: ReviewSubtitleMode; label: string; toast: string }> = [
-  { value: 'orig', label: '原文', toast: '审片字幕：仅原文（与导出成片一致）' },
+  { value: 'off', label: '无字幕', toast: '审片字幕：已隐藏（预览纯净无字幕画面）' },
+  { value: 'orig', label: '原文', toast: '审片字幕：仅原文（与开启字幕导出一致）' },
   { value: 'bilingual', label: '双语', toast: '审片字幕：中英双语对照（仅预览可见）' },
   { value: 'zh', label: '中文', toast: '审片字幕：仅中文译文（仅预览可见）' },
 ];
@@ -35,7 +36,7 @@ export const SUB_MODE_LS_KEY = 'vstudio_review_sub_mode';
 export function loadInitialSubMode(): ReviewSubtitleMode {
   try {
     const saved = localStorage.getItem(SUB_MODE_LS_KEY);
-    if (saved === 'orig' || saved === 'bilingual' || saved === 'zh') return saved;
+    if (saved === 'off' || saved === 'orig' || saved === 'bilingual' || saved === 'zh') return saved;
   } catch {
     // ignore
   }
@@ -44,25 +45,39 @@ export function loadInitialSubMode(): ReviewSubtitleMode {
 
 export const ReviewSubModeToggle: React.FC<{
   mode: ReviewSubtitleMode;
+  hasReviewText: boolean;
+  exportSubtitlesEnabled?: boolean;
   onSelect: (mode: ReviewSubtitleMode) => void;
-}> = ({ mode, onSelect }) => (
-  <div
-    className="rv-sub-group"
-    role="group"
-    aria-label="审片对照字幕语言"
-    title="切换画面对照字幕（快捷键 Shift+T；导出 MP4 永远只烧录原文）"
-  >
-    {SUB_MODE_OPTIONS.map((opt) => (
-      <button
-        key={opt.value}
-        className={`rv-sub-pill ${mode === opt.value ? 'active' : ''}`}
-        onClick={() => onSelect(opt.value)}
-      >
-        {opt.label}
-      </button>
-    ))}
-  </div>
-);
+}> = ({ mode, hasReviewText, exportSubtitlesEnabled = true, onSelect }) => {
+  const options = hasReviewText
+    ? SUB_MODE_OPTIONS
+    : [
+        { value: 'off' as ReviewSubtitleMode, label: '无字幕', toast: SUB_MODE_OPTIONS[0].toast },
+        { value: 'orig' as ReviewSubtitleMode, label: '字幕', toast: SUB_MODE_OPTIONS[1].toast },
+      ];
+  return (
+    <div
+      className="rv-sub-group"
+      role="group"
+      aria-label="审片画面字幕显示模式"
+      title={
+        exportSubtitlesEnabled
+          ? '切换预览字幕显示（快捷键 Shift+T；当前导出配置：开启硬字幕）'
+          : '切换预览字幕显示（快捷键 Shift+T；当前导出配置：无硬字幕，仅导出 SRT）'
+      }
+    >
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          className={`rv-sub-pill ${mode === opt.value ? 'active' : ''}`}
+          onClick={() => onSelect(opt.value)}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+};
 
 export const StoryboardContactView: React.FC<{
   hasStoryboard?: boolean;

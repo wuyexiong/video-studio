@@ -212,7 +212,7 @@ export const StudioFullVideo: React.FC<StudioPreviewProps> = ({
   chapters,
   payload,
   previewHud = true,
-  reviewSubMode = 'orig',
+  reviewSubMode,
 }) => {
   useStudioDocumentTitle(slug, projectTitle);
 
@@ -269,7 +269,7 @@ export const StudioDiffVideo: React.FC<StudioPreviewProps> = ({
   diffWindows,
   diffSummary,
   previewHud = true,
-  reviewSubMode = 'orig',
+  reviewSubMode,
 }) => {
   useStudioDocumentTitle(slug, projectTitle, 'Diff Review');
 
