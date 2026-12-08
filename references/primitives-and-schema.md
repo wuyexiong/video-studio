@@ -99,12 +99,12 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   - Clause-level: `{ "text": "最崩溃的瞬间是什么？", "avatarMood": "question" }` triggers that reaction sticker for the exact clause window.
 
 ### Multi-Voice & Preset Rules (`voices/registry.json`)
-- **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
+- **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). For **English editions**, use `"default_voice": "english"` (aliases `"en_main"`, `"英文"`, resolving to the dedicated English voice slot in `voices/registry.json`) with `"default_preset": "en"` and `"speed_factor": 1.0`. Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
 - **Presets**:
   - `"chat"` (Default): Calibrated conversational explainer tone (`-19.28dBFS / >2kHz=0.0173`) paired with coherent bilingual `cut0` prosody (groups contiguous Chinese and normal bilingual clauses seamlessly, verified by whole-group Whisper English checks + per-clause partial-salvage & Layer-4 `"mix"` fallback). Keep `"chat"` consistent across scenes!
   - `"mix"`: Crisp bilingual CJK + English explanation.
   - `"zh"`: Deep pure-Chinese narrative voice (optional for macro openings/closings).
-  - `"en"`: Pure English narration (`text_lang: "en"`).
+  - `"en"`: Pure English narration (`text_lang: "en"`). Pair with `"default_voice": "english"` and `"speed_factor": 1.0` (avoid applying Chinese `1.05~1.14` speedups).
 
 ---
 

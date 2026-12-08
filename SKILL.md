@@ -25,7 +25,7 @@ Turn any research artifact, product teardown HTML, YouTube transcript, GitHub re
    - **NO `#0f172a` cyber-blue neon glassmorphism cards**: Canvas is locked to neutral warm charcoal `#262626` (`≥72%` whitespace) + `#323232` `1px` `#3D3D3D` hairline cards + `≤4%` `#FE8A00` warm amber accent + `#090909` borderless subtitle capsule (`show_waveform: true`, `subtitle_font_size: 56`).
    - **NO verbose prose paragraphs on Remotion cards (`6-8-12 Minimal Copy Diet`) & NO fake `.sh` terminals**: Spoken `clauses` carry causal prose; on-screen `scene.data` carries **only distilled keywords, contrast tags, and hard metrics** (`badge / pill / stepper / rooms <= 6` CJK chars, `title <= 8` CJK chars, `subtitle / detail / note <= 12` CJK chars, total canvas `<= 45` CJK chars/scene — enforced by `--lint-only`). Reserve `terminal_code_live` and `skill_editor_spotlight` strictly for real CLI commands, code, configs, or `SKILL.md` prompts.
    - **NO unframed raw desktop screen captures or static screenshots pretending to be video**: Wrap app/web visuals inside `spotlight_window_tour` or `live_web_showcase` (with `blurZones[]`), or record real `60fps` Chrome streams via [capture_web.mjs](./scripts/capture_web.mjs) (bind `captures[].sceneId` so duration auto-matches spoken narration).
-   - **NO adjacent primitive repeats, NO emoji icons, & NO drone/pop audio spam**: Never repeat the same `primitive` in two consecutive scenes (`scene[i].primitive != scene[i-1].primitive`). Never use raw emoji in `scene.data` — pass vector icon keys rendered by `<StudioVectorIcon />`. Keep `ambient_bed: false` (`-65 dBFS` pause floor, `LRA ~ 5.5 LU`, recommended `speed_factor: 1.05~1.08`).
+   - **NO adjacent primitive repeats, NO emoji icons, & NO drone/pop audio spam**: Never repeat the same `primitive` in two consecutive scenes (`scene[i].primitive != scene[i-1].primitive`). Never use raw emoji in `scene.data` — pass vector icon keys rendered by `<StudioVectorIcon />`. Keep `ambient_bed: false` (`-65 dBFS` pause floor, `LRA ~ 5.5 LU`, recommended `speed_factor: 1.05~1.08` for Chinese, `1.0` for English editions).
    - **NO robotic long sentences, unnatural `"1 个"` numerals, or unrespawned coined brand names**: Keep each clause `8~16` spoken units (median `12`, hard cap `19`), ending continuation clauses with `，` and completed thoughts with `。` / `？`. Use Arabic digits for concrete metrics (`$9.99`, `84.5%`, `3 分钟`) and Chinese characters in idioms/quantifiers (`一个`, `一遍`, `第三方`, `一人公司`). Use **plain-string `clauses` shorthand** by default; only use `{ "display_text": "...", "tts_text": "..." }` when respelling coined English brand names (`Beehiiv` -> `Beehive`, `LnkFlow` -> `Link Flow`, `Ahrefs` -> `H refs`, `iZYREC` -> `easy rec` — Chinese characters must still match 1:1 verbatim!).
 
 ---
@@ -43,7 +43,7 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
    python3 <SKILL_ROOT>/scripts/build_video.py \
      --describe-primitives chapter_card,focus_hud_demo,flow_3node,matrix_compare
    ```
-3. Keep `"default_preset": "chat"` consistent across scenes (or `"en"` for English editions), add `"avatar": "default"` at top level whenever the user's global PNGTuber IP pack (`default_avatar` in `.vstudio.local.json`) should appear (using optional scene/clause `avatarMood` tags like `"hello"`, `"idea"`, `"emphasize"`, `"inspect"`, `"approve"`, `"question"`, `"awkward"`, `"wait"`, `"alert"` — or `--no-avatar` to disable), write plain strings inside `clauses[]` unless brand phonetic respelling or speaker/mood override is needed — **for English or other foreign-language projects, attach `"zh_text"` (preview-only Chinese reference gloss; 100% excluded from `--export` MP4 & `.srt`) on every clause** so the Review Studio automatically enables the `原文 | 双语 | 中文` subtitle switcher, Chinese reverse-search, and companion `<slug>.zh.srt` export (for YouTube multi-language CC tracks) — and lint before rendering:
+3. Keep `"default_preset": "chat"` consistent across scenes — **for English editions, set `"default_voice": "english"` (which resolves to the dedicated English voice slot in `voices/registry.json`), `"default_preset": "en"`, and `"speed_factor": 1.0` (do NOT apply Chinese `1.05~1.14` speedups to native-paced English, and do NOT pass `--voice default` on the CLI or it will override `default_voice`)** — add `"avatar": "default"` at top level whenever the user's global PNGTuber IP pack (`default_avatar` in `.vstudio.local.json`) should appear (using optional scene/clause `avatarMood` tags like `"hello"`, `"idea"`, `"emphasize"`, `"inspect"`, `"approve"`, `"question"`, `"awkward"`, `"wait"`, `"alert"` — or `--no-avatar` to disable), write plain strings inside `clauses[]` unless brand phonetic respelling or speaker/mood override is needed — **for English or other foreign-language projects, attach `"zh_text"` (preview-only Chinese reference gloss; 100% excluded from `--export` MP4 & `.srt`) on every clause** so the Review Studio automatically enables the `原文 | 双语 | 中文` subtitle switcher, Chinese reverse-search, and companion `<slug>.zh.srt` export (for YouTube multi-language CC tracks) — and lint before rendering:
    ```bash
    python3 <SKILL_ROOT>/scripts/build_video.py \
      --project ./video_project.json \
@@ -54,7 +54,7 @@ Read [archetypes-and-longform.md](./references/archetypes-and-longform.md) to se
 Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previewing in the isolated Two-Way Review Studio (`@remotion/player`, `http://localhost:3310+`) before encoding H.264 MP4s**. Each project auto-stages into `./video_output/.vstudio_cache/studio_public/preview_<slug>/` and binds a dedicated port (`3310+`). *(Pass `--classic-studio` if you ever want the legacy Remotion CLI Webpack Studio.)*
 
 - **Built-in Two-Way Review Suite (Auto-Generated on `--dry-preview` & `--preview`)**:
-  1. **Interactive `@remotion/player` Two-Way Workbench**: Left stage plays full video / delta diff / clickable storyboard wall with live HUD toggle (`previewHud` 100% hidden on `--export`), preview-only bilingual subtitle toggle (`原文 | 双语 | 中文`, shortcut `Shift+T`, auto-shown when clauses carry `zh_text`), speed control, and a proportional clickable scene scrub bar; right panel syncs 1:1 with the playhead (including Chinese gloss search), clicking any scene or sentence seeks straight to that frame, `Shift+C` copies the active `sceneId + 句#N` locator, `Shift+M` records an edit note, and the sticky basket supports one-click copy OR saving straight to `./video_output/<slug>_review_notes.md`.
+  1. **Interactive `@remotion/player` Two-Way Workbench**: Left stage plays full video / delta diff / clickable storyboard wall with live HUD toggle (`previewHud` 100% hidden on `--export`), preview subtitle toggle (`无字幕 | 原文 | 双语 | 中文`, shortcut `Shift+T`; set `"show_subtitles": false` in `video_project.json` or pass `--no-subtitles` / `--subtitles` on CLI to control burned-in subtitles on `--export` while always exporting `.srt` & `.zh.srt`), speed control, and a proportional clickable scene scrub bar; right panel syncs 1:1 with the playhead (including Chinese gloss search), clicking any scene or sentence seeks straight to that frame, `Shift+C` copies the active `sceneId + 句#N` locator, `Shift+M` records an edit note, and the sticky basket supports one-click copy OR saving straight to `./video_output/<slug>_review_notes.md`.
   2. **3 Switchable Review Modes**: `全片审阅 (Full)`, `仅看变更 (Diff)` (round 2+ delta playlist with `±2s` context), and `分镜总览墙 (Storyboard)` (click any scene card to jump & play).
   3. **Human + Agent Storyboard & Script Sheets**: Every preview run writes `./video_output/<slug>_storyboard_sheet.jpg` (pass `--no-storyboard` only if skipping headless still render) and `./video_output/<slug>_script_review.md`. **Before handing the preview to the user, inspect `<slug>_storyboard_sheet.jpg` to self-fix any text overflow or missing assets**, then report the actual `[Studio Ready]` / `[Live Reload]` URL alongside clickable `file://` links to both review files.
 
@@ -71,17 +71,15 @@ Unless the user asks to "直接直出全片 / 直接导出 MP4", **prefer previe
   python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice default \
     --preview \
     --no-open
   ```
-  *(Pass `--list-studios` to inspect active ports or `--stop-studio` to stop this project's server.)*
+  *(Omit `--voice` to honor `default_voice` in `video_project.json`, or pass `--voice default` / `--voice english` to override; pass `--list-studios` to inspect active ports or `--stop-studio` to stop this project's server.)*
 - **Stage 3C — Final Master MP4 Export (`--export` or default, 100% cache reuse + auto QA contact sheet)**:
   ```bash
   python3 <SKILL_ROOT>/scripts/build_video.py \
     --project ./video_project.json \
     --out-dir ./video_output \
-    --voice default \
     --export
   ```
   *(For raw human voice passthrough Mode B, pass `--voice-file ./my_raw_recording.m4a`.)*
