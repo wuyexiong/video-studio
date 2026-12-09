@@ -176,30 +176,21 @@ html, body, #root {
 /* Current Playhead Action Dock */
 .rv-playhead-bar {
   flex: 0 0 auto;
-  padding: 7px 12px;
+  padding: 6px 12px;
   background: #1B1B1F;
   border-bottom: 1px solid #2E2E34;
   border-left: 4px solid var(--amber);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap;
 }
-.rv-ph-info { min-width: 0; flex: 1 1 210px; }
 .rv-ph-meta {
+  min-width: 0;
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  font-family: "SF Mono", Menlo, monospace; font-size: 11px; margin-bottom: 2px;
+  font-family: "SF Mono", Menlo, monospace; font-size: 11px;
 }
 .rv-ph-id { color: var(--amber); font-weight: 900; background: var(--amber-soft); padding: 1px 6px; border-radius: 5px; }
 .rv-ph-cl { color: #34D399; font-weight: 800; background: var(--emerald-soft); padding: 1px 6px; border-radius: 5px; }
 .rv-ph-prim { color: #D4D4D8; background: #2B2B30; padding: 1px 6px; border-radius: 5px; }
 .rv-ph-ts { color: var(--muted); }
-.rv-ph-text {
-  font-size: 13px; font-weight: 700; color: var(--text);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.rv-ph-tts { font-size: 11px; color: #FDBA74; font-family: "SF Mono", Menlo, monospace; margin-top: 1px; }
-.rv-ph-zh {
-  font-size: 12px; font-weight: 600; color: #7DD3FC; margin-top: 2px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 .rv-ph-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
 .rv-step-group {
   display: inline-flex; align-items: center; gap: 1px;

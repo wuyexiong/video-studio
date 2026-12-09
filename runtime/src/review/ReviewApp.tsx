@@ -990,29 +990,18 @@ export const ReviewApp: React.FC = () => {
 
                 {/* Live Playhead Action Dock + Shuttle + Loop + Quick Approve */}
                 <div className="rv-playhead-bar">
-                  <div className="rv-ph-info">
-                    <div className="rv-ph-meta">
-                      <span>Ch{String(activeLocation.chapter?.chapterIndex || 1).padStart(2, '0')}</span>
-                      <span className="rv-ph-id">{activeScene?.sceneId || '-'}</span>
-                      {activeClause && (
-                        <span className="rv-ph-cl">
-                          句#{activeClause.clauseIdx1}/{activeClause.totalSceneClauses}
-                        </span>
-                      )}
-                      <span className="rv-ph-prim">{activeScene?.primitive || '-'}</span>
-                      <span className="rv-ph-ts">
-                        {formatTimecode(activeLocation.globalSec)} / {formatTimecode(fullIndex.totalDurationSec)}
+                  <div className="rv-ph-meta">
+                    <span>Ch{String(activeLocation.chapter?.chapterIndex || 1).padStart(2, '0')}</span>
+                    <span className="rv-ph-id">{activeScene?.sceneId || '-'}</span>
+                    {activeClause && (
+                      <span className="rv-ph-cl">
+                        句#{activeClause.clauseIdx1}/{activeClause.totalSceneClauses}
                       </span>
-                    </div>
-                    <div className="rv-ph-text">
-                      {activeClause?.displayText || activeScene?.chapterTitle || '准备就绪'}
-                    </div>
-                    {activeClause?.reviewText && (
-                      <div className="rv-ph-zh">中 · {activeClause.reviewText}</div>
                     )}
-                    {activeClause?.hasTtsDiff && (
-                      <div className="rv-ph-tts">TTS · {activeClause.ttsText}</div>
-                    )}
+                    <span className="rv-ph-prim">{activeScene?.primitive || '-'}</span>
+                    <span className="rv-ph-ts">
+                      {formatTimecode(activeLocation.globalSec)} / {formatTimecode(fullIndex.totalDurationSec)}
+                    </span>
                   </div>
                   <div className="rv-ph-actions">
                     <div className="rv-speed-group" role="group" aria-label="播放倍速">
