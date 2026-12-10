@@ -4,6 +4,8 @@ const desktopApi = {
   isDesktop: true,
   platform: process.platform,
   openProjectDialog: (): Promise<string | null> => ipcRenderer.invoke('dialog:openProject'),
+  consumePendingOpen: (): Promise<{ targetPath: string; editionId?: string } | null> =>
+    ipcRenderer.invoke('desktop:consumePendingOpen'),
   pickAssetDialog: (kind?: 'image' | 'video' | 'any'): Promise<string | null> =>
     ipcRenderer.invoke('dialog:pickAsset', kind || 'any'),
   revealInFinder: (targetPath: string): Promise<void> => ipcRenderer.invoke('shell:revealInFinder', targetPath),

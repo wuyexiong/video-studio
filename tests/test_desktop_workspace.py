@@ -399,6 +399,44 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
             server.server_close()
             t.join(timeout=2)
 
+    def test_prefer_desktop_app_zero_port_handoff(self) -> None:
+        from unittest import mock
+        from vstudio import studio_daemon as sd
+
+        fake_app = Path(self.tmp.name) / "Video Studio.app"
+        fake_app.mkdir(parents=True, exist_ok=True)
+        self.en_out.mkdir(parents=True, exist_ok=True)
+        spawned_cmds: list[list[str]] = []
+
+        def _fake_popen(cmd, **kwargs):
+            spawned_cmds.append(list(cmd))
+            return mock.MagicMock()
+
+        with (
+            mock.patch.object(sd, "LOCAL_CONFIG", {"prefer_desktop_app": True}),
+            mock.patch.dict(os.environ, {"VSTUDIO_DESKTOP_APP_PATH": str(fake_app)}),
+            mock.patch.object(sd.sys, "platform", "darwin"),
+            mock.patch.object(sd.subprocess, "Popen", side_effect=_fake_popen),
+        ):
+            port = sd.launch_or_refresh_studio(
+                preview_props_path=self.en_out / "preview_demo_en_props.json",
+                studio_props_path=self.en_out / "preview_demo_en_studio_props.json",
+                proj_dir=self.proj_dir,
+                out_dir=self.en_out,
+                slug="demo_en",
+                preview_key="preview_demo_en",
+                public_root=self.en_out / ".vstudio_cache" / "studio_public",
+                project_title="English Demo",
+                no_open=True,
+            )
+        self.assertEqual(port, 0)
+        self.assertEqual(len(spawned_cmds), 1)
+        self.assertEqual(spawned_cmds[0][:2], ["open", "-g"])
+        self.assertIn("vstudio://open?", spawned_cmds[0][2])
+        self.assertIn("edition=en", spawned_cmds[0][2])
+        url_txt = (self.en_out / "preview_url.txt").read_text(encoding="utf-8").strip()
+        self.assertTrue(url_txt.startswith("vstudio://open?"))
+
 
 if __name__ == "__main__":
     unittest.main()

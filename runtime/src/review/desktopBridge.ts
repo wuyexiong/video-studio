@@ -221,6 +221,7 @@ export interface VStudioDesktopAPI {
   isDesktop: boolean;
   platform: string;
   openProjectDialog: () => Promise<string | null>;
+  consumePendingOpen?: () => Promise<{ targetPath: string; editionId?: string } | null>;
   pickAssetDialog: (kind?: 'image' | 'video' | 'any') => Promise<string | null>;
   revealInFinder: (targetPath: string) => Promise<void>;
   openPath: (targetPath: string) => Promise<void>;

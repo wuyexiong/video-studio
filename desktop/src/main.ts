@@ -27,6 +27,7 @@ let mainWindow: BrowserWindow | null = null;
 let daemonProc: ChildProcess | null = null;
 let daemonUrl = '';
 let pendingOpen: PendingOpen | null = null;
+let rendererReadyForExternal = false;
 let isQuitting = false;
 
 function loadWindowBounds(): { width: number; height: number; x?: number; y?: number } {
@@ -72,9 +73,7 @@ function parseVstudioUrl(rawUrl: string): PendingOpen | null {
 }
 
 function dispatchExternalOpen(item: PendingOpen): void {
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isLoading()) {
-    mainWindow.show();
-    mainWindow.focus();
+  if (rendererReadyForExternal && mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isLoading()) {
     mainWindow.webContents.send('vstudio:open-project', item.targetPath, item.editionId);
   } else {
     pendingOpen = item;
@@ -239,7 +238,10 @@ async function createMainWindow(): Promise<void> {
   });
 
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      rendererReadyForExternal = false;
+    }
   });
 
   // Open external links in default macOS browser rather than hijacking the Studio window
@@ -255,6 +257,13 @@ async function createMainWindow(): Promise<void> {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:consumePendingOpen', () => {
+    rendererReadyForExternal = true;
+    const item = pendingOpen;
+    pendingOpen = null;
+    return item;
+  });
+
   ipcMain.handle('dialog:openProject', async () => {
     const win = mainWindow || BrowserWindow.getFocusedWindow();
     const opts: Electron.OpenDialogOptions = {

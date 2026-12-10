@@ -495,18 +495,29 @@ def ensure_review_app_built(runtime_dir: Path = RUNTIME_DIR, force: bool = False
     return dist_dir
 
 
+def _resolve_desktop_app_path() -> Path | None:
+    if sys.platform != "darwin":
+        return None
+    cand = Path(os.environ.get("VSTUDIO_DESKTOP_APP_PATH") or "/Applications/Video Studio.app").expanduser()
+    return cand if cand.exists() else None
+
+
+def _build_desktop_deeplink(proj_dir: Path, out_dir: Path, slug: str) -> str:
+    params = {"project": str(proj_dir.resolve()), "slug": slug}
+    if out_dir.name == "video_output_en":
+        params["edition"] = "en"
+    elif out_dir.name == "video_output":
+        params["edition"] = "zh"
+    return f"vstudio://open?{urllib.parse.urlencode(params)}"
+
+
 def _open_preview_target(url: str, proj_dir: Path, slug: str) -> None:
     """Open preview in Video Studio.app when `prefer_desktop_app` is enabled and installed, else default browser."""
-    if LOCAL_CONFIG.get("prefer_desktop_app") and sys.platform == "darwin":
-        app_path = Path("/Applications/Video Studio.app")
-        if app_path.exists():
-            q = urllib.parse.urlencode({"project": str(proj_dir.resolve()), "slug": slug})
-            try:
-                subprocess.Popen(["open", f"vstudio://open?{q}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
-            except Exception:
-                pass
     try:
+        if LOCAL_CONFIG.get("prefer_desktop_app") and _resolve_desktop_app_path():
+            q = urllib.parse.urlencode({"project": str(proj_dir.resolve()), "slug": slug})
+            subprocess.Popen(["open", f"vstudio://open?{q}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
         webbrowser.open(url)
     except Exception:
         pass
@@ -621,6 +632,17 @@ def launch_or_refresh_studio(
             f"--port={hint_port}{pub_flag_str} --props={studio_props_path})"
         )
         return None
+
+    # Zero-port macOS Desktop App direct handoff when opt-in `prefer_desktop_app` is enabled & installed
+    if not classic_studio and not foreground and requested_port is None and bool(LOCAL_CONFIG.get("prefer_desktop_app")) and _resolve_desktop_app_path():
+        deep_url = _build_desktop_deeplink(proj_dir, out_dir, slug)
+        (out_dir / "preview_url.txt").write_text(f"{deep_url}\n", encoding="utf-8")
+        try:
+            subprocess.Popen(["open", "-g", deep_url] if no_open else ["open", deep_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        print(f"==> [Desktop App] Ready in Video Studio.app for '{slug}' ({project_title}): {deep_url} (zero web ports spawned)")
+        return 0
 
     PREVIEW_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(PREVIEW_LOCK_PATH, "a+", encoding="utf-8") as lock_f:

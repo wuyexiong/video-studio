@@ -139,6 +139,21 @@ export function useDesktopWorkspace({
   const refreshWorkspaceStatus = useCallback(async () => {
     if (!wsMode) return;
     try {
+      const pending = desktop?.consumePendingOpen ? await desktop.consumePendingOpen() : null;
+      if (pending?.targetPath) {
+        try {
+          const opened = await workspaceApi.openProject(pending.targetPath, pending.editionId, true);
+          if (opened.ok) {
+            onResetEditionUi();
+            setActiveProject(opened.project);
+            setActiveEdition(opened.activeEdition);
+            setShowHub(false);
+            await Promise.all([onFetchBundle(false, true), fetchEditorSource()]);
+          }
+        } catch {
+          // fall through to normal status load
+        }
+      }
       const st = await workspaceApi.getStatus();
       if (st.ok) {
         setActiveProject(st.activeProject);
@@ -160,7 +175,7 @@ export function useDesktopWorkspace({
     } finally {
       setWsReady(true);
     }
-  }, [fetchEditorSource, onFetchBundle, onSetLoadErr, subscribeJobEvents, wsMode]);
+  }, [desktop, fetchEditorSource, onFetchBundle, onResetEditionUi, onSetLoadErr, subscribeJobEvents, wsMode]);
 
   const handleOpenProject = useCallback(
     async (targetPath: string, editionId?: string) => {
