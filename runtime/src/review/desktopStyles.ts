@@ -377,7 +377,8 @@ export const DESKTOP_EXTRA_STYLES = `
   overflow: hidden;
 }
 .vs-modal-hdr {
-  padding: 14px 18px;
+  flex-shrink: 0;
+  padding: 13px 18px;
   border-bottom: 1px solid #1F1F1F;
   display: flex;
   align-items: center;
@@ -387,11 +388,22 @@ export const DESKTOP_EXTRA_STYLES = `
   color: #FFFFFF;
 }
 .vs-modal-body {
-  padding: 16px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 18px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
+}
+.vs-modal-footer {
+  flex-shrink: 0;
+  padding: 11px 18px 13px;
+  border-top: 1px solid #1F1F1F;
+  background: #0A0A0A;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .vs-preset-card {
   border: 1px solid #242424;

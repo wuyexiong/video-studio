@@ -131,7 +131,7 @@ function startWorkspaceDaemon(engineRoot: string): Promise<string> {
       PATH: resolveAugmentedPath(engineRoot, pythonBin),
     };
 
-    const args = ['-m', 'vstudio.workspace_server', '--host', '127.0.0.1', '--port', '0'];
+    const args = ['-m', 'vstudio.workspace_server', '--host', '127.0.0.1', '--port', '0', '--parent-pid', String(process.pid)];
     if (fs.existsSync(path.join(distDir, 'review_app.js'))) {
       args.push('--dist-dir', distDir, '--no-build');
     }
@@ -286,14 +286,17 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('shell:revealInFinder', async (_ev, targetPath: string) => {
-    if (!targetPath) return;
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return;
     if (fs.existsSync(targetPath)) {
       shell.showItemInFolder(targetPath);
     }
   });
 
   ipcMain.handle('shell:openPath', async (_ev, targetPath: string) => {
-    if (!targetPath) return;
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return;
+    const ext = path.extname(targetPath).toLowerCase();
+    const blockedExts = new Set(['.app', '.command', '.sh', '.scpt', '.pkg', '.dmg', '.exe', '.bat', '.cmd']);
+    if (blockedExts.has(ext)) return;
     if (fs.existsSync(targetPath)) {
       await shell.openPath(targetPath);
     }

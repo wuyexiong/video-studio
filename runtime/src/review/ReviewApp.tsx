@@ -194,6 +194,7 @@ export const ReviewApp: React.FC = () => {
     logsByJob,
     sourceHashRef,
     fetchEditorSource,
+    refreshHubOnly,
     refreshWorkspaceStatus,
     handleOpenProject,
     handleSwitchEdition,
@@ -978,7 +979,7 @@ export const ReviewApp: React.FC = () => {
             hasActiveProject={Boolean(activeProject && activeEdition)}
             onOpenProject={handleOpenProject}
             onReturnToActive={() => setShowHub(false)}
-            onRefreshStatus={refreshWorkspaceStatus}
+            onRefreshStatus={refreshHubOnly}
             onToast={showToast}
           />
         )}

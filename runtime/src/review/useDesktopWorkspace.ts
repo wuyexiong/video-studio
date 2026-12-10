@@ -117,6 +117,25 @@ export function useDesktopWorkspace({
     [desktop, fetchEditorSource, onFetchBundle, onToast, wsMode]
   );
 
+  const refreshHubOnly = useCallback(async () => {
+    if (!wsMode) return;
+    try {
+      const st = await workspaceApi.getStatus();
+      if (st.ok) {
+        setActiveProject(st.activeProject);
+        setActiveEdition(st.activeEdition);
+        setRecentProjects(st.recentProjects || []);
+        setWsEnv(st.environment || null);
+        setJobs(st.jobs || []);
+        for (const j of st.jobs || []) {
+          if (j.status === 'running') subscribeJobEvents(j);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [subscribeJobEvents, wsMode]);
+
   const refreshWorkspaceStatus = useCallback(async () => {
     if (!wsMode) return;
     try {
@@ -346,6 +365,7 @@ export function useDesktopWorkspace({
     logsByJob,
     sourceHashRef,
     fetchEditorSource,
+    refreshHubOnly,
     refreshWorkspaceStatus,
     handleOpenProject,
     handleSwitchEdition,

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -133,21 +134,100 @@ function newestSubdirBin(parentDir: string, suffixParts: string[]): string | nul
   }
 }
 
+const _LOGIN_PATH_START = '__VSTUDIO_PATH_START__';
+const _LOGIN_PATH_END = '__VSTUDIO_PATH_END__';
+
+function normalizePathDir(dir: string): string {
+  const trimmed = dir.trim();
+  if (!trimmed) return '';
+  // fnm creates ephemeral per-shell symlinks under `fnm_multishells/<pid>_<ts>/bin`
+  // pointing to a permanent alias/version directory; resolve to the stable target.
+  if (trimmed.includes('fnm_multishells')) {
+    try {
+      const parent = path.dirname(trimmed);
+      if (path.basename(trimmed) === 'bin' && fs.lstatSync(parent).isSymbolicLink()) {
+        const target = fs.readlinkSync(parent);
+        const resolvedParent = path.resolve(path.dirname(parent), target);
+        const stableBin = path.join(resolvedParent, 'bin');
+        if (fs.existsSync(stableBin)) return stableBin;
+      }
+      return fs.realpathSync(trimmed);
+    } catch {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Query the user's real login shell PATH (matching VS Code / Raycast behavior on macOS)
+ * with strict non-blocking timeouts so any version manager (fnm/nvm/volta/mise/nix/custom) works.
+ */
+export function resolveLoginShellPath(timeoutMs = 1800): string[] {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
+  const shellCandidates = [process.env.SHELL || '', '/bin/zsh', '/bin/bash'].filter(
+    (sh, idx, arr) => Boolean(sh) && arr.indexOf(sh) === idx && fs.existsSync(sh)
+  );
+  const shell = shellCandidates[0];
+  if (!shell) return [];
+
+  const cmd = `printf "${_LOGIN_PATH_START}%s${_LOGIN_PATH_END}" "$PATH"`;
+  const env = {
+    ...process.env,
+    DISABLE_AUTO_UPDATE: 'true',
+    ZSH_TMUX_AUTOSTART: 'false',
+  };
+
+  for (const [flags, limit] of [
+    [['-ilc', cmd], timeoutMs],
+    [['-lc', cmd], Math.min(timeoutMs, 1000)],
+  ] as const) {
+    try {
+      const out = execFileSync(shell, [...flags], {
+        timeout: limit,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env,
+      });
+      const startIdx = out.indexOf(_LOGIN_PATH_START);
+      const endIdx = startIdx >= 0 ? out.indexOf(_LOGIN_PATH_END, startIdx + _LOGIN_PATH_START.length) : -1;
+      if (startIdx >= 0 && endIdx > startIdx) {
+        const rawPath = out.slice(startIdx + _LOGIN_PATH_START.length, endIdx);
+        const dirs = rawPath
+          .split(path.delimiter)
+          .map(normalizePathDir)
+          .filter((d) => Boolean(d) && fs.existsSync(d));
+        if (dirs.length > 0) return dirs;
+      }
+    } catch {
+      // Timeout or non-zero exit: fall through to next mode / deterministic directory scan
+    }
+  }
+  return [];
+}
+
 /**
  * Build a complete PATH for Finder/Dock-launched macOS apps where login shell profiles (.zshrc)
- * are NOT loaded, ensuring `node` (fnm/nvm/volta/mise/asdf/homebrew), `ffmpeg`, and `python` resolve.
+ * are NOT loaded, combining explicit overrides, real login shell PATH, and deterministic fallbacks.
  */
-export function resolveAugmentedPath(engineRoot: string, pythonBin: string): string {
+export function resolveAugmentedPath(
+  engineRoot: string,
+  pythonBin: string,
+  opts?: { skipLoginShell?: boolean }
+): string {
   const home = os.homedir();
-  const candidates: string[] = [];
+  const explicitDirs: string[] = [];
+  const fallbackDirs: string[] = [];
 
   const localCfg = readJsonFileSafe(path.join(engineRoot, '.vstudio.local.json'));
   const globalCfg = readJsonFileSafe(path.join(home, '.config', 'video-studio', 'config.json'));
   for (const rawNode of [process.env.VSTUDIO_NODE, localCfg.node_bin, globalCfg.node_bin]) {
     if (typeof rawNode === 'string' && rawNode.trim() && fs.existsSync(rawNode.trim())) {
-      candidates.push(path.dirname(rawNode.trim()));
+      explicitDirs.push(path.dirname(rawNode.trim()));
     }
   }
+
+  const loginShellDirs = opts?.skipLoginShell ? [] : resolveLoginShellPath();
 
   // fnm (default alias, macOS Application Support, or newest installed version)
   const fnmBases = [
@@ -158,33 +238,38 @@ export function resolveAugmentedPath(engineRoot: string, pythonBin: string): str
   ].filter(Boolean);
   for (const fnmBase of fnmBases) {
     const defBin = path.join(fnmBase, 'aliases', 'default', 'bin');
-    if (fs.existsSync(path.join(defBin, 'node'))) candidates.push(defBin);
+    if (fs.existsSync(path.join(defBin, 'node'))) fallbackDirs.push(defBin);
     const newest = newestSubdirBin(path.join(fnmBase, 'node-versions'), ['installation', 'bin']);
-    if (newest) candidates.push(newest);
+    if (newest) fallbackDirs.push(newest);
   }
 
-  // nvm / volta / mise / asdf / nodenv / n
+  // nvm / volta / mise / asdf / nodenv / n / nix / homebrew
   const nvmNewest = newestSubdirBin(path.join(home, '.nvm', 'versions', 'node'), ['bin']);
-  if (nvmNewest) candidates.push(nvmNewest);
+  if (nvmNewest) fallbackDirs.push(nvmNewest);
   for (const p of [
     path.join(home, '.volta', 'bin'),
     path.join(home, '.local', 'share', 'mise', 'shims'),
     path.join(home, '.asdf', 'shims'),
     path.join(home, '.nodenv', 'shims'),
     path.join(home, 'n', 'bin'),
+    path.join(home, '.nix-profile', 'bin'),
+    '/nix/var/nix/profiles/default/bin',
     path.join(home, '.local', 'bin'),
     '/opt/homebrew/bin',
     '/opt/homebrew/sbin',
     '/usr/local/bin',
     path.dirname(pythonBin),
   ]) {
-    if (p && fs.existsSync(p)) candidates.push(p);
+    if (p && fs.existsSync(p)) fallbackDirs.push(p);
   }
 
-  const existing = (process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(path.delimiter).filter(Boolean);
+  const existing = (process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin')
+    .split(path.delimiter)
+    .map(normalizePathDir)
+    .filter(Boolean);
   const seen = new Set<string>();
   const merged: string[] = [];
-  for (const dir of [...candidates, ...existing]) {
+  for (const dir of [...explicitDirs, ...loginShellDirs, ...fallbackDirs, ...existing]) {
     if (!dir || seen.has(dir)) continue;
     seen.add(dir);
     merged.push(dir);

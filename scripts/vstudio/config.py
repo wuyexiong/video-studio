@@ -107,8 +107,13 @@ FFMPEG = detect_binary(
 )
 
 
+def _version_sort_key(name: str) -> tuple[tuple[int, int | str], ...]:
+    """Natural numeric version sort key so e.g. 'v24.22.1' sorts newer than 'v9.11.2'."""
+    return tuple((0, int(tok)) if tok.isdigit() else (1, tok.lower()) for tok in re.split(r"(\d+)", name))
+
+
 def detect_node_executable(explicit: str | None = None) -> str:
-    """Resolve a working `node` executable even under minimal Finder/launchd PATH (fnm/nvm/volta/mise/homebrew)."""
+    """Resolve a working `node` executable even under minimal Finder/launchd PATH (fnm/nvm/volta/mise/nix/homebrew)."""
     override = explicit or os.environ.get("VSTUDIO_NODE") or LOCAL_CONFIG.get("node_bin")
     if override and Path(str(override)).expanduser().is_file():
         return str(Path(str(override)).expanduser())
@@ -129,6 +134,8 @@ def detect_node_executable(explicit: str | None = None) -> str:
         home / ".asdf" / "shims" / "node",
         home / ".nodenv" / "shims" / "node",
         home / "n" / "bin" / "node",
+        home / ".nix-profile" / "bin" / "node",
+        Path("/nix/var/nix/profiles/default/bin/node"),
         Path("/opt/homebrew/bin/node"),
         Path("/usr/local/bin/node"),
         Path("/usr/bin/node"),
@@ -146,7 +153,7 @@ def detect_node_executable(explicit: str | None = None) -> str:
     ):
         try:
             if base.is_dir():
-                vers = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda p: p.name, reverse=True)
+                vers = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda p: _version_sort_key(p.name), reverse=True)
                 for vd in vers:
                     cand = vd.joinpath(*rel_parts)
                     if cand.is_file():

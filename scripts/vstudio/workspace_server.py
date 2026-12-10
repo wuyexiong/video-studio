@@ -10,6 +10,8 @@ import json
 import os
 import signal
 import sys
+import threading
+import time
 import urllib.parse
 import uuid
 from http import HTTPStatus
@@ -684,10 +686,18 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             label, expected_out = f"导出 1080p30 快速成片 · {slug}", str(out_dir / f"{slug}_16x9.mp4")
             cmd = [*base_cmd, "--export", "--resolution", "1080p", "--fps", "30", "--crf", "20", "--x264-preset", "veryfast"]
         elif kind == "export-4k60":
-            label, expected_out = f"导出 4K60 终版母带 · {slug}", str(out_dir / f"{slug}_16x9.mp4")
+            label, expected_out = f"导出 4K60 终版母带 · {slug}", str(out_dir / f"{slug}_4k60.mp4")
             cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "60", "--crf", "17", "--x264-preset", "veryfast"]
         else:
             self._send_json({"ok": False, "error": f"Unknown job kind: {kind!r}"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        running_same = self.state.jobs.find_running_job_for(str(proj_dir), edition_id)
+        if running_same is not None:
+            self._send_json(
+                {"ok": False, "error": f"当前版本已有后台任务「{running_same.label}」正在运行，请等待完成或先点击停止。"},
+                status=HTTPStatus.CONFLICT,
+            )
             return
 
         if payload.get("subtitles") is True:
@@ -718,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open", type=str, default=None)
     parser.add_argument("--edition", type=str, default=None)
     parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--parent-pid", type=int, default=0)
     args = parser.parse_args(argv)
 
     dist_dir = args.dist_dir.resolve() if args.dist_dir else ((RUNTIME_DIR / ".vstudio_review_dist").resolve() if args.no_build else ensure_review_app_built(RUNTIME_DIR))
@@ -729,6 +740,27 @@ def main(argv: list[str] | None = None) -> int:
             server.ws_state.open_project(args.open, edition_id=args.edition, auto_dry_preview=True)
         except Exception as exc:
             print(f"[vstudio-workspace] Warning: failed to open initial project '{args.open}': {exc}", file=sys.stderr, flush=True)
+
+    if int(args.parent_pid or 0) > 1:
+        parent_pid = int(args.parent_pid)
+
+        def _watch_parent() -> None:
+            while True:
+                time.sleep(2.0)
+                parent_gone = os.getppid() == 1
+                if not parent_gone:
+                    try:
+                        os.kill(parent_pid, 0)
+                    except ProcessLookupError:
+                        parent_gone = True
+                    except PermissionError:
+                        parent_gone = False
+                if parent_gone:
+                    server.ws_state.jobs.shutdown_all()
+                    server.shutdown()
+                    return
+
+        threading.Thread(target=_watch_parent, name="vstudio-parent-watch", daemon=True).start()
 
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     signal.signal(signal.SIGINT, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))

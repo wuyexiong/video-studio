@@ -62,10 +62,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   }, []);
 
   useEffect(() => {
+    void onRefreshStatus();
     loadLiveStudios();
     const timer = window.setInterval(loadLiveStudios, 4000);
     return () => window.clearInterval(timer);
-  }, [loadLiveStudios]);
+  }, [loadLiveStudios, onRefreshStatus]);
 
   const triggerOpen = useCallback(
     async (targetPath: string, editionId?: string) => {

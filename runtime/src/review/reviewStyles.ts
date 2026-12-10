@@ -215,7 +215,7 @@ html, body, #root {
 .rv-ph-cl { color: #D4D4D4; font-weight: 500; background: #141414; border: 1px solid #262626; padding: 1px 6px; border-radius: 4px; }
 .rv-ph-prim { color: var(--muted); background: #111111; border: 1px solid #222222; padding: 1px 6px; border-radius: 4px; }
 .rv-ph-ts { color: var(--muted); }
-.rv-ph-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
+.rv-ph-actions { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .rv-step-group {
   display: inline-flex; align-items: center; gap: 1px;
   background: #050505; border: 1px solid var(--border); border-radius: 6px; padding: 2px;
@@ -572,7 +572,16 @@ html, body, #root {
 }
 .rv-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-@media (max-width: 1080px) {
+@media (max-width: 1240px) {
+  .rv-topbar-left { gap: 5px; padding: 0 8px; }
+  .rv-topbar-right { gap: 6px; padding: 4px 10px; }
+  .rv-mode-btn { padding: 3px 6px; font-size: 11px; gap: 3px; }
+  .rv-sub-pill { padding: 3px 5px; font-size: 10.5px; }
+  .rv-meta-chip { display: none; }
+  .rv-approval-track { max-width: 90px; }
+}
+
+@media (max-width: 920px) {
   .rv-topbar { height: auto; display: flex; flex-wrap: wrap; }
   .rv-topbar-left, .rv-topbar-right { width: 100%; min-width: 0; border-right: 0; padding: 6px 12px; }
   .rv-main { display: flex; flex-direction: column; }

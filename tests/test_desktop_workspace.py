@@ -14,6 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import build_video as bv  # noqa: E402
+from vstudio import config as vcfg  # noqa: E402
+from vstudio import project_discovery as pd  # noqa: E402
 from vstudio import project_editor as pe  # noqa: E402
 from vstudio import workspace_server as ws  # noqa: E402
 
@@ -127,6 +129,22 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         info_zh = pe.discover_project_dir(self.zh_file)
         self.assertEqual(info_zh["defaultEditionId"], "zh")
 
+        # Verify 4K60 master MP4 is detected by hasMasterMp4 & mp4Path
+        self.zh_out.mkdir(parents=True, exist_ok=True)
+        mp4_4k = self.zh_out / f"{self.sample_proj['slug']}_4k60.mp4"
+        mp4_4k.write_bytes(b"ftypmp42")
+        info_4k = pe.discover_project_dir(self.zh_file)
+        zh_ed = next(e for e in info_4k["editions"] if e["editionId"] == "zh")
+        self.assertTrue(zh_ed["hasMasterMp4"])
+        self.assertTrue(zh_ed["mp4Path"].endswith("_4k60.mp4"))
+
+        # Verify malformed JSON raises a clear error instead of returning an empty project
+        bad_dir = Path(self.tmp.name) / "bad_json"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        (bad_dir / "video_project.json").write_text("{ broken json", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            pe.discover_project_dir(bad_dir)
+
     def test_fast_patch_instant_edit_undo_redo_and_conflict_guard(self) -> None:
         # Stage initial dry-preview bundle
         raw_zh = json.loads(self.zh_file.read_text(encoding="utf-8"))
@@ -196,38 +214,94 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         self.assertTrue((self.proj_dir / imp["relativePath"]).is_file())
         self.assertTrue(imp["stagedPath"])
 
-        # Simulate heavy render cache + TTS cache + protected review notes inside .vstudio_cache
+        # Simulate heavy render cache + stale/latest chapter WAVs + capture markers + TTS + protected notes
         cache_dir = self.zh_out / ".vstudio_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         render_mp4 = cache_dir / "render_demo_ch01_abc.mp4"
         render_mp4.write_bytes(b"0" * 4096)
+        master_wav = cache_dir / "master_demo_full.wav"
+        master_wav.write_bytes(b"m" * 3072)
+        old_chap_wav = cache_dir / "chap_01_aaaa1111.wav"
+        old_chap_wav.write_bytes(b"o" * 5000)
+        new_chap_wav = cache_dir / "chap_01_bbbb2222.wav"
+        new_chap_wav.write_bytes(b"n" * 5500)
+        os.utime(old_chap_wav, (1_700_000_000, 1_700_000_000))
+        os.utime(new_chap_wav, (1_700_000_100, 1_700_000_100))
+        ch2_wav = cache_dir / "chap_02_cccc3333.wav"
+        ch2_wav.write_bytes(b"2" * 2500)
+        cap_marker = cache_dir / "cap_deadbeef12345678.json"
+        cap_marker.write_text('{"url": "https://example.com"}', encoding="utf-8")
+        cap_pending = cache_dir / "cap_deadbeef12345678.999.888.pending.json"
+        cap_pending.write_text('{"url": "https://example.com"}', encoding="utf-8")
         tts_wav = cache_dir / "clause_abc123.wav"
         tts_wav.write_bytes(b"1" * 2048)
         notes_json = cache_dir / f"review_notes_{pe.safe_slug_name(raw_zh['slug'])}.json"
         notes_json.write_text(json.dumps({"notes": {"k1": {"note": "keep me"}}, "approved": {"s1": True}}), encoding="utf-8")
 
-        # Mode "render": deletes heavy render cache ONLY, preserving preview bundle, TTS cache, and review notes!
+        bd_before = pd.inspect_cache_breakdown(cache_dir)
+        self.assertGreaterEqual(bd_before["renderBytes"], 4096 + 3072 + 5000)
+        self.assertGreaterEqual(bd_before["ttsBytes"], 5500 + 2500 + 2048 + cap_marker.stat().st_size)
+
+        # Mode "render": deletes heavy render/master/pending/stale chapter WAVs, preserving latest chapter WAV,
+        # capture marker, preview bundle, TTS cache, and review notes!
         cleaned_render = pe.clean_project_cache(self.proj_dir, mode="render")
         self.assertTrue(cleaned_render["ok"])
         self.assertEqual(cleaned_render["mode"], "render")
-        self.assertGreaterEqual(cleaned_render["reclaimedBytes"], 4096)
+        self.assertGreaterEqual(cleaned_render["reclaimedBytes"], 4096 + 3072 + 5000)
         self.assertFalse(render_mp4.exists())
+        self.assertFalse(master_wav.exists())
+        self.assertFalse(old_chap_wav.exists())
+        self.assertFalse(cap_pending.exists())
+        self.assertTrue(new_chap_wav.is_file())
+        self.assertTrue(ch2_wav.is_file())
+        self.assertTrue(cap_marker.is_file())
         self.assertTrue(tts_wav.is_file())
         self.assertTrue(notes_json.is_file())
         self.assertTrue(pe.resolve_preview_paths(self.proj_dir, self.zh_out, raw_zh["slug"])["bundlePath"].is_file())
 
-        # Mode "all": removes TTS + staged preview + stale studio_props while STILL preserving review notes & project JSON!
+        # Mode "all": removes TTS + capture markers + staged preview + stale studio_props while STILL preserving review notes & project JSON!
         cleaned = pe.clean_project_cache(self.proj_dir, mode="all")
         self.assertTrue(cleaned["ok"])
         self.assertEqual(cleaned["mode"], "all")
         self.assertGreater(cleaned["reclaimedBytes"], 0)
         self.assertFalse(tts_wav.exists())
+        self.assertFalse(new_chap_wav.exists())
+        self.assertFalse(ch2_wav.exists())
+        self.assertFalse(cap_marker.exists())
         self.assertFalse(pe.resolve_preview_paths(self.proj_dir, self.zh_out, raw_zh["slug"])["bundlePath"].is_file())
         self.assertFalse(pe.resolve_preview_paths(self.proj_dir, self.zh_out, raw_zh["slug"])["studioPropsPath"].is_file())
         self.assertTrue(notes_json.is_file())
         self.assertTrue(self.zh_file.is_file())
         info_after = pe.discover_project_dir(self.proj_dir)
         self.assertEqual(info_after["totalCacheBytes"], 0)
+
+    def test_node_version_natural_sort_prefers_v24_over_v9(self) -> None:
+        from unittest import mock
+
+        self.assertGreater(vcfg._version_sort_key("v24.22.1"), vcfg._version_sort_key("v9.11.2"))
+        self.assertGreater(vcfg._version_sort_key("v10.0.0"), vcfg._version_sort_key("v9.9.9"))
+
+        fake_home = Path(self.tmp.name) / "fake_home"
+        v9_node = fake_home / ".nvm" / "versions" / "node" / "v9.11.2" / "bin" / "node"
+        v24_node = fake_home / ".nvm" / "versions" / "node" / "v24.22.1" / "bin" / "node"
+        for p in (v9_node, v24_node):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"PATH": "/nonexistent", "VSTUDIO_NODE": "", "FNM_DIR": ""}, clear=False), \
+             mock.patch.object(vcfg, "LOCAL_CONFIG", {}), \
+             mock.patch.object(vcfg.shutil, "which", return_value=None), \
+             mock.patch.object(vcfg.Path, "home", return_value=fake_home):
+            orig_is_file = Path.is_file
+
+            def _guarded_is_file(self_p: Path) -> bool:
+                if str(self_p).startswith(("/opt/homebrew/", "/usr/local/", "/usr/bin/", "/nix/")):
+                    return False
+                return orig_is_file(self_p)
+
+            with mock.patch.object(Path, "is_file", _guarded_is_file):
+                detected = vcfg.detect_node_executable()
+        self.assertEqual(Path(detected).resolve(), v24_node.resolve())
 
     def test_workspace_http_api_open_switch_edit_and_srt_export(self) -> None:
         dist_dir = Path(self.tmp.name) / "dist"

@@ -133,12 +133,48 @@ def dir_size_bytes(root: Path) -> int:
     return total
 
 
-def _classify_cache_entry(name: str) -> str:
-    """Classify a top-level entry inside `.vstudio_cache/` as protected metadata, preview, tts, or disposable render."""
+_CHAP_WAV_RE = re.compile(r"^(chap_\d+)_.*\.wav$")
+
+
+def _find_stale_chapter_wavs(entries: list[Path]) -> set[str]:
+    """
+    When multiple hashed `chap_XX_<hash>.wav` files exist for the same chapter index
+    (left behind by prior script/timing revisions), keep only the newest one and
+    mark superseded historical copies as disposable render cache.
+    """
+    by_chapter: dict[str, list[tuple[int, str]]] = {}
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        m = _CHAP_WAV_RE.match(entry.name)
+        if not m:
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        by_chapter.setdefault(m.group(1), []).append((mtime_ns, entry.name))
+
+    stale: set[str] = set()
+    for items in by_chapter.values():
+        if len(items) <= 1:
+            continue
+        items.sort(reverse=True)
+        for _, name in items[1:]:
+            stale.add(name)
+    return stale
+
+
+def _classify_cache_entry(name: str, stale_chap_wavs: set[str] | None = None) -> str:
+    """Classify a top-level entry inside `.vstudio_cache/` as protected metadata, preview, reusable tts/capture, or disposable render."""
     if name.startswith(("review_notes_", "edit_history_", "prev_preview_manifest_")):
         return "keep"
     if name == "studio_public":
         return "preview"
+    if stale_chap_wavs and name in stale_chap_wavs:
+        return "render"
+    if name.startswith("cap_") and name.endswith(".json") and ".pending." not in name:
+        return "tts"
     if name.startswith(("clause_", "group_", "chap_", "human_")):
         return "tts"
     return "render"
@@ -153,8 +189,9 @@ def inspect_cache_breakdown(cache_dir: Path) -> dict[str, int]:
         entries = list(cache_dir.iterdir())
     except OSError:
         return totals
+    stale_chaps = _find_stale_chapter_wavs(entries)
     for entry in entries:
-        kind = _classify_cache_entry(entry.name)
+        kind = _classify_cache_entry(entry.name, stale_chap_wavs=stale_chaps)
         try:
             sz = dir_size_bytes(entry) if entry.is_dir() else entry.stat().st_size
         except OSError:
@@ -338,7 +375,15 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
     approved_map = notes_json.get("approved") if isinstance(notes_json.get("approved"), dict) else {}
     storyboard_path = out_dir / f"{slug}_storyboard_sheet.jpg"
     cover_path, thumb_kind = find_edition_cover(proj_dir, lang, out_dir, slug)
-    mp4_path = out_dir / f"{slug}_16x9.mp4"
+    mp4_candidates = [
+        out_dir / f"{slug}_4k60.mp4",
+        out_dir / f"{slug}_4k_30fps.mp4",
+        out_dir / f"{slug}_16x9_60fps.mp4",
+        out_dir / f"{slug}_16x9.mp4",
+    ]
+    existing_mp4s = [p for p in mp4_candidates if p.is_file()]
+    existing_mp4s.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    mp4_path = existing_mp4s[0] if existing_mp4s else (out_dir / f"{slug}_16x9.mp4")
     srt_path = out_dir / f"{slug}.srt"
     zh_srt_path = out_dir / f"{slug}.zh.srt"
     try:
@@ -422,6 +467,23 @@ def discover_project_dir(target_path: Path | str) -> dict[str, Any]:
 
     if not candidates:
         raise ValueError(f"No video_project.json / video_project_en.json found in: {proj_dir}")
+
+    # Validate JSON syntax on primary candidate(s) so corrupted files report clear errors immediately
+    valid_candidates: list[Path] = []
+    first_parse_err: str = ""
+    for cf in candidates:
+        try:
+            parsed_cf = json.loads(cf.read_text(encoding="utf-8"))
+            if isinstance(parsed_cf, dict):
+                valid_candidates.append(cf)
+            elif not first_parse_err:
+                first_parse_err = f"{cf.name} 顶层必须是 JSON 对象"
+        except Exception as exc:
+            if not first_parse_err:
+                first_parse_err = f"{cf.name} JSON 语法错误：{exc}"
+    if not valid_candidates:
+        raise ValueError(first_parse_err or f"Invalid project JSON in: {proj_dir}")
+    candidates = valid_candidates
 
     editions = [inspect_edition(proj_dir, cf) for cf in candidates]
     default_edition = editions[0]["editionId"]
@@ -563,8 +625,10 @@ def clean_project_cache(proj_dir: Path, mode: str = "all") -> dict[str, Any]:
             continue
         cache_dir = child / ".vstudio_cache"
         if cache_dir.is_dir():
-            for entry in list(cache_dir.iterdir()):
-                kind = _classify_cache_entry(entry.name)
+            entries = list(cache_dir.iterdir())
+            stale_chaps = _find_stale_chapter_wavs(entries)
+            for entry in entries:
+                kind = _classify_cache_entry(entry.name, stale_chap_wavs=stale_chaps)
                 if kind == "keep":
                     continue
                 if clean_mode == "render" and kind in {"preview", "tts"}:

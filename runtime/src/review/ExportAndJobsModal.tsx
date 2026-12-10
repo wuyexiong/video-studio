@@ -189,38 +189,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
               </span>
             </div>
           )}
-
+        </div>
+        <div className="vs-modal-footer">
           <div
             style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-              marginTop: 4,
-              paddingTop: 10,
-              borderTop: '1px solid #1E1E1E',
+              fontSize: 11,
+              color: '#777777',
+              fontFamily: '"SF Mono", Menlo, monospace',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
             }}
+            title={edition.outDir}
           >
-            <div
-              style={{
-                fontSize: 11,
-                color: '#777777',
-                fontFamily: '"SF Mono", Menlo, monospace',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-              title={edition.outDir}
-            >
-              输出目录：{edition.outDir}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button className="rv-btn" onClick={onClose}>
-                取消
-              </button>
-              <button className="rv-btn amber" style={{ padding: '6px 14px' }} onClick={handleRun} disabled={submitting}>
-                {submitting ? '正在启动...' : '开始执行'}
-              </button>
-            </div>
+            输出目录：{edition.outDir}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button className="rv-btn" onClick={onClose}>
+              取消
+            </button>
+            <button className="rv-btn amber" style={{ padding: '6px 14px' }} onClick={handleRun} disabled={submitting}>
+              {submitting ? '正在启动...' : '开始执行'}
+            </button>
           </div>
         </div>
       </div>
@@ -393,7 +383,7 @@ export const CacheCleanModal: React.FC<CacheCleanModalProps> = ({ project, onClo
                   仅清理渲染与临时缓存（推荐）
                 </div>
                 <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.45 }}>
-                  删除章节 MP4 渲染缓存、分镜/录屏临时包；保留真声预览、配音缓存与审片记录，清理后仍可直接播片。
+                  删除章节 MP4 渲染缓存、导出母带、过期历史章节音频与临时包；保留当前真声预览、配音与录屏缓存及审片记录，清理后仍可直接播片。
                 </div>
               </div>
               <span className="vs-budget-pill" style={{ flexShrink: 0 }}>
@@ -431,48 +421,40 @@ export const CacheCleanModal: React.FC<CacheCleanModalProps> = ({ project, onClo
               安全模式：不删工程源文件、不删已导出成片、不影响当前真声预览与审片进度。
             </div>
           )}
-
-          <div
+        </div>
+        <div
+          className="vs-modal-footer"
+          style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}
+        >
+          <span
             style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 10,
-              marginTop: 4,
-              paddingTop: 10,
-              borderTop: '1px solid #1E1E1E',
+              fontSize: 11,
+              color: '#777777',
+              fontFamily: '"SF Mono", Menlo, monospace',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
             }}
+            title={project.projectDir}
           >
-            <span
-              style={{
-                fontSize: 11,
-                color: '#777777',
-                fontFamily: '"SF Mono", Menlo, monospace',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={project.projectDir}
+            {project.folderName}
+          </span>
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+            <button className="rv-btn" onClick={onClose} disabled={cleaning}>
+              取消
+            </button>
+            <button
+              className={`rv-btn ${mode === 'all' ? 'coral' : 'amber'}`}
+              style={{ padding: '6px 14px' }}
+              onClick={handleConfirm}
+              disabled={cleaning || targetBytes <= 0}
             >
-              {project.folderName}
-            </span>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-              <button className="rv-btn" onClick={onClose} disabled={cleaning}>
-                取消
-              </button>
-              <button
-                className={`rv-btn ${mode === 'all' ? 'coral' : 'amber'}`}
-                style={{ padding: '6px 14px' }}
-                onClick={handleConfirm}
-                disabled={cleaning || targetBytes <= 0}
-              >
-                {cleaning
-                  ? '清理中…'
-                  : mode === 'all'
-                  ? `确认彻底清空 (${formatBytes(targetBytes)})`
-                  : `确认清理 (${formatBytes(targetBytes)})`}
-              </button>
-            </div>
+              {cleaning
+                ? '清理中…'
+                : mode === 'all'
+                ? `确认彻底清空 (${formatBytes(targetBytes)})`
+                : `确认清理 (${formatBytes(targetBytes)})`}
+            </button>
           </div>
         </div>
       </div>

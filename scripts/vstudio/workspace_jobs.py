@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -133,6 +134,20 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def find_running_job_for(self, project_dir: str, edition_id: str) -> JobRecord | None:
+        resolved_dir = str(Path(project_dir).resolve())
+        with self._lock:
+            for jid in reversed(self._order):
+                rec = self._jobs.get(jid)
+                if (
+                    rec is not None
+                    and rec.status == "running"
+                    and rec.edition_id == edition_id
+                    and str(Path(rec.project_dir).resolve()) == resolved_dir
+                ):
+                    return rec
+        return None
+
     def start_subprocess_job(
         self,
         kind: str,
@@ -172,6 +187,7 @@ class JobManager:
                     text=True,
                     bufsize=1,
                     env=env,
+                    start_new_session=(os.name != "nt"),
                 )
                 rec.proc = proc
                 assert proc.stdout is not None
@@ -223,11 +239,27 @@ class JobManager:
             rec.cond.notify_all()
         if proc and proc.poll() is None:
             try:
-                proc.terminate()
+                if os.name != "nt":
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        return True
+                else:
+                    proc.terminate()
                 try:
-                    proc.wait(timeout=3.0)
+                    proc.wait(timeout=2.5)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    if os.name != "nt":
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        pass
             except Exception:
                 pass
         return True
@@ -322,6 +354,22 @@ class WorkspaceState:
             out_dir = Path(chosen["outDir"]).resolve()
             slug = str(chosen["slug"])
 
+            try:
+                proj_obj = json.loads(proj_file.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise ValueError(f"{proj_file.name} JSON 语法错误：{exc}") from exc
+            if not isinstance(proj_obj, dict) or not isinstance(proj_obj.get("chapters"), list):
+                raise ValueError(f"{proj_file.name} 缺少有效的 chapters 数组")
+            enabled_cnt = sum(
+                1
+                for ch in proj_obj.get("chapters") or []
+                if isinstance(ch, dict)
+                for sc in (ch.get("scenes") or [])
+                if isinstance(sc, dict) and not bool(sc.get("disabled"))
+            )
+            if enabled_cnt <= 0:
+                raise ValueError(f"{proj_file.name} 没有任何可播放的分镜幕（chapters 为空或全部被隐藏）")
+
             cur_hash = compute_file_sha256(proj_file)
             hist = EditHistoryStore(out_dir, slug)
             if not hist.status(current_hash=cur_hash)["lastWrittenHash"]:
@@ -330,7 +378,7 @@ class WorkspaceState:
             bundle_err = ""
             if auto_dry_preview and not chosen.get("hasPreviewBundle"):
                 try:
-                    rebuild_dry_preview_bundle(json.loads(proj_file.read_text(encoding="utf-8")), proj_dir, out_dir)
+                    rebuild_dry_preview_bundle(proj_obj, proj_dir, out_dir)
                     info = discover_project_dir(proj_dir)
                     chosen = next((ed for ed in info["editions"] if ed["editionId"] == chosen["editionId"]), info["editions"][0])
                 except Exception as exc:
