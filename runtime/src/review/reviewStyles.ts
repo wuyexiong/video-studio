@@ -24,14 +24,14 @@ html, body, #root {
 }
 .rv-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
 
-/* Integrated 2-Zone 60/40 Compact Topbar */
+/* Integrated 2-Zone 55/45 Compact Topbar */
 .rv-topbar {
   flex: 0 0 auto;
   min-height: 46px;
   background: #121214;
   border-bottom: 1px solid var(--border);
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
   align-items: stretch;
 }
 .rv-topbar-left {
@@ -141,12 +141,12 @@ html, body, #root {
 .rv-main {
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
   min-height: 0;
   overflow: hidden;
 }
 
-/* Left Stage (Exact 60% Left Column; Video Area >= 55% of Left Column) */
+/* Left Stage (Exact 55% Left Column; Video Area >= 55% of Left Column) */
 .rv-stage {
   width: 100%; min-width: 0;
   display: flex; flex-direction: column;
@@ -372,7 +372,7 @@ html, body, #root {
 .rv-sb-card:hover { border-color: var(--amber); transform: translateY(-1px); }
 .rv-sb-card.active { border-color: var(--amber); background: #342B20; }
 
-/* Right Inspector (Exact 40% Right Column) */
+/* Right Inspector (Exact 45% Right Column) */
 .rv-inspector {
   width: 100%; min-width: 0;
   display: flex; flex-direction: column; min-height: 0;
