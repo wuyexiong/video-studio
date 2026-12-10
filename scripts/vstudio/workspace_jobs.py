@@ -30,6 +30,51 @@ from .studio_daemon import atomic_write_json
 _MAX_RECENT_PROJECTS = 24
 
 
+def build_job_command(
+    kind: str,
+    proj_file: Path,
+    out_dir: Path,
+    slug: str,
+    payload: dict[str, Any],
+) -> tuple[str, list[str], str]:
+    """Build `(label, argv, expected_output)` for Desktop background preview/export jobs."""
+    base_cmd = [sys.executable, str(SKILL_ROOT / "scripts" / "build_video.py"), "--project", str(proj_file), "--out-dir", str(out_dir)]
+    expected_out = ""
+    if kind == "dry-preview":
+        label, cmd = f"无声排版预览 · {slug}", [*base_cmd, "--dry-preview", "--no-studio", "--no-open"]
+        if payload.get("noStoryboard"):
+            cmd.append("--no-storyboard")
+    elif kind == "preview":
+        label, cmd = f"增量配音与录屏预览 · {slug}", [*base_cmd, "--preview", "--no-studio", "--no-open"]
+        if payload.get("noStoryboard"):
+            cmd.append("--no-storyboard")
+    elif kind == "export-1080p":
+        label, expected_out = f"导出 1080p30 快速成片 · {slug}", str(out_dir / f"{slug}_16x9.mp4")
+        cmd = [*base_cmd, "--export", "--resolution", "1080p", "--fps", "30", "--crf", "20", "--x264-preset", "veryfast"]
+    elif kind == "export-4k30":
+        label, expected_out = f"导出 4K30 终版母带 · {slug}", str(out_dir / f"{slug}_4k_30fps.mp4")
+        cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "30", "--crf", "17", "--x264-preset", "veryfast"]
+    elif kind == "export-4k60":
+        label, expected_out = f"导出 4K60 高帧母带 · {slug}", str(out_dir / f"{slug}_4k60.mp4")
+        cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "60", "--crf", "17", "--x264-preset", "veryfast"]
+    else:
+        raise ValueError(f"Unknown job kind: {kind!r}")
+
+    if payload.get("subtitles") is True:
+        cmd.append("--subtitles")
+    elif payload.get("subtitles") is False:
+        cmd.append("--no-subtitles")
+    if payload.get("noAvatar") is True:
+        cmd.append("--no-avatar")
+    if payload.get("noQaSheet") is True:
+        cmd.append("--no-qa-sheet")
+    if payload.get("forceRender") is True:
+        cmd.append("--force-render")
+    if payload.get("hardwareEncoding") is True and kind.startswith("export-"):
+        cmd.append("--hardware-encoding")
+    return label, cmd, expected_out
+
+
 def default_desktop_state_path() -> Path:
     override = os.environ.get("VSTUDIO_DESKTOP_STATE")
     if override:
@@ -280,6 +325,7 @@ class WorkspaceState:
         self._lock = threading.RLock()
         self.active_project_dir: Path | None = None
         self.active_edition_id: str = ""
+        self._active_fast_meta: dict[str, Any] | None = None
         self.jobs = JobManager()
         self._persisted = self._load_persisted()
 
@@ -287,6 +333,8 @@ class WorkspaceState:
         data = _read_json_safe(self.state_path)
         if not isinstance(data.get("recentProjects"), list):
             data["recentProjects"] = []
+        if not isinstance(data.get("hyperframesHistory"), list):
+            data["hyperframesHistory"] = []
         return data
 
     def _save_persisted(self) -> None:
@@ -330,6 +378,43 @@ class WorkspaceState:
             except Exception:
                 continue
         return out
+
+    def list_recent_project_dirs(self) -> list[str]:
+        with self._lock:
+            recents = list(self._persisted.get("recentProjects") or [])
+        out: list[str] = []
+        for entry in recents:
+            p_str = str(entry.get("path") or "").strip() if isinstance(entry, dict) else ""
+            if p_str and Path(p_str).exists():
+                out.append(p_str)
+        return out
+
+    def list_hyperframes_history(self) -> list[str]:
+        with self._lock:
+            raw = list(self._persisted.get("hyperframesHistory") or [])
+        return [str(p).strip() for p in raw if isinstance(p, str) and p.strip()]
+
+    def record_hyperframes_dirs(self, dirs: list[str]) -> None:
+        cleaned: list[str] = []
+        for d in dirs:
+            if not d:
+                continue
+            try:
+                p = Path(d).expanduser().resolve()
+                if p.is_dir() and (p / "hyperframes.json").is_file():
+                    cleaned.append(str(p))
+            except OSError:
+                continue
+        if not cleaned:
+            return
+        with self._lock:
+            existing = [
+                str(p)
+                for p in (self._persisted.get("hyperframesHistory") or [])
+                if isinstance(p, str) and p not in cleaned
+            ]
+            self._persisted["hyperframesHistory"] = [*cleaned, *existing][:_MAX_RECENT_PROJECTS]
+            self._save_persisted()
 
     def remove_recent(self, project_dir: str) -> None:
         target = str(Path(project_dir).expanduser().resolve())
@@ -387,6 +472,13 @@ class WorkspaceState:
 
             self.active_project_dir = proj_dir
             self.active_edition_id = chosen["editionId"]
+            self._active_fast_meta = {
+                "projDir": proj_dir,
+                "projFile": proj_file,
+                "outDir": out_dir,
+                "slug": slug,
+                "edition": dict(chosen),
+            }
             self._record_recent(proj_dir, chosen["editionId"])
             return {"ok": True, "project": info, "activeEdition": chosen, "bundleError": bundle_err}
 
@@ -394,6 +486,32 @@ class WorkspaceState:
         with self._lock:
             self.active_project_dir = None
             self.active_edition_id = ""
+            self._active_fast_meta = None
+
+    def active_fast_paths(self) -> dict[str, Any] | None:
+        """Zero-walk fast-path returning active project paths without re-scanning `.vstudio_cache` or `preview_bundle.json`."""
+        with self._lock:
+            if self.active_project_dir is None or not self.active_project_dir.exists():
+                self._active_fast_meta = None
+                return None
+            meta = self._active_fast_meta
+        if meta is None or not Path(meta["projFile"]).is_file():
+            return self.active_paths()
+        proj_dir: Path = meta["projDir"]
+        out_dir: Path = meta["outDir"]
+        slug = str(meta["slug"])
+        sb_path = out_dir / f"{slug}_storyboard_sheet.jpg"
+        ed_copy = dict(meta["edition"])
+        ed_copy["hasStoryboard"] = sb_path.is_file()
+        ed_copy["storyboardPath"] = str(sb_path) if sb_path.is_file() else ""
+        return {
+            "edition": ed_copy,
+            "projDir": proj_dir,
+            "projFile": meta["projFile"],
+            "outDir": out_dir,
+            "slug": slug,
+            **resolve_preview_paths(proj_dir, out_dir, slug),
+        }
 
     def get_active_context(self) -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
         with self._lock:
@@ -415,6 +533,14 @@ class WorkspaceState:
         proj_file = Path(chosen["projectFile"]).resolve()
         out_dir = Path(chosen["outDir"]).resolve()
         slug = str(chosen["slug"])
+        with self._lock:
+            self._active_fast_meta = {
+                "projDir": proj_dir,
+                "projFile": proj_file,
+                "outDir": out_dir,
+                "slug": slug,
+                "edition": dict(chosen),
+            }
         return {
             "project": info,
             "edition": chosen,
@@ -430,6 +556,7 @@ class WorkspaceState:
             mlx_st = get_mlx_audio_daemon_status()
         except Exception:
             mlx_st = None
+        mlx_models = list((mlx_st or {}).get("loaded_models") or [])
         return {
             "skillRoot": str(SKILL_ROOT),
             "pythonBin": sys.executable,
@@ -440,6 +567,7 @@ class WorkspaceState:
             "chromePath": CHROME_PATH,
             "chromeReady": bool(CHROME_PATH and Path(CHROME_PATH).is_file()),
             "mlxDaemonOnline": bool(mlx_st),
+            "mlxLoadedModels": mlx_models,
         }
 
     def is_known_project_dir(self, cand_dir: Path) -> bool:

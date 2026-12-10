@@ -917,6 +917,120 @@ class TestP0PerformancePipeline(unittest.TestCase):
                 self.assertFalse(ran_again, "Upgraded native HiDPI marker must hit cache on subsequent runs")
                 self.assertEqual(mock_sub.call_count, 1)
 
+    def test_lpt_scheduler_straggler_and_single_chapter_frame_chunking(self) -> None:
+        from vstudio import render_planner
+
+        # Exact JS Math.round half-up parity with Root.tsx Studio16x9
+        self.assertEqual(render_planner.compute_chapter_frame_count(10.0, 30), 300)
+        self.assertEqual(render_planner.compute_chapter_frame_count(0.0, 30), 150)
+        self.assertEqual(render_planner.split_frame_range(100, 2), [(0, 49), (50, 99)])
+        self.assertEqual(render_planner.split_frame_range(101, 3), [(0, 33), (34, 67), (68, 100)])
+
+        def _mk_jobs(durs: list[float]) -> list[dict]:
+            return [
+                {"c_num": i + 1, "spec_tag": "4k_60fps", "chap_mp4": Path(f"/tmp/ch{i+1:02d}.mp4"), "ch": {"chapterDurationSec": d}}
+                for i, d in enumerate(durs)
+            ]
+
+        # 1. Multi-chapter with oversized straggler Ch05 (105.3s @ 60fps = 6318f) -> Ch05 splits into 2 chunks & LPT-sorted!
+        jobs_multi = _mk_jobs([70.4, 65.3, 74.8, 57.7, 105.3, 54.7])
+        tasks, workers, conc = render_planner.plan_render_tasks(
+            jobs_multi, fps=60, render_scale=2, hardware_encoding=False, cpu_count=18
+        )
+        self.assertEqual(workers, 2)
+        self.assertEqual(conc, "6")
+        ch5_tasks = [t for t in tasks if t["c_num"] == 5]
+        self.assertEqual(len(ch5_tasks), 2, "Disproportionately long Ch05 must split into 2 balanced chunks")
+        self.assertEqual(ch5_tasks[0]["frame_range"][0], 0)
+        self.assertEqual(ch5_tasks[0]["frame_range"][1] + 1, ch5_tasks[1]["frame_range"][0])
+        self.assertEqual(ch5_tasks[1]["frame_range"][1], render_planner.compute_chapter_frame_count(105.3, 60) - 1)
+        # Verify strictly non-increasing LPT frame order
+        frame_counts = [t["task_frames"] for t in tasks]
+        self.assertEqual(frame_counts, sorted(frame_counts, reverse=True))
+
+        # 2. Single dirty long chapter -> automatically splits across 2 workers at 4K SW, or 3 workers with HW encoding!
+        jobs_one = _mk_jobs([90.0])  # 5400 frames @ 60fps
+        tasks_sw, workers_sw, _ = render_planner.plan_render_tasks(
+            jobs_one, fps=60, render_scale=2, hardware_encoding=False, cpu_count=18
+        )
+        self.assertEqual(workers_sw, 2)
+        self.assertEqual(len(tasks_sw), 2)
+
+        tasks_hw, workers_hw, _ = render_planner.plan_render_tasks(
+            jobs_one, fps=60, render_scale=2, hardware_encoding=True, cpu_count=18
+        )
+        self.assertEqual(workers_hw, 3)
+        self.assertEqual(len(tasks_hw), 3)
+
+        # 3. build_remotion_render_cmd emits --frames=start-end when frame_range is set
+        cmd_chunk = exporter.build_remotion_render_cmd(
+            remotion_bin=Path("/bin/remotion"),
+            comp_id="Studio16x9",
+            chap_mp4=Path("/tmp/chunk0.mp4"),
+            export_pub_root=Path("/tmp/pub"),
+            props_file=Path("/tmp/props.json"),
+            chrome_path="",
+            frame_range=(0, 1499),
+            muted=True,
+        )
+        self.assertIn("--frames=0-1499", cmd_chunk)
+
+        # 4. execute_render_tasks stitches split chunks via lossless concat & cleans chunk temps
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            out_mp4 = td_p / "ch01.mp4"
+            job = {"c_num": 1, "spec_tag": "4k_60fps", "chap_mp4": out_mp4, "ch": {"chapterDurationSec": 90.0}}
+            t_plan, w_plan, _ = render_planner.plan_render_tasks([job], fps=60, render_scale=2, cpu_count=18)
+
+            seen_parts: list[Path] = []
+
+            def _fake_render(_task: dict, out_p: Path) -> None:
+                out_p.write_bytes(b"fake-h264-chunk")
+                seen_parts.append(out_p)
+
+            def _fake_ffmpeg(cmd, **_kw):
+                Path(cmd[-1]).write_bytes(b"stitched-mp4")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(render_planner.subprocess, "run", side_effect=_fake_ffmpeg):
+                render_planner.execute_render_tasks(
+                    jobs_to_render=[job],
+                    render_tasks=t_plan,
+                    parallel_workers=w_plan,
+                    slug="demo",
+                    cache_dir=td_p,
+                    ffmpeg_bin="ffmpeg",
+                    run_task_fn=_fake_render,
+                )
+            self.assertEqual(len(seen_parts), 2)
+            self.assertTrue(out_mp4.is_file())
+            self.assertEqual(out_mp4.read_bytes(), b"stitched-mp4")
+            for p in seen_parts:
+                self.assertFalse(p.exists(), "Temporary chunk MP4 must be removed after lossless concat")
+
+    def test_vectorized_waveform_and_sidecar_cache(self) -> None:
+        from vstudio import chapter_builders as cb
+
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / ".vstudio_cache"
+            cache_dir.mkdir(parents=True)
+            wav_p = cache_dir / "chap_01_abc123.wav"
+            sr = 48000
+            t = np.linspace(0.0, 2.0, 2 * sr, endpoint=False, dtype=np.float32)
+            tone = (0.25 * np.sin(2.0 * np.pi * 320.0 * t) + 0.12 * np.sin(2.0 * np.pi * 1100.0 * t)).astype(np.float32)
+            sf.write(str(wav_p), tone, sr, subtype="PCM_16")
+
+            wf = cb.compute_voice_waveform_frames(str(wav_p), fps=30, n_bars=16)
+            self.assertEqual(len(wf), 60)
+            self.assertEqual(len(wf[0]), 16)
+            self.assertGreater(max(wf[30]), 0.3)
+            self.assertTrue(all(0.0 <= v <= 1.0 for row in wf for v in row))
+
+            # Second call hits sidecar cache without re-reading WAV
+            with mock.patch.object(cb.sf, "read", side_effect=AssertionError("Must hit waveform sidecar cache")):
+                wf_cached = cb.compute_voice_waveform_frames(str(wav_p), fps=30, n_bars=16)
+            self.assertEqual(wf_cached, wf)
+
 
 if __name__ == "__main__":
     unittest.main()

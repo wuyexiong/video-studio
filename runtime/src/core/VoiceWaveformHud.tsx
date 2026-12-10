@@ -120,8 +120,6 @@ export const VoiceWaveformHud: React.FC<{
       },
     ];
 
-    const glowFilterId = `sr_glow_${uid}`;
-
     return (
       <div
         style={{
@@ -156,27 +154,30 @@ export const VoiceWaveformHud: React.FC<{
                 ))}
               </linearGradient>
             ))}
-            <filter id={glowFilterId} x="-25%" y="-60%" width="150%" height="220%">
-              <feGaussianBlur stdDeviation="4.4" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
           </defs>
 
-          {layers.map((L) => (
-            <path
-              key={L.id}
-              d={buildSilkPath(W, axisY, maxAmp, bars, avgEnergy, t, L.freq, L.speed, L.amp, L.phase, false)}
-              fill="none"
-              stroke={`url(#${L.id})`}
-              strokeWidth={L.lw}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              filter={L.glow ? `url(#${glowFilterId})` : undefined}
-            />
-          ))}
+          {/* Dual-stroke soft halo replaces per-frame SVG <feGaussianBlur> offscreen RenderPass at 4K */}
+          {layers.map((L) => {
+            const d = buildSilkPath(W, axisY, maxAmp, bars, avgEnergy, t, L.freq, L.speed, L.amp, L.phase, false);
+            return (
+              <React.Fragment key={L.id}>
+                {L.glow && (
+                  <>
+                    <path d={d} fill="none" stroke={`url(#${L.id})`} strokeWidth={L.lw * 3.4} strokeLinecap="round" strokeLinejoin="round" opacity={0.16} />
+                    <path d={d} fill="none" stroke={`url(#${L.id})`} strokeWidth={L.lw * 2.0} strokeLinecap="round" strokeLinejoin="round" opacity={0.32} />
+                  </>
+                )}
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={`url(#${L.id})`}
+                  strokeWidth={L.lw}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </React.Fragment>
+            );
+          })}
         </svg>
       </div>
     );
@@ -238,7 +239,6 @@ export const VoiceWaveformHud: React.FC<{
       },
     ];
 
-    const glowFilterId = `sp_glow_${uid}`;
     const dividerGradId = `sp_div_${uid}`;
 
     return (
@@ -280,13 +280,6 @@ export const VoiceWaveformHud: React.FC<{
               <stop offset="50%" stopColor="#FFFFFF" stopOpacity={isSpeaking ? 0.16 : 0.08} />
               <stop offset="100%" stopColor="#FFFFFF" stopOpacity={0} />
             </linearGradient>
-            <filter id={glowFilterId} x="-25%" y="-60%" width="150%" height="220%">
-              <feGaussianBlur stdDeviation="4.2" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
           </defs>
 
           {/* Soft Obsidian Lake Reflection */}
@@ -314,19 +307,28 @@ export const VoiceWaveformHud: React.FC<{
             strokeWidth={1}
           />
 
-          {/* Primary Luminous Prism Silk Ribbons */}
-          {layers.map((L) => (
-            <path
-              key={`main_${L.id}`}
-              d={buildSilkPath(W, axisY, maxAmp, bars, avgEnergy, t, L.freq, L.speed, L.amp, L.phase, false)}
-              fill="none"
-              stroke={`url(#${L.id})`}
-              strokeWidth={L.lw}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              filter={L.glow ? `url(#${glowFilterId})` : undefined}
-            />
-          ))}
+          {/* Primary Luminous Prism Silk Ribbons (dual-stroke halo avoids per-frame 4K feGaussianBlur) */}
+          {layers.map((L) => {
+            const d = buildSilkPath(W, axisY, maxAmp, bars, avgEnergy, t, L.freq, L.speed, L.amp, L.phase, false);
+            return (
+              <React.Fragment key={`main_${L.id}`}>
+                {L.glow && (
+                  <>
+                    <path d={d} fill="none" stroke={`url(#${L.id})`} strokeWidth={L.lw * 3.4} strokeLinecap="round" strokeLinejoin="round" opacity={0.16} />
+                    <path d={d} fill="none" stroke={`url(#${L.id})`} strokeWidth={L.lw * 2.0} strokeLinecap="round" strokeLinejoin="round" opacity={0.32} />
+                  </>
+                )}
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={`url(#${L.id})`}
+                  strokeWidth={L.lw}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </React.Fragment>
+            );
+          })}
         </svg>
       </div>
     );

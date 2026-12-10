@@ -226,6 +226,110 @@ export const DESKTOP_EXTRA_STYLES = `
   transition: all 0.12s ease;
 }
 .vs-ed-chip:hover { border-color: #FFFFFF; color: #FFFFFF; background: #1A1A1A; }
+.vs-hf-card-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.vs-hf-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #242424;
+  background: #080808;
+  border-radius: 6px;
+  overflow: hidden;
+  max-width: 100%;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.vs-hf-chip.running {
+  border-color: rgba(70, 167, 88, 0.34);
+  background: rgba(70, 167, 88, 0.06);
+}
+.vs-hf-chip:hover {
+  border-color: #444444;
+}
+.vs-hf-chip.running:hover {
+  border-color: rgba(70, 167, 88, 0.6);
+}
+.vs-hf-chip-main {
+  border: 0;
+  background: transparent;
+  color: #BDBDBD;
+  padding: 3px 6px;
+  font-size: 10px;
+  font-weight: 500;
+  font-family: "SF Mono", Menlo, monospace;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  min-width: 0;
+}
+.vs-hf-chip-main:hover:not(:disabled) {
+  color: #FFFFFF;
+}
+.vs-hf-chip-main:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.vs-hf-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+.vs-hf-port {
+  color: var(--emerald-text);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.vs-hf-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #555555;
+  flex-shrink: 0;
+}
+.vs-hf-dot.running {
+  background: var(--emerald);
+}
+.vs-hf-chip-act {
+  border: 0;
+  border-left: 1px solid #222222;
+  background: transparent;
+  color: #888888;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.vs-hf-chip-act.stop {
+  color: var(--coral-text);
+}
+.vs-hf-chip-act.stop:hover:not(:disabled) {
+  background: var(--coral-soft);
+}
+.vs-hf-chip-act.start:hover:not(:disabled) {
+  background: #1A1A1A;
+  color: #FFFFFF;
+}
+.vs-hf-chip-act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.vs-hf-stat-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #A0A0A0;
+  background: #0A0A0A;
+  border: 1px solid #222222;
+  border-radius: 999px;
+  padding: 1.5px 8px;
+  font-family: "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
 .vs-proj-footer {
   margin-top: auto;
   display: flex;

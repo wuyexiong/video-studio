@@ -603,7 +603,18 @@ def generate_qa_contact_sheet(video_path: Path, out_jpg: Path, total_dur_sec: fl
 
 
 def compute_voice_waveform_frames(wav_path: str, fps: int = 30, n_bars: int = 16) -> list[list[float]]:
-    """Compute per-frame multi-band vocal waveform bars (0.0..1.0) synchronized to actual voice pitch & RMS."""
+    """Compute per-frame multi-band vocal waveform bars (0.0..1.0) using vectorized batched FFT + sidecar cache."""
+    wp = Path(wav_path)
+    wf_cache = wp.with_name(f".wf_{wp.stem}_{int(fps)}fps_{int(n_bars)}b.json") if wp.parent.name == ".vstudio_cache" else None
+    if wf_cache is not None and wf_cache.is_file():
+        try:
+            if wf_cache.stat().st_mtime >= wp.stat().st_mtime:
+                cached_wf = json.loads(wf_cache.read_text(encoding="utf-8"))
+                if isinstance(cached_wf, list) and cached_wf:
+                    return cached_wf
+        except Exception:
+            pass
+
     audio, sr = sf.read(wav_path, dtype="float32")
     if audio.ndim > 1:
         audio = audio[:, 0]
@@ -612,73 +623,69 @@ def compute_voice_waveform_frames(wav_path: str, fps: int = 30, n_bars: int = 16
         return []
 
     total_frames = max(1, int(np.ceil((total_samples / float(sr)) * fps)))
-    win_half = max(256, int(sr * 0.024))  # ~48ms Hann window around each frame
+    win_half = max(256, int(sr * 0.024))
+    win_len = 2 * win_half
+    half_bars_n = n_bars // 2
+    band_edges_hz = np.geomspace(95.0, 4200.0, half_bars_n + 1)
+    mirror_order = list(range(half_bars_n - 1, -1, -1)) + list(range(half_bars_n))
 
-    # Center-symmetric vocal frequency band edges (Hz): center bars = core F0/F1 voice energy, outer = harmonics
-    band_edges_hz = np.geomspace(95.0, 4200.0, (n_bars // 2) + 1)
-    mirror_order = list(range((n_bars // 2) - 1, -1, -1)) + list(range(n_bars // 2))
+    padded = np.pad(audio, (win_half, win_half), mode="constant")
+    hann = np.hanning(win_len).astype(np.float32)
+    freqs = np.fft.rfftfreq(win_len, d=1.0 / sr)
+    band_indices = [
+        np.where((freqs >= band_edges_hz[b_i]) & (freqs < band_edges_hz[b_i + 1]))[0]
+        if np.any((freqs >= band_edges_hz[b_i]) & (freqs < band_edges_hz[b_i + 1]))
+        else np.array([int(np.argmin(np.abs(freqs - 0.5 * (band_edges_hz[b_i] + band_edges_hz[b_i + 1]))))])
+        for b_i in range(half_bars_n)
+    ]
 
     raw_frames = np.zeros((total_frames, n_bars), dtype=np.float32)
     rms_track = np.zeros(total_frames, dtype=np.float32)
+    offsets = np.arange(win_len, dtype=np.int64)
+    batch_sz = 2048
 
-    for f_idx in range(total_frames):
-        center = int(((f_idx + 0.5) / float(fps)) * sr)
-        s0 = max(0, center - win_half)
-        s1 = min(total_samples, center + win_half)
-        seg = audio[s0:s1]
-        if len(seg) < 64:
+    for b0 in range(0, total_frames, batch_sz):
+        b1 = min(total_frames, b0 + batch_sz)
+        centers = np.clip(((np.arange(b0, b1, dtype=np.float64) + 0.5) / float(fps) * sr).astype(np.int64), 0, total_samples)
+        segs = padded[centers[:, None] + offsets[None, :]]
+        rms_b = np.sqrt(np.mean(segs * segs, axis=1))
+        rms_track[b0:b1] = rms_b
+        active_rel = np.where(rms_b >= 0.004)[0]
+        if len(active_rel) == 0:
             continue
-        rms = float(np.sqrt(np.mean(seg * seg)))
-        rms_track[f_idx] = rms
-        if rms < 0.004:
-            continue
+        spec = np.abs(np.fft.rfft(segs[active_rel] * hann, axis=1))
+        half_vals = np.empty((len(active_rel), half_bars_n), dtype=np.float32)
+        for b_i, idxs in enumerate(band_indices):
+            half_vals[:, b_i] = np.sqrt(np.mean(spec[:, idxs] ** 2, axis=1))
+        raw_frames[b0 + active_rel, :] = half_vals[:, mirror_order]
 
-        windowed = seg * np.hanning(len(seg))
-        spec = np.abs(np.fft.rfft(windowed))
-        freqs = np.fft.rfftfreq(len(seg), d=1.0 / sr)
-
-        half_bars = np.zeros(n_bars // 2, dtype=np.float32)
-        for b_i in range(n_bars // 2):
-            f_lo, f_hi = band_edges_hz[b_i], band_edges_hz[b_i + 1]
-            mask = (freqs >= f_lo) & (freqs < f_hi)
-            if np.any(mask):
-                half_bars[b_i] = float(np.sqrt(np.mean(spec[mask] ** 2)))
-            else:
-                idx_near = int(np.argmin(np.abs(freqs - 0.5 * (f_lo + f_hi))))
-                half_bars[b_i] = float(spec[idx_near])
-
-        raw_frames[f_idx, :] = half_bars[mirror_order]
-
-    # Normalize against 96th percentile of active speech frames so syllables pop dynamically
-    active_rms = rms_track[rms_track > 0.006]
-    rms_ref = float(np.percentile(active_rms, 95)) if len(active_rms) > 0 else 0.05
+    active_mask = rms_track > 0.006
+    rms_ref = float(np.percentile(rms_track[active_mask], 95)) if np.any(active_mask) else 0.05
     rms_norm = np.clip(rms_track / max(1e-4, rms_ref), 0.0, 1.0)
+    col_refs = np.percentile(raw_frames[active_mask], 95, axis=0) if np.any(active_mask) else np.ones(n_bars, dtype=np.float32)
+    band_norm = np.clip(raw_frames / np.maximum(1e-4, col_refs)[None, :], 0.0, 1.0)
+    raw_frames = np.where(
+        (rms_track > 0.0045)[:, None],
+        np.clip(0.38 * rms_norm[:, None] + 0.62 * band_norm, 0.0, 1.0),
+        0.0,
+    ).astype(np.float32)
 
-    for col in range(n_bars):
-        col_vals = raw_frames[:, col]
-        active_col = col_vals[rms_track > 0.006]
-        col_ref = float(np.percentile(active_col, 95)) if len(active_col) > 0 else 1.0
-        band_norm = np.clip(col_vals / max(1e-4, col_ref), 0.0, 1.0)
-        # Blend overall vocal envelope with per-band formant modulation
-        raw_frames[:, col] = np.where(
-            rms_track > 0.0045,
-            np.clip(0.38 * rms_norm + 0.62 * band_norm, 0.0, 1.0),
-            0.0,
-        )
-
-    # Temporal attack/release smoothing across frames for organic fluid motion
     smoothed = np.zeros_like(raw_frames)
-    for f_idx in range(total_frames):
-        if f_idx == 0:
-            smoothed[f_idx] = raw_frames[f_idx]
-        else:
-            cur = raw_frames[f_idx]
-            prev = smoothed[f_idx - 1]
-            # Fast attack (0.72), smooth decay (0.42)
-            alpha = np.where(cur >= prev, 0.72, 0.42)
-            smoothed[f_idx] = alpha * cur + (1.0 - alpha) * prev
+    smoothed[0] = raw_frames[0]
+    for f_idx in range(1, total_frames):
+        cur, prev = raw_frames[f_idx], smoothed[f_idx - 1]
+        alpha = np.where(cur >= prev, 0.72, 0.42)
+        smoothed[f_idx] = alpha * cur + (1.0 - alpha) * prev
 
-    return [[round(float(v), 3) for v in row] for row in smoothed]
+    out = np.round(smoothed, 3).tolist()
+    if wf_cache is not None:
+        try:
+            tmp_wf = wf_cache.with_suffix(".tmp.json")
+            tmp_wf.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
+            tmp_wf.replace(wf_cache)
+        except OSError:
+            pass
+    return out
 
 
 def compute_synthetic_waveform_frames(

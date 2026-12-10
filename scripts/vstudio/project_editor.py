@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config, stage_avatar_pack
-from .chapter_builders import build_chapters_dry_preview_mode
 from .config import sha256_str
 from .linter import lint_project
 from .project_discovery import (  # noqa: F401 - re-exported for cohesive API
@@ -28,7 +27,7 @@ from .project_discovery import (  # noqa: F401 - re-exported for cohesive API
     safe_slug_name,
     stage_single_media_ref,
 )
-from .studio_daemon import atomic_write_json, stage_preview_bundle
+from .studio_daemon import atomic_write_json
 from .text_norm import derive_display_text_from_tts, extract_clause_review_text, normalize_clause_entry
 
 
@@ -178,6 +177,7 @@ def fast_patch_preview_bundle(
     )[:12]
     bundle["bundleVersion"] = new_version
 
+    total_dur_sec = round(float(bundle["chapters"][0].get("globalTotalDurationSec") or 0.0), 3) if bundle["chapters"] else 0.0
     identity_meta = read_json_dict(paths["studioPropsPath"])
     identity_meta.update(
         {
@@ -188,16 +188,20 @@ def fast_patch_preview_bundle(
             "publicRoot": str(paths["publicRoot"]),
             "bundleVersion": new_version,
             "mode": bundle.get("mode", "preview"),
+            "totalDurationSec": total_dur_sec,
         }
     )
-    atomic_write_json(bundle_path, bundle)
-    atomic_write_json(paths["previewPropsPath"], bundle)
+    atomic_write_json(bundle_path, bundle, compact=True)
+    atomic_write_json(paths["previewPropsPath"], bundle, compact=True)
     atomic_write_json(paths["studioPropsPath"], identity_meta)
     return identity_meta
 
 
 def rebuild_dry_preview_bundle(proj: dict[str, Any], proj_dir: Path, out_dir: Path) -> dict[str, Any]:
     """Run synchronous (<200ms) dry-preview chapter build + bundle staging (zero TTS/GPU)."""
+    from .chapter_builders import build_chapters_dry_preview_mode
+    from .studio_daemon import stage_preview_bundle
+
     proj_copy = copy.deepcopy(proj)
     slug = str(proj_copy.get("slug") or "project")
     fps = int(proj_copy.get("fps") or 30)

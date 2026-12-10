@@ -43,12 +43,18 @@ export interface EditionSummary {
   updatedAt: number;
 }
 
+export interface HyperframesDirRef {
+  projectDir: string;
+  projectName: string;
+}
+
 export interface ProjectSummary {
   projectDir: string;
   projectName: string;
   folderName: string;
   defaultEditionId: string;
   editions: EditionSummary[];
+  hyperframesDirs?: HyperframesDirRef[];
   totalCacheBytes: number;
   renderCacheBytes?: number;
   previewCacheBytes?: number;
@@ -64,6 +70,54 @@ export interface LiveStudioEntry {
   projectDir: string;
   projectTitle: string;
   engine: string;
+}
+
+export interface HyperframesPreviewEntry {
+  pid: number;
+  port: number;
+  projectDir: string;
+  projectName: string;
+  parentProjectDir: string;
+  parentProjectName: string;
+  serverUrl: string;
+  studioUrl: string;
+  rssBytes: number;
+  nodeRssBytes: number;
+  chromeRssBytes: number;
+  processCount: number;
+  nodeProcessCount: number;
+  chromeProcessCount: number;
+  uptime: string;
+  version: string;
+  inRecentProjects: boolean;
+}
+
+export interface HyperframesStoppedEntry {
+  projectDir: string;
+  projectName: string;
+  parentProjectDir: string;
+  parentProjectName: string;
+  source: 'recent-project' | 'stopped-history' | string;
+  inRecentProjects: boolean;
+  updatedAt: number;
+}
+
+export interface HyperframesStatusResponse {
+  ok: boolean;
+  cliAvailable: boolean;
+  cliPath: string;
+  summary: {
+    runningCount: number;
+    totalProcessCount: number;
+    totalNodeProcessCount: number;
+    totalChromeProcessCount: number;
+    totalRssBytes: number;
+    totalNodeRssBytes: number;
+    totalChromeRssBytes: number;
+    stoppedCount: number;
+  };
+  running: HyperframesPreviewEntry[];
+  stopped: HyperframesStoppedEntry[];
 }
 
 export interface JobInfo {
@@ -97,6 +151,7 @@ export interface WorkspaceEnvironment {
   chromePath: string;
   chromeReady: boolean;
   mlxDaemonOnline: boolean;
+  mlxLoadedModels?: string[];
 }
 
 export interface WorkspaceStatusResponse {
@@ -290,6 +345,39 @@ export const workspaceApi = {
       method: 'POST',
       body: JSON.stringify(opts),
     }),
+  getHyperframes: () => apiJson<HyperframesStatusResponse>('/api/workspace/hyperframes'),
+  stopHyperframes: (opts: { all?: boolean; pid?: number; port?: number; projectDir?: string }) =>
+    apiJson<{
+      ok: boolean;
+      stopped: Array<{ pid: number; port: number; projectName: string; projectDir: string; reclaimedBytes: number }>;
+      reclaimedBytes: number;
+      status: HyperframesStatusResponse;
+    }>('/api/workspace/hyperframes/stop', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+  startHyperframes: (projectDir: string, openBrowser = false) =>
+    apiJson<{
+      ok: boolean;
+      started: {
+        pid: number;
+        port: number;
+        projectDir: string;
+        projectName: string;
+        serverUrl: string;
+        studioUrl: string;
+        reused: boolean;
+      };
+      status: HyperframesStatusResponse;
+    }>('/api/workspace/hyperframes/start', {
+      method: 'POST',
+      body: JSON.stringify({ projectDir, openBrowser }),
+    }),
+  openHyperframes: (opts: { port?: number; projectDir?: string }) =>
+    apiJson<{ ok: boolean; url: string; port: number }>('/api/workspace/hyperframes/open', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
   openProject: (path: string, editionId?: string, autoDryPreview = true) =>
     apiJson<{ ok: boolean; project: ProjectSummary; activeEdition: EditionSummary }>('/api/workspace/open', {
       method: 'POST',
@@ -314,6 +402,11 @@ export const workspaceApi = {
         body: JSON.stringify({ projectDir, mode }),
       }
     ),
+  unloadMlx: () =>
+    apiJson<{ ok: boolean; unloaded: string[]; environment?: WorkspaceEnvironment }>('/api/workspace/mlx/unload', {
+      method: 'POST',
+      body: '{}',
+    }),
 
   getEditorSource: () => apiJson<EditorSourceResponse>('/api/editor/source'),
   patchProject: (ops: PatchOp[], opts?: { label?: string; baseHash?: string; force?: boolean }) =>
@@ -342,12 +435,13 @@ export const workspaceApi = {
 
   listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),
   startJob: (payload: {
-    kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-4k60' | 'export-srt';
+    kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-4k30' | 'export-4k60' | 'export-srt';
     subtitles?: boolean;
     noAvatar?: boolean;
     noStoryboard?: boolean;
     noQaSheet?: boolean;
     forceRender?: boolean;
+    hardwareEncoding?: boolean;
   }) =>
     apiJson<{ ok: boolean; job?: JobInfo; instant?: boolean; srtPath?: string; zhSrtPath?: string }>('/api/jobs', {
       method: 'POST',

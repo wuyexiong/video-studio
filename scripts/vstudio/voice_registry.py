@@ -1,5 +1,7 @@
 """Multi-voice registry resolution, reference prompt fallback, server weight hot-swap, and RMS balancing."""
 
+from __future__ import annotations
+
 from contextlib import contextmanager
 import fcntl
 import json
@@ -10,7 +12,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-import numpy as np
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 from .config import (
     DEFAULT_VOICE_ID,
@@ -198,6 +203,8 @@ def ensure_voice_weights_on_server(vid: str, vcfg: dict) -> None:
 
 def normalize_clause_rms(wav_arr: np.ndarray, target_rms: float = 0.085) -> np.ndarray:
     """Balance per-clause active-speech RMS across different speaker models (e.g. male + female dialogue)."""
+    import numpy as np
+
     if len(wav_arr) == 0:
         return wav_arr
     active = wav_arr[np.abs(wav_arr) > 0.008]

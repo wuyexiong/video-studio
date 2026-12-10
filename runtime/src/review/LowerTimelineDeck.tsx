@@ -32,7 +32,7 @@ interface LowerTimelineDeckProps {
   onCopyToClipboard: (text: string) => void;
 }
 
-export const LowerTimelineDeck: React.FC<LowerTimelineDeckProps> = ({
+export const LowerTimelineDeck: React.FC<LowerTimelineDeckProps> = React.memo(({
   chapters,
   scenes,
   totalFrames,
@@ -255,4 +255,4 @@ export const LowerTimelineDeck: React.FC<LowerTimelineDeckProps> = ({
       </div>
     </div>
   );
-};
+});

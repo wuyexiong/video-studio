@@ -18,7 +18,6 @@ from pathlib import Path
 
 from .config import LOCAL_CONFIG, LSOF_BIN, NODE_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
 from .avatar import resolve_avatar_config, stage_avatar_pack
-from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
 
 
@@ -48,10 +47,11 @@ def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def atomic_write_json(target_path: Path, data: dict) -> None:
+def atomic_write_json(target_path: Path, data: dict, compact: bool = False) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_p = target_path.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")) if compact else json.dumps(data, ensure_ascii=False, indent=2)
+    tmp_p.write_text(raw, encoding="utf-8")
     tmp_p.replace(target_path)
 
 
@@ -284,6 +284,8 @@ def stage_preview_bundle(
       2. `<out_dir>/preview_<slug>_studio_props.json` (lightweight startup & `bundleVersion` hot-reload trigger)
       3. `<out_dir>/preview_<slug>_props.json` (full chapter+waveform bundle for tooling & inspection)
     """
+    from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
+
     public_root = resolve_project_public_root(proj_dir, out_dir, slug)
     preview_rel = resolve_preview_key(slug, proj_dir, public_root=public_root)
     preview_pub_dir = public_root / preview_rel
@@ -428,6 +430,7 @@ def stage_preview_bundle(
             sort_keys=True,
         )
     )[:12]
+    total_dur_sec = round(float(chapter_payloads[0].get("globalTotalDurationSec") or 0.0), 3) if chapter_payloads else 0.0
     identity_meta = {
         "slug": slug,
         "previewKey": preview_rel,
@@ -436,6 +439,7 @@ def stage_preview_bundle(
         "publicRoot": str(public_root),
         "bundleVersion": bundle_version,
         "mode": mode_name,
+        "totalDurationSec": total_dur_sec,
     }
     full_bundle = {
         **identity_meta,
@@ -451,9 +455,9 @@ def stage_preview_bundle(
     per_project_pub_json = preview_pub_dir / "preview_bundle.json"
     review_md_path = out_dir / f"{slug}_script_review.md"
 
-    # Write preview_bundle.json BEFORE bumping studio_props_path (bundleVersion) so 100ms watchFile sees ready bundle!
-    atomic_write_json(per_project_pub_json, full_bundle)
-    atomic_write_json(preview_props_path, full_bundle)
+    # Write compact preview_bundle.json BEFORE bumping studio_props_path (bundleVersion) so 100ms watchFile sees ready bundle!
+    atomic_write_json(per_project_pub_json, full_bundle, compact=True)
+    atomic_write_json(preview_props_path, full_bundle, compact=True)
     atomic_write_json(studio_props_path, identity_meta)
 
     # Gracefully prune superseded hashed WAV/MP4 copies (>180s old) AFTER updating bundle pointers

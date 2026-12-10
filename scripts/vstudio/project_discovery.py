@@ -21,6 +21,7 @@ from .schema_validator import (
     _LIST_KEYS,
     _NUMERIC_KEYS,
 )
+from .hyperframes_manager import discover_hyperframes_subdirs
 from .studio_daemon import resolve_preview_key
 
 
@@ -96,14 +97,70 @@ _DETAIL_BUDGET_KEYS = {
 }
 
 
+_FILE_SHA256_CACHE: dict[str, tuple[int, int, str]] = {}
+_BUNDLE_META_CACHE: dict[str, tuple[int, int, float, str]] = {}
+_BUNDLE_DUR_RE = re.compile(rb'"globalTotalDurationSec"\s*:\s*([0-9]+(?:\.[0-9]+)?)')
+_BUNDLE_MODE_RE = re.compile(rb'"mode"\s*:\s*"([^"]{1,32})"')
+
+
 def compute_file_sha256(path: Path) -> str:
     if not path.is_file():
+        return ""
+    try:
+        st = path.stat()
+        key = str(path)
+        cached = _FILE_SHA256_CACHE.get(key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+    except OSError:
         return ""
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if len(_FILE_SHA256_CACHE) > 256:
+        _FILE_SHA256_CACHE.clear()
+    _FILE_SHA256_CACHE[key] = (st.st_mtime_ns, st.st_size, digest)
+    return digest
+
+
+def _read_bundle_duration_fast(bundle_path: Path) -> tuple[float, str]:
+    """Read `(globalTotalDurationSec, mode)` from a multi-MB preview_bundle.json without full JSON deserialization."""
+    try:
+        st = bundle_path.stat()
+    except OSError:
+        return 0.0, ""
+    key = str(bundle_path)
+    cached = _BUNDLE_META_CACHE.get(key)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2], cached[3]
+
+    dur = 0.0
+    mode = ""
+    try:
+        with bundle_path.open("rb") as f:
+            head = f.read(65536)
+        m_mode = _BUNDLE_MODE_RE.search(head)
+        if m_mode:
+            mode = m_mode.group(1).decode("utf-8", errors="ignore")
+        m_dur = _BUNDLE_DUR_RE.search(head)
+        if m_dur:
+            dur = float(m_dur.group(1))
+        elif st.st_size > 65536:
+            with bundle_path.open("rb") as f:
+                f.seek(max(0, st.st_size - 65536))
+                tail = f.read(65536)
+            m_tail = _BUNDLE_DUR_RE.search(tail)
+            if m_tail:
+                dur = float(m_tail.group(1))
+    except OSError:
+        return 0.0, ""
+
+    if len(_BUNDLE_META_CACHE) > 64:
+        _BUNDLE_META_CACHE.clear()
+    _BUNDLE_META_CACHE[key] = (st.st_mtime_ns, st.st_size, dur, mode)
+    return dur, mode
 
 
 def safe_slug_name(slug: str) -> str:
@@ -441,14 +498,13 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
     bundle_path = paths["bundlePath"]
     has_preview_bundle = bundle_path.is_file()
     preview_mode = str(identity.get("mode") or ("preview" if has_preview_bundle else "none"))
-    duration_sec = 0.0
-    if has_preview_bundle:
-        bundle_obj = read_json_dict(bundle_path)
-        ch_list = bundle_obj.get("chapters") if isinstance(bundle_obj.get("chapters"), list) else []
-        if ch_list and isinstance(ch_list[0], dict):
-            duration_sec = float(ch_list[0].get("globalTotalDurationSec") or 0.0)
-        if not preview_mode or preview_mode == "none":
-            preview_mode = str(bundle_obj.get("mode") or "preview")
+    duration_sec = float(identity.get("totalDurationSec") or 0.0)
+    if has_preview_bundle and (duration_sec <= 0.0 or not preview_mode or preview_mode == "none"):
+        fast_dur, fast_mode = _read_bundle_duration_fast(bundle_path)
+        if duration_sec <= 0.0 and fast_dur > 0.0:
+            duration_sec = fast_dur
+        if (not preview_mode or preview_mode == "none") and fast_mode:
+            preview_mode = fast_mode
 
     notes_json = read_json_dict(out_dir / ".vstudio_cache" / f"review_notes_{safe_slug_name(slug)}.json")
     notes_map = notes_json.get("notes") if isinstance(notes_json.get("notes"), dict) else {}
@@ -590,6 +646,7 @@ def discover_project_dir(target_path: Path | str) -> dict[str, Any]:
         "folderName": proj_dir.name,
         "defaultEditionId": default_edition,
         "editions": editions,
+        "hyperframesDirs": discover_hyperframes_subdirs(proj_dir),
         "totalCacheBytes": sum(int(ed.get("cacheBytes") or 0) for ed in editions),
         "renderCacheBytes": sum(int(ed.get("renderCacheBytes") or 0) for ed in editions),
         "previewCacheBytes": sum(int(ed.get("previewCacheBytes") or 0) for ed in editions),

@@ -22,25 +22,24 @@ import {
 } from './timelineIndex';
 import { APP_STYLES } from './reviewStyles';
 import {
-  CLAUSE_TAGS,
-  ReviewSubModeToggle,
-  SCENE_TAGS,
   SPEED_OPTIONS,
   SUB_MODE_LS_KEY,
   SUB_MODE_OPTIONS,
   StoryboardContactView,
   loadInitialSubMode,
-  renderClauseDisplayText,
 } from './ReviewControls';
-import { WaveformScrubBar, type LoopRange } from './WaveformScrubBar';
+import { type LoopRange } from './WaveformScrubBar';
 import { DESKTOP_EXTRA_STYLES } from './desktopStyles';
 import { ProjectHub } from './ProjectHub';
 import { MicroEditPanel } from './MicroEditPanel';
 import { ExportModal, JobsDrawer, PreviewRebuildBanner } from './ExportAndJobsModal';
 import { ReviewTopbar } from './ReviewTopbar';
 import { LowerTimelineDeck } from './LowerTimelineDeck';
+import { ReviewScriptList } from './ReviewScriptList';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
-import { IconArrowLeft, IconCheck, IconCopy, IconEdit, IconPause, IconPlay, IconPlus, IconRepeat, IconSave, IconSkipBack, IconSkipForward, IconSliders, IconTerminal } from './Icons';
+import { IconArrowLeft, IconCheck, IconCopy, IconPause, IconPlay, IconPlus, IconRepeat, IconSave, IconSkipBack, IconSkipForward, IconSliders, IconTerminal } from './Icons';
+
+const COMBINED_STYLES = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}`;
 
 type ViewMode = 'full' | 'diff' | 'storyboard';
 type LowerDeckTab = 'timeline' | 'scene_detail';
@@ -98,6 +97,7 @@ export const ReviewApp: React.FC = () => {
   const notesInitializedRef = useRef<boolean>(false);
   const loopRangeRef = useRef<LoopRange | null>(null);
   const loopModeRef = useRef<LoopMode>('off');
+  const lastFrameCommitRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -261,9 +261,10 @@ export const ReviewApp: React.FC = () => {
     }
   }, [bundle?.slug, notes, approvedScenes]);
 
-  // Live hot-reload polling (/api/version every 1.5s)
+  // Live hot-reload polling (/api/version every 1.5s, automatically paused while window is hidden)
   useEffect(() => {
-    const timer = window.setInterval(async () => {
+    const checkVersion = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (wsMode && (showHub || !activeProject)) return;
       try {
         const res = await fetch('/api/version', { cache: 'no-store' });
@@ -282,8 +283,16 @@ export const ReviewApp: React.FC = () => {
       } catch {
         // ignore
       }
-    }, 1500);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(checkVersion, 1500);
+    const onVis = () => {
+      if (!document.hidden) void checkVersion();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [activeProject, fetchBundle, fetchEditorSource, showHub, wsMode]);
 
   // Derived timeline indices & real audio waveform samples
@@ -353,18 +362,28 @@ export const ReviewApp: React.FC = () => {
 
     const onFrameUpdate: CallbackListener<'frameupdate'> = (e) => {
       const f = e.detail.frame;
-      if (loopModeRef.current !== 'off' && loopRangeRef.current && player.isPlaying()) {
+      const playingNow = player.isPlaying();
+      if (loopModeRef.current !== 'off' && loopRangeRef.current && playingNow) {
         const lr = loopRangeRef.current;
         if (f >= lr.endFrame) {
           player.seekTo(lr.startFrame);
+          lastFrameCommitRef.current = performance.now();
           setCurrentFrame(lr.startFrame);
           return;
         }
       }
+      if (playingNow) {
+        const now = performance.now();
+        if (now - lastFrameCommitRef.current < 64) return;
+        lastFrameCommitRef.current = now;
+      }
       setCurrentFrame(f);
     };
     const onPlay: CallbackListener<'play'> = () => setIsPlaying(true);
-    const onPause: CallbackListener<'pause'> = () => setIsPlaying(false);
+    const onPause: CallbackListener<'pause'> = () => {
+      setIsPlaying(false);
+      setCurrentFrame(player.getCurrentFrame());
+    };
 
     player.addEventListener('frameupdate', onFrameUpdate);
     player.addEventListener('play', onPlay);
@@ -922,12 +941,32 @@ export const ReviewApp: React.FC = () => {
     return pairs;
   }, [activeScene, chapters]);
 
-  const combinedStyles = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}`;
+  const handleOpenHub = useCallback(() => setShowHub(true), [setShowHub]);
+  const handleSelectViewMode = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    if (mode === 'diff') setCurrentFrame(0);
+  }, []);
+  const handleToggleHud = useCallback(() => setPreviewHud((v) => !v), []);
+  const handleSelectSubMode = useCallback(
+    (mode: ReviewSubtitleMode) => selectReviewSubMode(mode, true),
+    [selectReviewSubMode]
+  );
+  const handleToggleJobs = useCallback(() => setShowJobsDrawer((v) => !v), [setShowJobsDrawer]);
+  const handleOpenExport = useCallback(() => setShowExportModal(true), [setShowExportModal]);
+  const handleToggleOpenBox = useCallback((key: string, focusInput = false) => {
+    setOpenBoxes((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (focusInput) {
+      window.setTimeout(() => {
+        const el = document.getElementById(`inp_${key}`) as HTMLInputElement | null;
+        if (el) el.focus();
+      }, 20);
+    }
+  }, []);
 
   if (wsMode && (!wsReady || showHub || !activeProject || !activeEdition)) {
     return (
       <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
-        <style>{combinedStyles}</style>
+        <style>{COMBINED_STYLES}</style>
         {!wsReady ? (
           <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
             正在启动 Video Studio 工作台…
@@ -952,7 +991,7 @@ export const ReviewApp: React.FC = () => {
   if (loadErr) {
     return (
       <>
-        <style>{combinedStyles}</style>
+        <style>{COMBINED_STYLES}</style>
         <div style={{ padding: 48, color: 'var(--coral-text)', fontFamily: '"SF Mono", Menlo, monospace', fontSize: 13 }}>
           Failed to load preview bundle: {loadErr}
           {wsMode && (
@@ -968,7 +1007,7 @@ export const ReviewApp: React.FC = () => {
   if (!bundle) {
     return (
       <>
-        <style>{combinedStyles}</style>
+        <style>{COMBINED_STYLES}</style>
         <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
           正在加载 Video Studio 审片台…
         </div>
@@ -985,7 +1024,7 @@ export const ReviewApp: React.FC = () => {
 
   return (
     <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
-      <style>{combinedStyles}</style>
+      <style>{COMBINED_STYLES}</style>
       <div className="rv-shell">
         <ReviewTopbar
           wsMode={wsMode}
@@ -1004,18 +1043,15 @@ export const ReviewApp: React.FC = () => {
           totalScenes={fullIndex.scenes.length}
           flaggedSceneCount={flaggedSceneCount}
           runningJobsCount={runningJobsCount}
-          onOpenHub={() => setShowHub(true)}
+          onOpenHub={handleOpenHub}
           onSwitchEdition={handleSwitchEdition}
-          onSelectViewMode={(mode) => {
-            setViewMode(mode);
-            if (mode === 'diff') setCurrentFrame(0);
-          }}
-          onToggleHud={() => setPreviewHud((v) => !v)}
-          onSelectSubMode={(mode) => selectReviewSubMode(mode, true)}
+          onSelectViewMode={handleSelectViewMode}
+          onToggleHud={handleToggleHud}
+          onSelectSubMode={handleSelectSubMode}
           onOpenProjectDir={handleOpenProjectDir}
           onOpenPublishGuide={handleOpenPublishGuide}
-          onToggleJobs={() => setShowJobsDrawer((v) => !v)}
-          onOpenExport={() => setShowExportModal(true)}
+          onToggleJobs={handleToggleJobs}
+          onOpenExport={handleOpenExport}
         />
 
         {/* Main Split Workspace */}
@@ -1278,224 +1314,23 @@ export const ReviewApp: React.FC = () => {
               </div>
             </div>
 
-            <div className="rv-list" ref={listScrollRef}>
-              {filteredChapters.length === 0 ? (
-                <div className="rv-empty-state">
-                  <span>当前筛选条件下没有匹配的台词或分镜</span>
-                  {hasAnyActiveFilter && (
-                    <button className="rv-btn" onClick={resetAllFilters}>
-                      重置筛选条件
-                    </button>
-                  )}
-                </div>
-              ) : (
-                filteredChapters.map(({ ch, visibleScenes }) => (
-                  <div key={ch.chapterIndex}>
-                    <div
-                      className="rv-ch-banner"
-                      onClick={() => seekFullAndPlay(ch.startFrame, true)}
-                      title="点击从本章开头开始播放"
-                    >
-                      <span className="rv-ch-name">
-                        Ch{String(ch.chapterIndex).padStart(2, '0')} · {ch.chapterTitle}
-                      </span>
-                      <span className="rv-ch-meta">
-                        {formatTimecode(ch.startSec)} · {ch.durationSec}s
-                      </span>
-                    </div>
-
-                    {visibleScenes.map(({ sc, clausesToRender, scHasNote, anyClNote, isOk }) => {
-                      const isScPlaying = activeScene?.key === sc.key;
-                      const scFb = notes[sc.key];
-                      const scOpen = Boolean(openBoxes[sc.key] || scHasNote);
-                      const scBase: Omit<ReviewNoteEntry, 'tags' | 'note'> = {
-                        key: sc.key,
-                        type: 'scene',
-                        chapterIndex: sc.chapterIndex,
-                        sceneId: sc.sceneId,
-                        primitive: sc.primitive,
-                        ts: formatTimecode(sc.globalStartSec),
-                        text: '',
-                      };
-
-                      return (
-                        <div
-                          key={sc.key}
-                          id={`row_${sc.key}`}
-                          className={`rv-scene-card ${isScPlaying ? 'playing-now' : ''} ${
-                            scHasNote || anyClNote ? 'has-note' : isOk ? 'approved' : ''
-                          }`}
-                        >
-                          <div className="rv-scene-head">
-                            <div
-                              className="rv-scene-left"
-                              onClick={() => seekFullAndPlay(sc.globalStartFrame, true)}
-                              title="点击跳播本幕"
-                            >
-                              <span className="rv-sc-num">#{String(sc.globalNum).padStart(2, '0')}</span>
-                              <span className="rv-sc-id">{sc.sceneId}</span>
-                              <span className="rv-sc-prim">{sc.primitive}</span>
-                              {sc.diffStatus !== 'unchanged' && (
-                                <span className="rv-sc-diff">
-                                  {sc.diffStatus === 'added' ? 'NEW' : 'DIFF'}
-                                </span>
-                              )}
-                              <span className="rv-sc-ts">
-                                {formatTimecode(sc.globalStartSec)} ({sc.durationSec}s)
-                              </span>
-                            </div>
-                            <div className="rv-sc-btns">
-                              <button
-                                className={`rv-mini ${isOk ? 'ok-solid' : 'ok'}`}
-                                onClick={() => toggleSceneApproval(sc.sceneId)}
-                                title="标记本幕验收通过"
-                              >
-                                <IconCheck size={11} /> {isOk ? '已通过' : '通过'}
-                              </button>
-                              <button
-                                className="rv-mini"
-                                onClick={() => copyToClipboard(formatSingleLocator(sc))}
-                                title="复制本幕定位"
-                              >
-                                <IconCopy size={11} />
-                              </button>
-                              <button
-                                className={`rv-mini ${scHasNote ? 'active' : ''}`}
-                                onClick={() =>
-                                  setOpenBoxes((prev) => ({ ...prev, [sc.key]: !prev[sc.key] }))
-                                }
-                              >
-                                {scHasNote ? <><IconEdit size={11} /> 已标</> : <><IconPlus size={11} /> 画面</>}
-                              </button>
-                            </div>
-                          </div>
-
-                          {scOpen && (
-                            <div className="rv-note-editor">
-                              <div className="rv-chip-row">
-                                {SCENE_TAGS.map((tag) => (
-                                  <button
-                                    key={tag}
-                                    className={`rv-chip ${scFb?.tags.includes(tag) ? 'selected' : ''}`}
-                                    onClick={() => toggleTagOnItem(sc.key, scBase, tag)}
-                                  >
-                                    {tag}
-                                  </button>
-                                ))}
-                              </div>
-                              <input
-                                id={`inp_${sc.key}`}
-                                className="rv-input"
-                                type="text"
-                                value={scFb?.note || ''}
-                                placeholder="输入这一幕的画面/原语调整意见（如：换 flow_3node / 标题精简）..."
-                                onChange={(e) => updateNoteText(sc.key, scBase, e.target.value)}
-                              />
-                            </div>
-                          )}
-
-                          <div>
-                            {clausesToRender.map((cl) => {
-                              const isClPlaying = activeClause?.key === cl.key;
-                              const clFb = notes[cl.key];
-                              const clHasNote = Boolean(clFb);
-                              const clOpen = Boolean(openBoxes[cl.key] || clHasNote);
-                              const clBase: Omit<ReviewNoteEntry, 'tags' | 'note'> = {
-                                key: cl.key,
-                                type: 'clause',
-                                chapterIndex: sc.chapterIndex,
-                                sceneId: sc.sceneId,
-                                clauseIdx: cl.clauseIdx1,
-                                ts: formatTimecode(cl.globalStartSec),
-                                text: cl.displayText,
-                                ttsText: cl.ttsText,
-                              };
-
-                              return (
-                                <div
-                                  key={cl.key}
-                                  id={`row_${cl.key}`}
-                                  className={`rv-clause-row ${isClPlaying ? 'playing-now' : ''} ${
-                                    clHasNote ? 'has-note' : ''
-                                  }`}
-                                >
-                                  <div className="rv-cl-top">
-                                    <div
-                                      className="rv-cl-main"
-                                      onClick={() => seekFullAndPlay(cl.globalStartFrame, true)}
-                                      title="点击句子直接跳到该帧播放"
-                                    >
-                                      <div className="rv-cl-line">
-                                        <span className="rv-cl-idx">句#{cl.clauseIdx1}</span>
-                                        <span className="rv-cl-ts">{formatTimecode(cl.globalStartSec)}</span>
-                                        <span className="rv-cl-text">
-                                          {renderClauseDisplayText(cl.displayText, englishOnly)}
-                                        </span>
-                                      </div>
-                                      {cl.reviewText && (
-                                        <div className="rv-cl-zh">中 · {cl.reviewText}</div>
-                                      )}
-                                      {cl.hasTtsDiff && (
-                                        <div className="rv-cl-tts">TTS · {cl.ttsText}</div>
-                                      )}
-                                    </div>
-                                    <div className="rv-cl-acts">
-                                      <button
-                                        className="rv-mini"
-                                        onClick={() => copyToClipboard(formatSingleLocator(sc, cl))}
-                                        title="一键复制本句定位"
-                                      >
-                                        <IconCopy size={11} />
-                                      </button>
-                                      <button
-                                        className={`rv-mini ${clHasNote ? 'active' : ''}`}
-                                        onClick={() => {
-                                          setOpenBoxes((prev) => ({ ...prev, [cl.key]: !prev[cl.key] }));
-                                          window.setTimeout(() => {
-                                            const el = document.getElementById(`inp_${cl.key}`) as HTMLInputElement | null;
-                                            if (el) el.focus();
-                                          }, 20);
-                                        }}
-                                      >
-                                        {clHasNote ? <IconEdit size={11} /> : <><IconPlus size={11} /> 改</>}
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {clOpen && (
-                                    <div className="rv-note-editor" style={{ borderRadius: 6, border: '1px solid var(--border-strong)' }}>
-                                      <div className="rv-chip-row">
-                                        {CLAUSE_TAGS.map((tag) => (
-                                          <button
-                                            key={tag}
-                                            className={`rv-chip ${clFb?.tags.includes(tag) ? 'selected' : ''}`}
-                                            onClick={() => toggleTagOnItem(cl.key, clBase, tag)}
-                                          >
-                                            {tag}
-                                          </button>
-                                        ))}
-                                      </div>
-                                      <input
-                                        id={`inp_${cl.key}`}
-                                        className="rv-input"
-                                        type="text"
-                                        value={clFb?.note || ''}
-                                        placeholder="输入本句调整意见（如：改成「xxx」/ 英文读清楚点 / 停顿加到 600ms）..."
-                                        onChange={(e) => updateNoteText(cl.key, clBase, e.target.value)}
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))
-              )}
-            </div>
+            <ReviewScriptList
+              listScrollRef={listScrollRef}
+              filteredChapters={filteredChapters}
+              hasAnyActiveFilter={hasAnyActiveFilter}
+              activeSceneKey={activeScene?.key}
+              activeClauseKey={activeClause?.key}
+              englishOnly={englishOnly}
+              notes={notes}
+              openBoxes={openBoxes}
+              onResetFilters={resetAllFilters}
+              onSeekFullAndPlay={seekFullAndPlay}
+              onToggleSceneApproval={toggleSceneApproval}
+              onCopyToClipboard={copyToClipboard}
+              onToggleOpenBox={handleToggleOpenBox}
+              onToggleTag={toggleTagOnItem}
+              onUpdateNoteText={updateNoteText}
+            />
 
             {/* Sticky Bottom Feedback Basket */}
             <div className="rv-basket">

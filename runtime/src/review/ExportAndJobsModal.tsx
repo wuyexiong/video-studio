@@ -4,6 +4,7 @@ import {
   getDesktopBridge,
   workspaceApi,
   type EditionSummary,
+  type HyperframesStatusResponse,
   type JobInfo,
   type ProjectSummary,
 } from './desktopBridge';
@@ -28,15 +29,16 @@ interface ExportModalProps {
   onToast: (msg: string) => void;
 }
 
-type ExportPreset = 'export-4k60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
+type ExportPreset = 'export-4k30' | 'export-4k60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
 
 export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJobStarted, onToast }) => {
   const desktop = getDesktopBridge();
-  const [preset, setPreset] = useState<ExportPreset>('export-4k60');
+  const [preset, setPreset] = useState<ExportPreset>('export-4k30');
   const [subtitlesOpt, setSubtitlesOpt] = useState<'default' | 'on' | 'off'>('default');
   const [noAvatar, setNoAvatar] = useState(false);
   const [noQaSheet, setNoQaSheet] = useState(false);
   const [forceRender, setForceRender] = useState(false);
+  const [hardwareEncoding, setHardwareEncoding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
 
@@ -49,6 +51,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
         noAvatar,
         noQaSheet,
         forceRender,
+        hardwareEncoding,
       };
       if (subtitlesOpt === 'on') payload.subtitles = true;
       else if (subtitlesOpt === 'off') payload.subtitles = false;
@@ -75,11 +78,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
 
   const presets: Array<{ id: ExportPreset; icon: React.ReactNode; title: string; desc: string; tag: string }> = [
     {
+      id: 'export-4k30',
+      icon: <IconFilm size={14} />,
+      title: '4K30 终版母带 MP4 + SRT',
+      desc: '3840×2160 · 30fps · CRF 17 · 画质一致、导出耗时直降 50%',
+      tag: '推荐',
+    },
+    {
       id: 'export-4k60',
       icon: <IconFilm size={14} />,
-      title: '4K60 终版母带 MP4 + SRT',
-      desc: '3840×2160 · 60fps · CRF 17 · veryfast · 100% 复用缓存',
-      tag: '推荐',
+      title: '4K60 高帧母带 MP4 + SRT',
+      desc: '3840×2160 · 60fps · CRF 17 · 超顺滑动态（渲染耗时翻倍）',
+      tag: '60fps',
     },
     {
       id: 'export-1080p',
@@ -111,7 +121,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
     },
   ];
 
-  const isVideoExport = preset === 'export-4k60' || preset === 'export-1080p';
+  const isVideoExport = preset === 'export-4k30' || preset === 'export-4k60' || preset === 'export-1080p';
 
   return (
     <div className="vs-modal-backdrop" onClick={onClose}>
@@ -168,6 +178,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
               </label>
               {isVideoExport && (
                 <>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={hardwareEncoding} onChange={(e) => setHardwareEncoding(e.target.checked)} />
+                    启用 Apple 硬件编码（--hardware-encoding，释放 CPU 给多核渲染）
+                  </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
                     <input type="checkbox" checked={noQaSheet} onChange={(e) => setNoQaSheet(e.target.checked)} />
                     跳过导出后 2×3 QA 抽帧图（--no-qa-sheet）
@@ -531,6 +545,106 @@ export const RemoveRecentModal: React.FC<RemoveRecentModalProps> = ({ project, o
             disabled={removing}
           >
             {removing ? '移出中…' : '确认移出'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface StopAllHyperframesModalProps {
+  summary: HyperframesStatusResponse['summary'];
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}
+
+export const StopAllHyperframesModal: React.FC<StopAllHyperframesModalProps> = ({
+  summary,
+  onClose,
+  onConfirm,
+}) => {
+  const [stopping, setStopping] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !stopping) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [stopping, onClose]);
+
+  const handleConfirm = async () => {
+    setStopping(true);
+    try {
+      await onConfirm();
+      onClose();
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  return (
+    <div className="vs-modal-backdrop" onClick={() => !stopping && onClose()}>
+      <div className="vs-modal" style={{ width: 'min(500px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="vs-modal-hdr">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <IconStop size={12} />
+            停止全部 HyperFrames Preview ({summary.runningCount})
+          </span>
+          <button className="rv-mini" onClick={onClose} disabled={stopping}>
+            <IconX size={12} />
+          </button>
+        </div>
+
+        <div className="vs-modal-body">
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF', lineHeight: 1.45 }}>
+            确定要关闭当前全部 {summary.runningCount} 个 HyperFrames Preview 后台服务吗？
+          </div>
+          <div
+            style={{
+              background: '#050505',
+              border: '1px solid #1E1E1E',
+              borderRadius: 6,
+              padding: '9px 11px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              fontSize: 11.5,
+              fontFamily: '"SF Mono", Menlo, monospace',
+              color: '#CCCCCC',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ color: '#888888' }}>预计释放内存</span>
+              <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatBytes(summary.totalRssBytes)}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ color: '#888888' }}>待终止进程树</span>
+              <span>
+                共 {summary.totalProcessCount} 进程（{summary.totalNodeProcessCount} Node
+                {summary.totalChromeProcessCount > 0 ? ` + ${summary.totalChromeProcessCount} Headless Chrome` : ''}）
+              </span>
+            </div>
+          </div>
+          <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.5 }}>
+            仅关闭常驻预览服务与子监控进程，不删除磁盘上的任何 HyperFrames 源码、素材或成片；后续需要优化视频开场第一幕时，可随时在工程主页一键重新启动。
+          </div>
+        </div>
+
+        <div
+          className="vs-modal-footer"
+          style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}
+        >
+          <button className="rv-btn" onClick={onClose} disabled={stopping}>
+            取消
+          </button>
+          <button
+            className="rv-btn coral"
+            style={{ padding: '6px 14px' }}
+            onClick={handleConfirm}
+            disabled={stopping}
+          >
+            {stopping ? '正在关闭…' : `确认停止全部 (${summary.runningCount})`}
           </button>
         </div>
       </div>

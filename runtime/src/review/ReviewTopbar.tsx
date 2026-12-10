@@ -44,7 +44,7 @@ interface ReviewTopbarProps {
   onOpenExport: () => void;
 }
 
-export const ReviewTopbar: React.FC<ReviewTopbarProps> = ({
+export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   wsMode,
   projectTitle,
   slug,
@@ -211,4 +211,4 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = ({
       </div>
     </header>
   );
-};
+});

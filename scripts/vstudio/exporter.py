@@ -1,7 +1,6 @@
 """Remotion render CLI builder, persistent bundle cache, parallel capture scheduler, and CLI entrypoint."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -20,7 +19,8 @@ except ImportError:  # pragma: no cover - Windows fallback
 from .config import CHROME_PATH, FFMPEG, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, sha256_str
 from .avatar import resolve_avatar_config, stage_avatar_pack
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
-from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon
+from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
+from .render_planner import execute_render_tasks, plan_render_tasks
 from .linter import describe_primitives, lint_project
 from .chapter_builders import (
     _ffmpeg_concat_escape,
@@ -320,6 +320,7 @@ def build_remotion_render_cmd(
     use_prebuilt_bundle: bool = False,
     x264_preset: str | None = DEFAULT_X264_PRESET,
     muted: bool = False,
+    frame_range: tuple[int, int] | None = None,
 ) -> list[str]:
     """
     Build Remotion chapter render CLI arguments.
@@ -342,6 +343,8 @@ def build_remotion_render_cmd(
         "--codec=h264",
         "--pixel-format=yuv420p",
     ])
+    if frame_range is not None:
+        cmd.append(f"--frames={int(frame_range[0])}-{int(frame_range[1])}")
     if muted:
         cmd.append("--muted")
     if not verbose_render:
@@ -706,16 +709,26 @@ def main():
                 }
             )
 
-        num_to_render = sum(1 for item in chapter_jobs if item["needs_render"])
-        parallel_workers, effective_concurrency = resolve_chapter_render_plan(
-            num_to_render=num_to_render,
+        jobs_to_render = [job for job in chapter_jobs if job["needs_render"]]
+        for job in chapter_jobs:
+            if not job["needs_render"]:
+                print(f"[Cache Hit {job['spec_tag']}] Chapter {job['c_num']}/{total_ch} unchanged -> skipping render!")
+
+        render_tasks, parallel_workers, effective_concurrency = plan_render_tasks(
+            jobs_to_render=jobs_to_render,
+            fps=fps,
             render_scale=render_scale,
+            hardware_encoding=args.hardware_encoding,
             explicit_concurrency=args.concurrency,
             explicit_parallel_chapters=args.parallel_chapters,
         )
         render_entry = "src/index.ts"
         use_prebuilt_bundle = False
-        if num_to_render >= 1:
+        if render_tasks:
+            # Release idle MLX GPU/Unified memory (~3.3 GB) before heavy headless-Chrome rendering
+            unloaded_mlx = unload_mlx_audio_daemon_models()
+            if unloaded_mlx:
+                print(f"[Memory] Unloaded idle MLX models before export render: {', '.join(unloaded_mlx)}")
             cached_bundle = ensure_cached_remotion_bundle(
                 runtime_src_hash=runtime_src_hash,
                 verbose_render=args.verbose_render,
@@ -724,22 +737,24 @@ def main():
             render_entry = str(export_bundle_dir)
             use_prebuilt_bundle = True
 
-        def _render_single_chapter_job(job: dict) -> None:
-            c_num = job["c_num"]
+        def _render_single_task(task: dict, out_p: Path) -> None:
+            job = task["job"]
+            c_num = task["c_num"]
             ch = job["ch"]
-            chap_mp4 = job["chap_mp4"]
-            props_file = job["props_file"]
+            f_range = task["frame_range"]
+            chunk_tag = f" [part {task['chunk_idx'] + 1}/{task['chunk_count']} f{f_range[0]}-{f_range[1]}]" if f_range else ""
             res_desc = "3840x2160 4K" if render_scale == 2 else "1920x1080"
+            enc_desc = "VideoToolbox HW" if args.hardware_encoding else args.x264_preset
             print(
-                f"[Render {res_desc} @ {fps}fps | workers={parallel_workers} x c={effective_concurrency} | {args.x264_preset}] "
-                f"Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s)..."
+                f"[Render {res_desc} @ {fps}fps | workers={parallel_workers} x c={effective_concurrency} | {enc_desc}] "
+                f"Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s){chunk_tag}..."
             )
             render_cmd = build_remotion_render_cmd(
                 remotion_bin=REMOTION_BIN,
                 comp_id=comp_id,
-                chap_mp4=chap_mp4,
+                chap_mp4=out_p,
                 export_pub_root=export_pub_root,
-                props_file=props_file,
+                props_file=job["props_file"],
                 chrome_path=CHROME_PATH,
                 render_scale=render_scale,
                 crf=args.crf,
@@ -750,22 +765,19 @@ def main():
                 use_prebuilt_bundle=use_prebuilt_bundle,
                 x264_preset=args.x264_preset,
                 muted=render_muted,
+                frame_range=f_range,
             )
             subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
 
-        jobs_to_render = [job for job in chapter_jobs if job["needs_render"]]
-        for job in chapter_jobs:
-            if not job["needs_render"]:
-                print(f"[Cache Hit {job['spec_tag']}] Chapter {job['c_num']}/{total_ch} unchanged -> skipping render!")
-
-        if parallel_workers > 1 and len(jobs_to_render) >= 2:
-            with ThreadPoolExecutor(max_workers=parallel_workers, thread_name_prefix="vstudio-render") as render_pool:
-                futs = [render_pool.submit(_render_single_chapter_job, job) for job in jobs_to_render]
-                for fut in futs:
-                    fut.result()
-        else:
-            for job in jobs_to_render:
-                _render_single_chapter_job(job)
+        execute_render_tasks(
+            jobs_to_render=jobs_to_render,
+            render_tasks=render_tasks,
+            parallel_workers=parallel_workers,
+            slug=slug,
+            cache_dir=cache_dir,
+            ffmpeg_bin=FFMPEG,
+            run_task_fn=_render_single_task,
+        )
 
         chap_mp4s = [job["chap_mp4"] for job in chapter_jobs]
 

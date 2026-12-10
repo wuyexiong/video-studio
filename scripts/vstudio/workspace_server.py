@@ -19,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .chapter_builders import export_review_srt, export_srt
 from .config import RUNTIME_DIR, SKILL_ROOT
+from .hyperframes_manager import build_hyperframes_status, handle_hyperframes_post
 from .linter import lint_project
+from .mlx_audio_daemon import unload_mlx_audio_daemon_models
 from .project_editor import (
     EditHistoryStore,
     apply_project_patch,
@@ -43,7 +44,7 @@ from .studio_daemon import (
     ensure_review_app_built,
     list_active_studios,
 )
-from .workspace_jobs import JobManager, JobRecord, WorkspaceState  # noqa: F401
+from .workspace_jobs import JobManager, JobRecord, WorkspaceState, build_job_command  # noqa: F401
 
 
 _MAX_API_BODY_BYTES = 20 * 1024 * 1024
@@ -240,7 +241,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _resolve_active_public_file(self, rel_path: str) -> Path | None:
-        ctx = self.state.active_paths()
+        ctx = self.state.active_fast_paths()
         if not ctx:
             return None
         public_root: Path = ctx["publicRoot"]
@@ -251,7 +252,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         return cand if cand.is_relative_to(public_root) else None
 
     def _resolve_active_project_file(self, rel_path: str) -> Path | None:
-        ctx = self.state.active_paths()
+        ctx = self.state.active_fast_paths()
         if not ctx:
             return None
         proj_dir: Path = ctx["projDir"].resolve()
@@ -277,7 +278,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         req_path, qs = parsed.path or "/", urllib.parse.parse_qs(parsed.query)
 
         if req_path in ("/", "/index.html"):
-            ctx = self.state.active_paths()
+            ctx = self.state.active_fast_paths()
             title = f"{ctx['edition']['title']} · Video Studio" if ctx else "Video Studio"
             self._send_bytes(build_workspace_index_html(self.state.app_hash(), title).encode("utf-8"), "text/html; charset=utf-8", head_only=head_only)
             return
@@ -308,6 +309,10 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 studios = []
             self._send_json({"ok": True, "studios": studios}, head_only=head_only)
+            return
+
+        if req_path == "/api/workspace/hyperframes":
+            self._send_json(build_hyperframes_status(recent_project_dirs=self.state.list_recent_project_dirs(), history_dirs=self.state.list_hyperframes_history()), head_only=head_only)
             return
 
         if req_path == "/api/workspace/thumb":
@@ -352,7 +357,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "job": rec.to_dict(include_logs=True)}, head_only=head_only)
             return
 
-        ctx = self.state.active_paths()
+        ctx = self.state.active_fast_paths()
 
         if req_path == "/api/version":
             if not ctx:
@@ -585,6 +590,11 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "stoppedPorts": stopped_ports, "remaining": list_active_studios()})
             return
 
+        if req_path.startswith("/api/workspace/hyperframes/"):
+            status_code, body = handle_hyperframes_post(req_path, payload, self.state)
+            self._send_json(body, status=status_code)
+            return
+
         if req_path == "/api/workspace/cache/clean":
             p_str = str(payload.get("projectDir") or "").strip()
             if not p_str:
@@ -604,7 +614,12 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json(res)
             return
 
-        ctx = self.state.active_paths()
+        if req_path == "/api/workspace/mlx/unload":
+            unloaded = unload_mlx_audio_daemon_models()
+            self._send_json({"ok": True, "unloaded": unloaded, "environment": self.state.environment_info()})
+            return
+
+        ctx = self.state.active_fast_paths()
         if not ctx:
             self._send_json({"ok": False, "error": "No active project open"}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -710,6 +725,8 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         edition_id = ctx["edition"]["editionId"]
 
         if kind == "export-srt":
+            from .chapter_builders import export_review_srt, export_srt
+
             chapters = _read_json_safe(ctx["bundlePath"]).get("chapters") or []
             if not chapters:
                 self._send_json({"ok": False, "error": "No staged timeline available to export SRT"}, status=HTTPStatus.BAD_REQUEST)
@@ -721,24 +738,10 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "instant": True, "srtPath": str(srt_p), "zhSrtPath": str(rev_p) if rev_p else ""})
             return
 
-        base_cmd = [sys.executable, str(SKILL_ROOT / "scripts" / "build_video.py"), "--project", str(proj_file), "--out-dir", str(out_dir)]
-        expected_out = ""
-        if kind == "dry-preview":
-            label, cmd = f"无声排版预览 · {slug}", [*base_cmd, "--dry-preview", "--no-studio", "--no-open"]
-            if payload.get("noStoryboard"):
-                cmd.append("--no-storyboard")
-        elif kind == "preview":
-            label, cmd = f"增量配音与录屏预览 · {slug}", [*base_cmd, "--preview", "--no-studio", "--no-open"]
-            if payload.get("noStoryboard"):
-                cmd.append("--no-storyboard")
-        elif kind == "export-1080p":
-            label, expected_out = f"导出 1080p30 快速成片 · {slug}", str(out_dir / f"{slug}_16x9.mp4")
-            cmd = [*base_cmd, "--export", "--resolution", "1080p", "--fps", "30", "--crf", "20", "--x264-preset", "veryfast"]
-        elif kind == "export-4k60":
-            label, expected_out = f"导出 4K60 终版母带 · {slug}", str(out_dir / f"{slug}_4k60.mp4")
-            cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "60", "--crf", "17", "--x264-preset", "veryfast"]
-        else:
-            self._send_json({"ok": False, "error": f"Unknown job kind: {kind!r}"}, status=HTTPStatus.BAD_REQUEST)
+        try:
+            label, cmd, expected_out = build_job_command(kind, proj_file, out_dir, slug, payload)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
 
         running_same = self.state.jobs.find_running_job_for(str(proj_dir), edition_id)
@@ -748,17 +751,6 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 status=HTTPStatus.CONFLICT,
             )
             return
-
-        if payload.get("subtitles") is True:
-            cmd.append("--subtitles")
-        elif payload.get("subtitles") is False:
-            cmd.append("--no-subtitles")
-        if payload.get("noAvatar") is True:
-            cmd.append("--no-avatar")
-        if payload.get("noQaSheet") is True:
-            cmd.append("--no-qa-sheet")
-        if payload.get("forceRender") is True:
-            cmd.append("--force-render")
 
         rec = self.state.jobs.start_subprocess_job(kind, label, str(proj_dir), edition_id, slug, str(out_dir), cmd, cwd=proj_dir, expected_output=expected_out)
         self._send_json({"ok": True, "job": rec.to_dict(include_logs=False)})

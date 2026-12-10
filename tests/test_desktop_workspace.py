@@ -504,6 +504,233 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         url_txt = (self.en_out / "preview_url.txt").read_text(encoding="utf-8").strip()
         self.assertTrue(url_txt.startswith("vstudio://open?"))
 
+    def test_p0_lazy_imports_fast_paths_compact_bundle_and_export_4k30_hw(self) -> None:
+        import subprocess
+        from unittest import mock
+        from vstudio import workspace_jobs as wj
+
+        # 1. Importing vstudio.workspace_server in a fresh interpreter must NOT eagerly load numpy or scipy
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.path.insert(0, 'scripts'); import vstudio.workspace_server; "
+                "print(int('numpy' in sys.modules), int('scipy' in sys.modules))",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(probe.stdout.strip(), "0 0", "workspace_server must stay free of eager numpy/scipy imports")
+
+        # 2. Dry-preview bundle is written compactly and studio_props persists totalDurationSec
+        raw_zh = json.loads(self.zh_file.read_text(encoding="utf-8"))
+        meta = pe.rebuild_dry_preview_bundle(raw_zh, self.proj_dir, self.zh_out)
+        self.assertGreater(float(meta.get("totalDurationSec") or 0.0), 0.0)
+        paths = pe.resolve_preview_paths(self.proj_dir, self.zh_out, raw_zh["slug"])
+        bundle_txt = paths["bundlePath"].read_text(encoding="utf-8")
+        self.assertNotIn("\n  ", bundle_txt, "preview_bundle.json should be compact JSON (no indent=2 bloat)")
+
+        # inspect_edition must NOT parse preview_bundle.json when totalDurationSec is in studio_props
+        orig_read_json = pd.read_json_dict
+
+        def _forbid_bundle_parse(p: Path):
+            if p.name == "preview_bundle.json":
+                raise AssertionError("inspect_edition should not parse multi-MB preview_bundle.json")
+            return orig_read_json(p)
+
+        with mock.patch.object(pd, "read_json_dict", side_effect=_forbid_bundle_parse):
+            ed = pd.inspect_edition(self.proj_dir, self.zh_file)
+        self.assertGreater(ed["durationSec"], 0.0)
+
+        # 3. WorkspaceState.active_fast_paths skips discover_project_dir and os.walk completely
+        dist_dir = Path(self.tmp.name) / "dist_fast"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        st = ws.WorkspaceState(dist_dir=dist_dir, state_path=Path(self.tmp.name) / "state_fast.json")
+        st.open_project(self.proj_dir, edition_id="zh", auto_dry_preview=True)
+        with mock.patch.object(wj, "discover_project_dir", side_effect=AssertionError("fast path must not call discover_project_dir")):
+            fast = st.active_fast_paths()
+        self.assertIsNotNone(fast)
+        assert fast is not None
+        self.assertEqual(fast["slug"], raw_zh["slug"])
+
+        # 4. build_job_command supports export-4k30 + --hardware-encoding
+        lbl_4k30, cmd_4k30, out_4k30 = wj.build_job_command(
+            "export-4k30", self.zh_file, self.zh_out, raw_zh["slug"], {"hardwareEncoding": True}
+        )
+        self.assertIn("4K30", lbl_4k30)
+        self.assertTrue(out_4k30.endswith("_4k_30fps.mp4"))
+        self.assertIn("--resolution", cmd_4k30)
+        self.assertIn("4k", cmd_4k30)
+        self.assertIn("30", cmd_4k30)
+        self.assertIn("--hardware-encoding", cmd_4k30)
+
+    def test_hyperframes_preview_detect_stop_start_and_http_api(self) -> None:
+        from unittest import mock
+        from vstudio import hyperframes_manager as hfm
+
+        # 1. Command classification: match long-running preview servers only, exclude one-shot queries & children
+        self.assertTrue(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node /opt/node/bin/hyperframes preview --foreground --no-open --force-new"))
+        self.assertTrue(hfm.is_hyperframes_preview_server_command("hyperframes preview hf_ch1_s1 --port 3340"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node /opt/node/bin/hyperframes preview --list --json"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node /opt/node/bin/hyperframes preview --stop"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node /opt/node/bin/hyperframes preview --kill-all"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node /opt/node/bin/hyperframes preview ./hf_intro --background --no-open --json"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/opt/node/bin/node -e const held = new Map()"))
+        self.assertFalse(hfm.is_hyperframes_preview_server_command("/cache/chrome-headless-shell --hyperframes-owned-browser"))
+
+        # 2. Discover HyperFrames subdirs inside a Video Studio project (ignore assets/ & dotfiles)
+        hf_en = self.proj_dir / "hf_ch1_s1_en"
+        hf_zh = self.proj_dir / "hf_ch1_s1_zh"
+        hf_other = Path(self.tmp.name) / "older_proj" / "hf_intro"
+        for d in (hf_en, hf_zh, hf_other):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "hyperframes.json").write_text('{"name":"demo"}\n', encoding="utf-8")
+        (self.proj_dir / "assets").mkdir(exist_ok=True)
+        (self.proj_dir / ".hidden_hf").mkdir(exist_ok=True)
+        (self.proj_dir / ".hidden_hf" / "hyperframes.json").write_text("{}\n", encoding="utf-8")
+
+        proj_info = pe.discover_project_dir(self.proj_dir)
+        hf_names = [d["projectName"] for d in proj_info["hyperframesDirs"]]
+        self.assertEqual(hf_names, ["hf_ch1_s1_en", "hf_ch1_s1_zh"])
+
+        # 3. Process-tree RSS aggregation (Node root + watchdog monitor + 4 Chrome headless descendants)
+        previews_dir = Path(self.tmp.name) / "hf_previews"
+        previews_dir.mkdir(parents=True, exist_ok=True)
+        sess_file = hfm.preview_session_file_for_dir(hf_en, previews_dir=previews_dir)
+        sess_file.write_text(json.dumps({"pid": 41000, "port": 3010, "projectDir": str(hf_en.resolve())}), encoding="utf-8")
+        sess_file.with_suffix(".port").write_text("3010\n", encoding="utf-8")
+
+        fake_procs = {
+            41000: {"pid": 41000, "ppid": 1, "pgid": 41000, "rssBytes": 60 * 1024 * 1024, "uptime": "02:10:00", "command": "/bin/node /bin/hyperframes preview --foreground --no-open --force-new"},
+            41001: {"pid": 41001, "ppid": 41000, "pgid": 41001, "rssBytes": 10 * 1024 * 1024, "uptime": "02:10:00", "command": "/bin/node -e const held = new Map()"},
+            41002: {"pid": 41002, "ppid": 41000, "pgid": 41002, "rssBytes": 70 * 1024 * 1024, "uptime": "02:09:50", "command": "/cache/chrome-headless-shell --hyperframes-owned-browser"},
+            41003: {"pid": 41003, "ppid": 41002, "pgid": 41002, "rssBytes": 50 * 1024 * 1024, "uptime": "02:09:50", "command": "/cache/chrome-headless-shell --type=gpu-process"},
+            99999: {"pid": 99999, "ppid": 1, "pgid": 99999, "rssBytes": 20 * 1024 * 1024, "uptime": "01:00:00", "command": "/bin/node unrelated_app.js"},
+        }
+        status = hfm.build_hyperframes_status(
+            recent_project_dirs=[str(self.proj_dir)],
+            history_dirs=[str(hf_other)],
+            previews_dir=previews_dir,
+            procs=fake_procs,
+            probe_fn=lambda port: {"isHyperframes": True, "projectName": "hf_ch1_s1_en", "projectDir": str(hf_en.resolve()), "version": "0.10.23"} if port == 3010 else None,
+        )
+        self.assertEqual(status["summary"]["runningCount"], 1)
+        self.assertEqual(status["summary"]["totalProcessCount"], 4)
+        self.assertEqual(status["summary"]["totalNodeProcessCount"], 2)
+        self.assertEqual(status["summary"]["totalChromeProcessCount"], 2)
+        self.assertEqual(status["summary"]["totalRssBytes"], 190 * 1024 * 1024)
+        self.assertEqual(status["running"][0]["parentProjectName"], self.proj_dir.name)
+        self.assertTrue(status["running"][0]["inRecentProjects"])
+        stopped_dirs = [s["projectDir"] for s in status["stopped"]]
+        self.assertEqual(stopped_dirs, [str(hf_zh.resolve()), str(hf_other.resolve())])
+
+        # 4. Safe process-tree termination & stale session file cleanup
+        running_dir = Path(self.tmp.name) / "hf_running"
+        running_dir.mkdir(parents=True, exist_ok=True)
+        (running_dir / "41000").write_text("1796923200000", encoding="utf-8")
+        alive_pids = {41000, 41001, 41002, 41003}
+        killed_signals: list[tuple[int, int]] = []
+
+        def _fake_kill(p: int, sig: int) -> None:
+            if sig == 0:
+                if p not in alive_pids:
+                    raise ProcessLookupError()
+                return
+            killed_signals.append((p, sig))
+            if p == 41000:
+                alive_pids.clear()
+
+        with (
+            mock.patch.object(hfm, "list_running_hyperframes_previews", return_value=[{**status["running"][0], "descendantPids": [41001, 41002, 41003]}]),
+            mock.patch.object(hfm.os, "kill", side_effect=_fake_kill),
+        ):
+            stop_res = hfm.stop_hyperframes_previews(pid=41000, previews_dir=previews_dir, running_dir=running_dir, grace_timeout_sec=0.3)
+        self.assertTrue(stop_res["ok"])
+        self.assertEqual(len(stop_res["stopped"]), 1)
+        self.assertEqual(stop_res["reclaimedBytes"], 190 * 1024 * 1024)
+        self.assertEqual(killed_signals[0][0], 41000)
+        self.assertFalse(sess_file.exists(), "Stale preview session JSON should be removed after stop")
+        self.assertFalse((running_dir / "41000").exists(), "Stale running PID marker should be removed after stop")
+
+        # 5. Stripped Finder PATH resolution for hyperframes executable next to NODE_BIN
+        fake_bin_dir = Path(self.tmp.name) / "fake_fnm_bin"
+        fake_bin_dir.mkdir(parents=True, exist_ok=True)
+        fake_node = fake_bin_dir / "node"
+        fake_hf = fake_bin_dir / "hyperframes"
+        fake_node.write_text("#!/bin/sh\n", encoding="utf-8")
+        fake_hf.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        with (
+            mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "VSTUDIO_HYPERFRAMES": "", "FNM_DIR": ""}, clear=False),
+            mock.patch.object(hfm, "LOCAL_CONFIG", {}),
+            mock.patch.object(hfm.shutil, "which", return_value=None),
+        ):
+            detected_hf = hfm.detect_hyperframes_executable(node_bin=str(fake_node))
+        self.assertEqual(Path(detected_hf).resolve(), fake_hf.resolve())
+
+        # 6. HTTP API integration: GET /api/workspace/hyperframes + POST /start, /stop, /open
+        dist_dir = Path(self.tmp.name) / "dist_hf"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        (dist_dir / "review_app.js").write_text("console.log('hf');", encoding="utf-8")
+        state_file = Path(self.tmp.name) / "desktop_state_hf.json"
+        try:
+            server = ws.create_workspace_server(host="127.0.0.1", port=0, dist_dir=dist_dir, state_path=state_file)
+        except PermissionError as exc:
+            self.skipTest(f"Local socket bind blocked by sandbox: {exc}")
+            return
+        port = int(server.server_address[1])
+        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        try:
+            def _req(method: str, path: str, body: dict | None = None, headers: dict | None = None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Content-Type": "application/json", **(headers or {})}
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+                conn.request(method, path, body=raw, headers=hdrs)
+                resp = conn.getresponse()
+                data = resp.read()
+                conn.close()
+                return resp.status, data
+
+            with (
+                mock.patch.object(hfm, "_read_process_table", return_value={}),
+                mock.patch.object(hfm, "detect_hyperframes_executable", return_value=str(fake_hf)),
+            ):
+                server.ws_state.open_project(self.proj_dir, auto_dry_preview=True)
+                st_get, body_get = _req("GET", "/api/workspace/hyperframes")
+                self.assertEqual(st_get, 200)
+                get_obj = json.loads(body_get)
+                self.assertTrue(get_obj["ok"])
+                self.assertEqual(get_obj["summary"]["runningCount"], 0)
+                self.assertEqual(get_obj["summary"]["stoppedCount"], 2)
+
+                # Invalid dir (missing hyperframes.json) rejected with 400
+                st_bad, _ = _req("POST", "/api/workspace/hyperframes/start", {"projectDir": str(self.proj_dir)})
+                self.assertEqual(st_bad, 400)
+
+                # Non-localhost Origin rejected with 403
+                st_csrf, _ = _req("POST", "/api/workspace/hyperframes/stop", {"all": True}, headers={"Origin": "https://evil.example"})
+                self.assertEqual(st_csrf, 403)
+
+                # Valid start delegates to CLI & records history
+                fake_run = mock.MagicMock(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "result": {"state": "started", "port": 3022, "pid": 52000, "projectName": "hf_ch1_s1_en", "serverUrl": "http://127.0.0.1:3022", "studioUrl": "http://127.0.0.1:3022/#project/hf_ch1_s1_en"}}),
+                    stderr="",
+                )
+                with mock.patch.object(hfm.subprocess, "run", return_value=fake_run):
+                    st_start, body_start = _req("POST", "/api/workspace/hyperframes/start", {"projectDir": str(hf_en)})
+                self.assertEqual(st_start, 200)
+                start_obj = json.loads(body_start)
+                self.assertTrue(start_obj["ok"])
+                self.assertEqual(start_obj["started"]["port"], 3022)
+                self.assertIn(str(hf_en.resolve()), server.ws_state.list_hyperframes_history())
+        finally:
+            server.shutdown()
+            server.server_close()
+            t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   formatBytes,
   getDesktopBridge,
   workspaceApi,
+  type HyperframesPreviewEntry,
+  type HyperframesStatusResponse,
   type LiveStudioEntry,
   type ProjectSummary,
   type WorkspaceEnvironment,
@@ -12,15 +14,22 @@ import {
   IconArrowLeft,
   IconBrandMark,
   IconCheck,
+  IconExternalLink,
   IconFilm,
   IconFolder,
+  IconPlay,
   IconRefresh,
   IconStop,
   IconTrash,
   IconX,
 } from './Icons';
 import { formatTimecode } from './timelineIndex';
-import { CacheCleanModal, RemoveRecentModal } from './ExportAndJobsModal';
+import { CacheCleanModal, RemoveRecentModal, StopAllHyperframesModal } from './ExportAndJobsModal';
+
+function compactHfLabel(name: string): string {
+  const cleaned = name.replace(/^(?:hyperframes|hf)[_-]+/i, '');
+  return cleaned || name;
+}
 
 interface ProjectHubProps {
   recentProjects: ProjectSummary[];
@@ -49,11 +58,20 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [liveStudios, setLiveStudios] = useState<LiveStudioEntry[]>([]);
   const [liveExpanded, setLiveExpanded] = useState(false);
   const [stoppingPort, setStoppingPort] = useState<number | 'all' | null>(null);
+  const [hfStatus, setHfStatus] = useState<HyperframesStatusResponse | null>(null);
+  const [hfRunningExpanded, setHfRunningExpanded] = useState(false);
+  const [hfStoppedExpanded, setHfStoppedExpanded] = useState(false);
+  const [hfBusyKey, setHfBusyKey] = useState('');
+  const [hfStoppingAll, setHfStoppingAll] = useState(false);
+  const [showStopAllHfModal, setShowStopAllHfModal] = useState(false);
   const [cleanTarget, setCleanTarget] = useState<ProjectSummary | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProjectSummary | null>(null);
+  const [unloadingMlx, setUnloadingMlx] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const hfPollInFlightRef = useRef(false);
 
   const loadLiveStudios = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const res = await workspaceApi.getLiveStudios();
       if (res.ok) setLiveStudios(res.studios || []);
@@ -62,12 +80,40 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     }
   }, []);
 
+  const loadHyperframes = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (hfPollInFlightRef.current) return;
+    hfPollInFlightRef.current = true;
+    try {
+      const res = await workspaceApi.getHyperframes();
+      if (res.ok) setHfStatus(res);
+    } catch {
+      // ignore
+    } finally {
+      hfPollInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     void onRefreshStatus();
     loadLiveStudios();
-    const timer = window.setInterval(loadLiveStudios, 4000);
-    return () => window.clearInterval(timer);
-  }, [loadLiveStudios, onRefreshStatus]);
+    loadHyperframes();
+    const timer = window.setInterval(() => {
+      loadLiveStudios();
+      loadHyperframes();
+    }, 4000);
+    const onVis = () => {
+      if (!document.hidden) {
+        loadLiveStudios();
+        loadHyperframes();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [loadHyperframes, loadLiveStudios, onRefreshStatus]);
 
   const triggerOpen = useCallback(
     async (targetPath: string, editionId?: string) => {
@@ -163,9 +209,131 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     [onToast]
   );
 
+  const handleUnloadMlx = useCallback(async () => {
+    setUnloadingMlx(true);
+    try {
+      const res = await workspaceApi.unloadMlx();
+      const cnt = res.unloaded?.length || 0;
+      onToast(cnt > 0 ? `已释放 ${cnt} 个 MLX 音频模型显存` : 'MLX 模型已处于空闲卸载状态');
+      await onRefreshStatus();
+    } catch (err) {
+      onToast(`释放 MLX 显存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUnloadingMlx(false);
+    }
+  }, [onRefreshStatus, onToast]);
+
+  const handleStopHyperframes = useCallback(
+    async (opts: { pid?: number; port?: number; projectDir?: string; label?: string }) => {
+      const busyKey = opts.projectDir || String(opts.pid || opts.port || '');
+      setHfBusyKey(busyKey);
+      try {
+        const res = await workspaceApi.stopHyperframes({
+          pid: opts.pid,
+          port: opts.port,
+          projectDir: opts.projectDir,
+        });
+        if (res.status?.ok) setHfStatus(res.status);
+        const stoppedName = opts.label || res.stopped?.[0]?.projectName || 'HyperFrames Preview';
+        const freed = res.reclaimedBytes > 0 ? `，释放 ${formatBytes(res.reclaimedBytes)}` : '';
+        onToast(`已关闭 ${stoppedName}${freed}（随时可按需重启）`);
+      } catch (err) {
+        onToast(`停止 HyperFrames 失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setHfBusyKey('');
+      }
+    },
+    [onToast]
+  );
+
+  const handleConfirmStopAllHyperframes = useCallback(async () => {
+    setHfStoppingAll(true);
+    try {
+      const res = await workspaceApi.stopHyperframes({ all: true });
+      if (res.status?.ok) setHfStatus(res.status);
+      const cnt = res.stopped?.length || 0;
+      const freed = res.reclaimedBytes > 0 ? `，释放 ${formatBytes(res.reclaimedBytes)}` : '';
+      onToast(`已关闭全部 ${cnt} 个 HyperFrames Preview${freed}`);
+    } catch (err) {
+      onToast(`批量停止 HyperFrames 失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setHfStoppingAll(false);
+    }
+  }, [onToast]);
+
+  const handleStartHyperframes = useCallback(
+    async (projectDir: string, label?: string) => {
+      setHfBusyKey(projectDir);
+      try {
+        const res = await workspaceApi.startHyperframes(projectDir, false);
+        if (res.status?.ok) setHfStatus(res.status);
+        const name = label || res.started?.projectName || 'HyperFrames';
+        const portTag = res.started?.port ? ` (:${res.started.port})` : '';
+        onToast(res.started?.reused ? `${name} 已在运行${portTag}` : `已启动 ${name}${portTag}，点击即可在浏览器打开`);
+      } catch (err) {
+        onToast(`启动 HyperFrames 失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setHfBusyKey('');
+      }
+    },
+    [onToast]
+  );
+
+  const handleOpenHyperframes = useCallback(
+    async (item: HyperframesPreviewEntry) => {
+      try {
+        const res = await workspaceApi.openHyperframes({ port: item.port, projectDir: item.projectDir });
+        if (res.ok) {
+          onToast(`已在浏览器打开 ${item.projectName} (:${item.port})`);
+        }
+      } catch (err) {
+        onToast(`打开 HyperFrames 失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onToast]
+  );
+
+  const handleRefreshAll = useCallback(async () => {
+    await Promise.all([onRefreshStatus(), loadLiveStudios(), loadHyperframes()]);
+  }, [loadHyperframes, loadLiveStudios, onRefreshStatus]);
+
   const validStudios = liveStudios.filter((s) => Boolean(s.projectDir && s.projectDir.trim()));
   const orphanCount = liveStudios.length - validStudios.length;
   const visibleStudios = liveExpanded ? validStudios : validStudios.slice(0, 6);
+
+  const hfRunning = hfStatus?.running || [];
+  const hfStopped = hfStatus?.stopped || [];
+  const hfSummary = hfStatus?.summary || {
+    runningCount: 0,
+    totalProcessCount: 0,
+    totalNodeProcessCount: 0,
+    totalChromeProcessCount: 0,
+    totalRssBytes: 0,
+    totalNodeRssBytes: 0,
+    totalChromeRssBytes: 0,
+    stoppedCount: 0,
+  };
+  const visibleHfRunning = hfRunningExpanded ? hfRunning : hfRunning.slice(0, 6);
+
+  const liveHfByDir = useMemo(() => {
+    const m = new Map<string, HyperframesPreviewEntry>();
+    for (const it of hfRunning) {
+      if (it.projectDir && !m.has(it.projectDir)) m.set(it.projectDir, it);
+    }
+    return m;
+  }, [hfRunning]);
+
+  const liveHfByParent = useMemo(() => {
+    const m = new Map<string, HyperframesPreviewEntry[]>();
+    for (const it of hfRunning) {
+      if (it.parentProjectDir) {
+        const arr = m.get(it.parentProjectDir) || [];
+        arr.push(it);
+        m.set(it.parentProjectDir, arr);
+      }
+    }
+    return m;
+  }, [hfRunning]);
 
   return (
     <div className="vs-hub">
@@ -274,7 +442,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="vs-hub-section-title">
             <span>最近打开的工程 ({recentProjects.length})</span>
-            <button className="rv-mini" onClick={onRefreshStatus}>
+            <button className="rv-mini" onClick={handleRefreshAll}>
               <IconRefresh size={12} />
               刷新状态
             </button>
@@ -312,6 +480,19 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     : thumbEd?.thumbKind === 'storyboard'
                     ? '分镜'
                     : '';
+                const cardHfMap = new Map<string, { projectDir: string; projectName: string }>();
+                for (const d of proj.hyperframesDirs || []) {
+                  cardHfMap.set(d.projectDir, d);
+                }
+                for (const liveIt of liveHfByParent.get(proj.projectDir) || []) {
+                  if (liveIt.projectDir && !cardHfMap.has(liveIt.projectDir)) {
+                    cardHfMap.set(liveIt.projectDir, {
+                      projectDir: liveIt.projectDir,
+                      projectName: liveIt.projectName,
+                    });
+                  }
+                }
+                const cardHfItems = Array.from(cardHfMap.values());
 
                 return (
                   <div
@@ -374,6 +555,68 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                         ))}
                       </div>
 
+                      {cardHfItems.length > 0 && (
+                        <div className="vs-hf-card-row" onClick={(e) => e.stopPropagation()}>
+                          {cardHfItems.map((hf) => {
+                            const live = liveHfByDir.get(hf.projectDir);
+                            const isBusy = hfBusyKey === hf.projectDir || hfStoppingAll;
+                            return (
+                              <div key={hf.projectDir} className={`vs-hf-chip ${live ? 'running' : ''}`}>
+                                <button
+                                  type="button"
+                                  className="vs-hf-chip-main"
+                                  disabled={isBusy || (!live && !hfStatus?.cliAvailable)}
+                                  onClick={() =>
+                                    live
+                                      ? handleOpenHyperframes(live)
+                                      : handleStartHyperframes(hf.projectDir, hf.projectName)
+                                  }
+                                  title={
+                                    live
+                                      ? `运行中 · ${hf.projectName} (:${live.port} · ${formatBytes(live.rssBytes)}) — 点击在浏览器打开`
+                                      : hfStatus?.cliAvailable
+                                      ? `未启动 · ${hf.projectName} — 点击按需启动 HyperFrames Preview`
+                                      : '未检测到本机 hyperframes CLI'
+                                  }
+                                >
+                                  <span className={`vs-hf-dot ${live ? 'running' : ''}`} />
+                                  <span className="vs-hf-name">HF · {compactHfLabel(hf.projectName)}</span>
+                                  {live && <span className="vs-hf-port">:{live.port}</span>}
+                                </button>
+                                {live ? (
+                                  <button
+                                    type="button"
+                                    className="vs-hf-chip-act stop"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      handleStopHyperframes({
+                                        pid: live.pid,
+                                        port: live.port,
+                                        projectDir: live.projectDir,
+                                        label: hf.projectName,
+                                      })
+                                    }
+                                    title={`关闭 ${hf.projectName} (:${live.port})，释放 ${formatBytes(live.rssBytes)}`}
+                                  >
+                                    <IconStop size={9} />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="vs-hf-chip-act start"
+                                    disabled={isBusy || !hfStatus?.cliAvailable}
+                                    onClick={() => handleStartHyperframes(hf.projectDir, hf.projectName)}
+                                    title={`按需启动 ${hf.projectName} HyperFrames Preview`}
+                                  >
+                                    <IconPlay size={9} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       <div className="vs-proj-footer">
                         <span>缓存 {formatBytes(proj.totalCacheBytes)}</span>
                         <div style={{ display: 'flex', gap: 5 }}>
@@ -421,7 +664,256 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           )}
         </section>
 
-        {/* 2. Agent Background Preview Servers (BELOW Recent Projects + One-Click Stop All) */}
+        {/* 2. HyperFrames Preview Background Services (Detect + Stop + On-Demand Start) */}
+        {(hfRunning.length > 0 || hfStopped.length > 0) && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="vs-hub-section-title" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                <span
+                  className="rv-live-dot"
+                  style={{ background: hfRunning.length > 0 ? 'var(--emerald)' : '#555555' }}
+                />
+                <span>
+                  HyperFrames Preview 服务 (
+                  {hfRunning.length > 0
+                    ? `${hfRunning.length} 运行中`
+                    : `待机 · ${hfStopped.length} 个可按需启动`}
+                  )
+                </span>
+                {hfRunning.length > 0 && (
+                  <span
+                    className="vs-hf-stat-pill"
+                    title={`Node ${formatBytes(hfSummary.totalNodeRssBytes)} (${hfSummary.totalNodeProcessCount} 进程) + Headless Chrome ${formatBytes(hfSummary.totalChromeRssBytes)} (${hfSummary.totalChromeProcessCount} 进程)`}
+                  >
+                    {hfSummary.totalProcessCount} 进程 · {formatBytes(hfSummary.totalRssBytes)}
+                  </span>
+                )}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {hfStopped.length > 0 && (
+                  <button className="rv-mini" onClick={() => setHfStoppedExpanded((v) => !v)}>
+                    <IconPlay size={10} />
+                    {hfStoppedExpanded ? '收起可启动列表' : `按需启动 (${hfStopped.length})`}
+                  </button>
+                )}
+                {hfRunning.length > 6 && (
+                  <button className="rv-mini" onClick={() => setHfRunningExpanded((v) => !v)}>
+                    {hfRunningExpanded ? '收起' : `展开全部 (${hfRunning.length})`}
+                  </button>
+                )}
+                {hfRunning.length > 0 && (
+                  <button
+                    className="rv-mini"
+                    style={{ color: 'var(--coral-text)', borderColor: 'rgba(229, 72, 77, 0.35)' }}
+                    disabled={hfStoppingAll || Boolean(hfBusyKey)}
+                    onClick={() => setShowStopAllHfModal(true)}
+                    title="停止后台全部 HyperFrames Preview 及对应子监控/Headless Chrome 进程（需二次确认，不删任何工程文件）"
+                  >
+                    <IconStop size={10} />
+                    {hfStoppingAll ? '正在关闭…' : `停止全部 (${hfRunning.length})`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {hfRunning.length > 0 ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: 8 }}>
+                {visibleHfRunning.map((hf) => {
+                  const isBusy = hfBusyKey === (hf.projectDir || String(hf.pid)) || hfStoppingAll;
+                  return (
+                    <div
+                      key={`${hf.pid}_${hf.port}`}
+                      className="vs-me-card"
+                      style={{ padding: '9px 12px', gap: 5, cursor: 'pointer' }}
+                      onClick={() => handleOpenHyperframes(hf)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 12.5,
+                            minWidth: 0,
+                            overflow: 'hidden',
+                          }}
+                          title={`${hf.projectName}${hf.parentProjectName ? ` · ${hf.parentProjectName}` : ''}`}
+                        >
+                          <span className="rv-live-dot" style={{ flexShrink: 0 }} />
+                          <span style={{ fontWeight: 600, color: '#EDEDED', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {hf.projectName}
+                          </span>
+                          {hf.parentProjectName && (
+                            <span
+                              style={{
+                                color: '#777777',
+                                fontWeight: 400,
+                                fontSize: 11.5,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                minWidth: 0,
+                              }}
+                            >
+                              · {hf.parentProjectName}
+                            </span>
+                          )}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              color: '#888888',
+                              fontFamily: '"SF Mono", Menlo, monospace',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                            title={`共 ${hf.processCount} 进程：Node ${formatBytes(hf.nodeRssBytes)} (${hf.nodeProcessCount}) + Chrome ${formatBytes(hf.chromeRssBytes)} (${hf.chromeProcessCount}) · 运行 ${hf.uptime}`}
+                          >
+                            {formatBytes(hf.rssBytes)}
+                          </span>
+                          {hf.port > 0 && (
+                            <span style={{ fontSize: 11, color: '#888888', fontFamily: '"SF Mono", Menlo, monospace' }}>
+                              :{hf.port}
+                            </span>
+                          )}
+                          <button
+                            className="rv-mini"
+                            disabled={isBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenHyperframes(hf);
+                            }}
+                            title={`在浏览器打开 ${hf.studioUrl || hf.projectName}`}
+                          >
+                            <IconExternalLink size={11} />
+                          </button>
+                          <button
+                            className="rv-mini"
+                            style={{ color: 'var(--coral-text)' }}
+                            disabled={isBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleStopHyperframes({
+                                pid: hf.pid,
+                                port: hf.port,
+                                projectDir: hf.projectDir,
+                                label: hf.projectName,
+                              });
+                            }}
+                            title={`停止 ${hf.projectName} (PID ${hf.pid} · 释放 ${formatBytes(hf.rssBytes)})`}
+                          >
+                            <IconStop size={10} />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="vs-live-path">{hf.projectDir}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              !hfStoppedExpanded && (
+                <div
+                  className="vs-me-card"
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '9px 12px',
+                    gap: 12,
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: '#888888' }}>
+                    当前无运行中的 HyperFrames Preview（零常驻内存占用）；需要重置优化开场第一幕时，可在上方工程卡片或右侧按需启动。
+                  </span>
+                  <button
+                    className="rv-mini"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => setHfStoppedExpanded(true)}
+                  >
+                    <IconPlay size={10} />
+                    查看可启动 ({hfStopped.length})
+                  </button>
+                </div>
+              )
+            )}
+
+            {hfStoppedExpanded && hfStopped.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {hfRunning.length > 0 && (
+                  <div style={{ fontSize: 11, color: '#777777', fontWeight: 500 }}>
+                    已停止 · 可按需重新启动 ({hfStopped.length})
+                  </div>
+                )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: 8 }}>
+                  {hfStopped.map((st) => {
+                    const isBusy = hfBusyKey === st.projectDir || hfStoppingAll;
+                    return (
+                      <div
+                        key={st.projectDir}
+                        className="vs-me-card"
+                        style={{ padding: '9px 12px', gap: 5, borderColor: '#1C1C1C', background: '#080808' }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              fontSize: 12.5,
+                              minWidth: 0,
+                              overflow: 'hidden',
+                            }}
+                            title={`${st.projectName}${st.parentProjectName ? ` · ${st.parentProjectName}` : ''}`}
+                          >
+                            <span
+                              className="rv-live-dot"
+                              style={{ background: '#444444', flexShrink: 0 }}
+                            />
+                            <span style={{ fontWeight: 500, color: '#D4D4D4', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                              {st.projectName}
+                            </span>
+                            {st.parentProjectName && (
+                              <span
+                                style={{
+                                  color: '#666666',
+                                  fontSize: 11.5,
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  minWidth: 0,
+                                }}
+                              >
+                                · {st.parentProjectName}
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            className="rv-mini"
+                            style={{ flexShrink: 0 }}
+                            disabled={isBusy || !hfStatus?.cliAvailable}
+                            onClick={() => handleStartHyperframes(st.projectDir, st.projectName)}
+                            title={
+                              hfStatus?.cliAvailable
+                                ? `按需后台启动 ${st.projectName} HyperFrames Preview`
+                                : '未检测到本机 hyperframes CLI'
+                            }
+                          >
+                            <IconPlay size={10} />
+                            {hfBusyKey === st.projectDir ? '启动中…' : '启动'}
+                          </button>
+                        </div>
+                        <div className="vs-live-path">{st.projectDir}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 3. Agent Background Preview Servers (BELOW Recent Projects + One-Click Stop All) */}
         {liveStudios.length > 0 && (
           <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="vs-hub-section-title">
@@ -549,8 +1041,47 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </span>
               <span style={{ color: '#888888', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <span className="rv-live-dot" style={{ background: environment.mlxDaemonOnline ? 'var(--emerald)' : '#444444' }} />
-                MLX {environment.mlxDaemonOnline ? '在线' : '按需启动'}
+                MLX {environment.mlxDaemonOnline ? ((environment.mlxLoadedModels?.length || 0) > 0 ? `已载入 ${environment.mlxLoadedModels!.length} 模型` : '在线(空载)') : '按需启动'}
+                {environment.mlxDaemonOnline && (environment.mlxLoadedModels?.length || 0) > 0 && (
+                  <button
+                    className="rv-mini"
+                    style={{ marginLeft: 4, padding: '1px 6px', fontSize: 10.5 }}
+                    onClick={handleUnloadMlx}
+                    disabled={unloadingMlx}
+                    title="卸载常驻的 Align/ASR 模型以立即释放约 3.3GB 统一内存（下次配音会自动重新加载）"
+                  >
+                    {unloadingMlx ? '释放中…' : '释放显存'}
+                  </button>
+                )}
               </span>
+              {hfStatus && (
+                <span
+                  style={{ color: '#888888', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  title={hfStatus.cliPath || 'hyperframes CLI'}
+                >
+                  <span
+                    className="rv-live-dot"
+                    style={{ background: hfSummary.runningCount > 0 ? 'var(--emerald)' : '#444444' }}
+                  />
+                  HyperFrames{' '}
+                  {hfSummary.runningCount > 0
+                    ? `${hfSummary.runningCount} 运行中 (${formatBytes(hfSummary.totalRssBytes)})`
+                    : hfStatus.cliAvailable
+                    ? '待机'
+                    : '未安装'}
+                  {hfSummary.runningCount > 0 && (
+                    <button
+                      className="rv-mini"
+                      style={{ marginLeft: 4, padding: '1px 6px', fontSize: 10.5, color: 'var(--coral-text)' }}
+                      onClick={() => setShowStopAllHfModal(true)}
+                      disabled={hfStoppingAll}
+                      title="一键关闭全部常驻 HyperFrames Preview 进程（需二次确认）"
+                    >
+                      {hfStoppingAll ? '关闭中…' : '全部关闭'}
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
             <span title={environment.skillRoot}>{environment.skillRoot}</span>
           </footer>
@@ -568,6 +1099,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           project={removeTarget}
           onClose={() => setRemoveTarget(null)}
           onConfirm={() => handleConfirmRemoveRecent(removeTarget)}
+        />
+      )}
+      {showStopAllHfModal && hfSummary.runningCount > 0 && (
+        <StopAllHyperframesModal
+          summary={hfSummary}
+          onClose={() => setShowStopAllHfModal(false)}
+          onConfirm={handleConfirmStopAllHyperframes}
         />
       )}
     </div>

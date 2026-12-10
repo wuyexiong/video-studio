@@ -438,6 +438,34 @@ def get_mlx_audio_daemon_status(
     return None
 
 
+def unload_mlx_audio_daemon_models(
+    base_port: int = MLX_AUDIO_BASE_PORT,
+    state_path: Path = MLX_AUDIO_STATE_PATH,
+    timeout: float = 3.0,
+) -> list[str]:
+    """Ask a running warm MLX audio daemon to unload idle models & clear Metal GPU cache without killing the daemon."""
+    status = get_mlx_audio_daemon_status(base_port=base_port, state_path=state_path)
+    if status is None:
+        return []
+    loaded = list(status.get("loaded_models") or [])
+    if not loaded or int(status.get("active_requests") or 0) > 0:
+        return []
+    url = str(status["url"]).rstrip("/")
+    try:
+        req = urllib.request.Request(
+            f"{url}/unload",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            unloaded = data.get("unloaded")
+            return list(unloaded) if isinstance(unloaded, list) else []
+    except Exception:
+        return []
+
+
 def stop_mlx_audio_daemon(
     base_port: int = MLX_AUDIO_BASE_PORT,
     state_path: Path = MLX_AUDIO_STATE_PATH,

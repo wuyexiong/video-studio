@@ -227,3 +227,11 @@ export const IconAlert: React.FC<IconProps> = (p) => (
     <path d="M8 5V8.5M8 11H8.01" />
   </BaseIcon>
 );
+
+export const IconExternalLink: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M6.5 3.5H3.5C2.9 3.5 2.5 3.9 2.5 4.5V12.5C2.5 13.1 2.9 13.5 3.5 13.5H11.5C12.1 13.5 12.5 13.1 12.5 12.5V9.5" />
+    <path d="M9.5 2.5H13.5V6.5" />
+    <path d="M7.5 8.5L13.5 2.5" />
+  </BaseIcon>
+);
