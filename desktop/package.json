@@ -1,0 +1,24 @@
+{
+  "name": "video-studio-desktop",
+  "version": "1.0.0",
+  "description": "macOS Desktop Review & Micro-Editing Studio for video-studio (Electron + Chromium + local Python workspace engine)",
+  "private": true,
+  "main": "dist/main.js",
+  "author": "video-studio",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:ts": "tsc",
+    "icon": "node scripts/generate-icon.mjs",
+    "build:runtime": "node ../runtime/scripts/build-review-app.mjs",
+    "dev": "npm run build:runtime && npm run build:ts && electron .",
+    "build:app": "npm run build:runtime && npm run icon && npm run build:ts && node scripts/write-engine-hint.mjs && electron-builder --mac dir -c.electronDist=node_modules/electron/dist && node scripts/sign-adhoc-mac.mjs",
+    "build:dmg": "npm run build:runtime && npm run icon && npm run build:ts && node scripts/write-engine-hint.mjs && electron-builder --mac dmg -c.electronDist=node_modules/electron/dist"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.7.3"
+  }
+}

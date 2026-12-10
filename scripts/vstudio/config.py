@@ -107,6 +107,63 @@ FFMPEG = detect_binary(
 )
 
 
+def detect_node_executable(explicit: str | None = None) -> str:
+    """Resolve a working `node` executable even under minimal Finder/launchd PATH (fnm/nvm/volta/mise/homebrew)."""
+    override = explicit or os.environ.get("VSTUDIO_NODE") or LOCAL_CONFIG.get("node_bin")
+    if override and Path(str(override)).expanduser().is_file():
+        return str(Path(str(override)).expanduser())
+    found = shutil.which("node")
+    if found:
+        return found
+    home = Path.home()
+    candidates: list[Path] = []
+    fnm_dir = os.environ.get("FNM_DIR")
+    if fnm_dir:
+        candidates.append(Path(fnm_dir).expanduser() / "aliases" / "default" / "bin" / "node")
+    candidates.extend([
+        home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / "node",
+        home / "Library" / "Application Support" / "fnm" / "aliases" / "default" / "bin" / "node",
+        home / ".fnm" / "aliases" / "default" / "bin" / "node",
+        home / ".volta" / "bin" / "node",
+        home / ".local" / "share" / "mise" / "shims" / "node",
+        home / ".asdf" / "shims" / "node",
+        home / ".nodenv" / "shims" / "node",
+        home / "n" / "bin" / "node",
+        Path("/opt/homebrew/bin/node"),
+        Path("/usr/local/bin/node"),
+        Path("/usr/bin/node"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    for base, rel_parts in (
+        (home / ".local" / "share" / "fnm" / "node-versions", ("installation", "bin", "node")),
+        (home / "Library" / "Application Support" / "fnm" / "node-versions", ("installation", "bin", "node")),
+        (home / ".nvm" / "versions" / "node", ("bin", "node")),
+    ):
+        try:
+            if base.is_dir():
+                vers = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda p: p.name, reverse=True)
+                for vd in vers:
+                    cand = vd.joinpath(*rel_parts)
+                    if cand.is_file():
+                        return str(cand)
+        except OSError:
+            continue
+    return "node"
+
+
+NODE_BIN = detect_node_executable()
+
+if shutil.which("node") is None and NODE_BIN != "node" and Path(NODE_BIN).is_file():
+    _node_dir = str(Path(NODE_BIN).parent)
+    _cur_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{_node_dir}{os.pathsep}{_cur_path}" if _cur_path else _node_dir
+
+
 LSOF_BIN = detect_binary(
     "lsof",
     fallback_paths=("/usr/sbin/lsof", "/usr/bin/lsof"),

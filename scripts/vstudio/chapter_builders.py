@@ -26,6 +26,21 @@ _CLAUSE_MOOD_GAIN = {
 }
 
 
+def _resolve_clause_pause_override(cl: dict) -> int | None:
+    """Resolve optional per-clause pause override (`pause_after_ms` or alias `pause_ms`), clamped to 0..5000ms."""
+    if not isinstance(cl, dict):
+        return None
+    raw = cl.get("pause_after_ms")
+    if raw is None:
+        raw = cl.get("pause_ms")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return max(0, min(5000, int(round(float(raw)))))
+    except (TypeError, ValueError):
+        return None
+
+
 def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: int = 30) -> np.ndarray:
     """Pad mono PCM float32 array to exact video-frame sample boundaries (and >= min_frames floor)."""
     samples_per_frame = max(1, sr // max(1, fps))
@@ -67,7 +82,9 @@ def build_chapters_clone_mode(
         captions_payload = []
         sfx_list = []
 
-        scenes_in = ch.get("scenes", [])
+        scenes_in = [sc for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
+        if not scenes_in:
+            continue
         for s_idx, sc in enumerate(scenes_in):
             sc_start = cur
             # Surgical Micro-SFX Law (~1.5-2.5/min max, zero per-clause pop spam!):
@@ -161,8 +178,9 @@ def build_chapters_clone_mode(
 
                 is_sc_end = c_idx == len(clauses_in) - 1
                 is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
-                if cl.get("pause_after_ms") is not None:
-                    gap_ms = int(cl["pause_after_ms"])
+                cl_pause = _resolve_clause_pause_override(cl)
+                if cl_pause is not None:
+                    gap_ms = cl_pause
                 else:
                     gap_ms = compute_semantic_pause_ms(
                         tts_txt=tts_txt,
@@ -221,8 +239,9 @@ def build_chapters_clone_mode(
                             c["ttsText"],
                             c["start"],
                             c["end"],
+                            _resolve_clause_pause_override(cl_raw),
                         )
-                        for c in s_out["clauses"]
+                        for c, cl_raw in zip(s_out["clauses"], s_in.get("clauses", []))
                     ],
                 }
                 for s_out, s_in in zip(scenes_payload, scenes_in)
@@ -271,8 +290,8 @@ def build_chapters_clone_mode(
             scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
 
         ch_obj = {
-            "chapterIndex": ch_idx + 1,
-            "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
+            "chapterIndex": len(chapters_out) + 1,
+            "chapterTitle": ch.get("title", f"Chapter {len(chapters_out) + 1}"),
             "chapterStartOffsetSec": ch_start_offset,
             "chapterDurationSec": ch_dur,
             "audioAbsPath": str(ch_wav),
@@ -284,6 +303,8 @@ def build_chapters_clone_mode(
             on_chapter_done(ch_obj)
         total_samples_acc += real_info.frames
 
+    if not chapters_out:
+        raise ValueError("Project has no enabled scenes to build.")
     global_total_sec = round(total_samples_acc / float(sr), 3)
     for ch_o in chapters_out:
         ch_o["globalTotalDurationSec"] = global_total_sec
@@ -369,9 +390,17 @@ def build_chapters_passthrough_mode(
     total_audio_sec = len(full_audio) / float(sr)
 
     normalize_project_clauses(proj)
-    # Flatten all clauses to align against the full recording
+    # Flatten all enabled clauses to align against the full recording
+    active_chapters = []
+    for ch in proj["chapters"]:
+        enabled_sc = [sc for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
+        if enabled_sc:
+            active_chapters.append({**ch, "scenes": enabled_sc})
+    if not active_chapters:
+        raise ValueError("Project has no enabled scenes to align.")
+
     flat_clauses = []
-    for ch_i, ch in enumerate(proj["chapters"]):
+    for ch_i, ch in enumerate(active_chapters):
         for sc_i, sc in enumerate(ch.get("scenes", [])):
             for cl_i, cl in enumerate(sc.get("clauses", [])):
                 txt = cl.get("tts_text") or cl["display_text"]
@@ -409,7 +438,7 @@ def build_chapters_passthrough_mode(
         return None
 
     chapters_out = []
-    chapters_in = proj["chapters"]
+    chapters_in = active_chapters
     total_samples_acc = 0
 
     for ch_i, ch in enumerate(chapters_in):
@@ -696,7 +725,9 @@ def build_chapters_dry_preview_mode(
         cur = 0.0
         scenes_payload = []
         captions_payload = []
-        scenes_in = ch.get("scenes", [])
+        scenes_in = [sc for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
+        if not scenes_in:
+            continue
 
         for s_idx, sc in enumerate(scenes_in):
             sc_start = cur if s_idx > 0 else 0.0
@@ -756,8 +787,9 @@ def build_chapters_dry_preview_mode(
 
                 is_sc_end = c_idx == len(clauses_in) - 1
                 is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
-                if cl.get("pause_after_ms") is not None:
-                    gap_ms = int(cl["pause_after_ms"])
+                cl_pause = _resolve_clause_pause_override(cl)
+                if cl_pause is not None:
+                    gap_ms = cl_pause
                 else:
                     gap_ms = compute_semantic_pause_ms(
                         tts_txt=tts_txt,
@@ -789,8 +821,8 @@ def build_chapters_dry_preview_mode(
             scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
 
         chapters_out.append({
-            "chapterIndex": ch_idx + 1,
-            "chapterTitle": ch.get("title", f"Chapter {ch_idx + 1}"),
+            "chapterIndex": len(chapters_out) + 1,
+            "chapterTitle": ch.get("title", f"Chapter {len(chapters_out) + 1}"),
             "chapterStartOffsetSec": round(global_offset, 3),
             "chapterDurationSec": ch_dur,
             "audioAbsPath": "",
@@ -799,6 +831,8 @@ def build_chapters_dry_preview_mode(
         })
         global_offset += ch_dur
 
+    if not chapters_out:
+        raise ValueError("Project has no enabled scenes to preview.")
     for ch_o in chapters_out:
         ch_o["globalTotalDurationSec"] = round(global_offset, 3)
     return chapters_out

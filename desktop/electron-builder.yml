@@ -1,0 +1,34 @@
+appId: dev.videostudio.desktop
+productName: Video Studio
+copyright: Copyright © 2026 video-studio
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - package.json
+mac:
+  category: public.app-category.video
+  icon: assets/icon.icns
+  target:
+    - target: dir
+      arch:
+        - arm64
+  identity: null
+  extendInfo:
+    CFBundleURLTypes:
+      - CFBundleURLName: Video Studio Protocol
+        CFBundleURLSchemes:
+          - vstudio
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Video Studio Project JSON
+        CFBundleTypeRole: Editor
+        LSHandlerRank: Alternate
+        CFBundleTypeExtensions:
+          - json
+dmg:
+  title: Video Studio
+  backgroundColor: "#171719"
+  window:
+    width: 540
+    height: 360

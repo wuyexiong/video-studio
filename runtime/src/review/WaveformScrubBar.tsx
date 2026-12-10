@@ -61,15 +61,15 @@ export const WaveformScrubBar: React.FC<WaveformScrubBarProps> = ({
     ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
     ctx.fillRect(0, Math.floor(h / 2), w, 1);
 
-    // Active loop range backdrop
+    // Active loop range backdrop (Vercel monochrome)
     if (loopRange && totalFrames > 1) {
       const lx1 = (loopRange.startFrame / (totalFrames - 1)) * w;
       const lx2 = (loopRange.endFrame / (totalFrames - 1)) * w;
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
       ctx.fillRect(lx1, 0, Math.max(3, lx2 - lx1), h);
-      ctx.fillStyle = '#10B981';
-      ctx.fillRect(lx1, 0, 2, h);
-      ctx.fillRect(Math.max(lx1 + 2, lx2 - 2), 0, 2, h);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(lx1, 0, 1.5, h);
+      ctx.fillRect(Math.max(lx1 + 2, lx2 - 1.5), 0, 1.5, h);
     }
 
     // Scene boundary subtle vertical dividers
@@ -96,11 +96,11 @@ export const WaveformScrubBar: React.FC<WaveformScrubBarProps> = ({
         const y = Math.round((h - barH) / 2);
 
         if (isQuiet) {
-          ctx.fillStyle = x <= playedX ? 'rgba(254, 138, 0, 0.24)' : 'rgba(113, 113, 122, 0.24)';
+          ctx.fillStyle = x <= playedX ? 'rgba(255, 255, 255, 0.18)' : 'rgba(255, 255, 255, 0.08)';
         } else if (x <= playedX) {
-          ctx.fillStyle = '#FE8A00';
+          ctx.fillStyle = '#EDEDED';
         } else {
-          ctx.fillStyle = '#6B7280';
+          ctx.fillStyle = '#3A3A3A';
         }
         ctx.fillRect(x, y, barW, barH);
       }

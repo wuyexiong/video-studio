@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from .config import LSOF_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
+from .config import LOCAL_CONFIG, LSOF_BIN, NODE_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
 from .avatar import resolve_avatar_config, stage_avatar_pack
 from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
@@ -483,7 +483,7 @@ def ensure_review_app_built(runtime_dir: Path = RUNTIME_DIR, force: bool = False
     """Build (or reuse cached) @remotion/player Two-Way Review App bundle via local esbuild (<40ms)."""
     build_script = runtime_dir / "scripts" / "build-review-app.mjs"
     dist_dir = runtime_dir / ".vstudio_review_dist"
-    cmd = ["node", str(build_script)]
+    cmd = [NODE_BIN, str(build_script)]
     if force:
         cmd.append("--force")
     res = subprocess.run(cmd, cwd=str(runtime_dir), capture_output=True, text=True, check=False)
@@ -493,6 +493,23 @@ def ensure_review_app_built(runtime_dir: Path = RUNTIME_DIR, force: bool = False
             f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
     return dist_dir
+
+
+def _open_preview_target(url: str, proj_dir: Path, slug: str) -> None:
+    """Open preview in Video Studio.app when `prefer_desktop_app` is enabled and installed, else default browser."""
+    if LOCAL_CONFIG.get("prefer_desktop_app") and sys.platform == "darwin":
+        app_path = Path("/Applications/Video Studio.app")
+        if app_path.exists():
+            q = urllib.parse.urlencode({"project": str(proj_dir.resolve()), "slug": slug})
+            try:
+                subprocess.Popen(["open", f"vstudio://open?{q}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                pass
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
 
 
 def _is_remotion_pid(pid: int) -> bool:
@@ -738,10 +755,7 @@ def launch_or_refresh_studio(
             engine_label = "Two-Way Review Studio" if desired_engine == "review-player" else "Remotion Studio"
             print(f"==> Starting {engine_label} foreground preview for '{slug}' at {url} (Ctrl+C to stop)...")
             if desired_engine == "review-player" and not no_open:
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
+                _open_preview_target(url, proj_dir, slug)
             subprocess.run(cmd, cwd=run_cwd, env=child_env, check=True)
             return port
 
@@ -778,10 +792,7 @@ def launch_or_refresh_studio(
             raise RuntimeError(f"Timed out waiting for Preview Studio ({desired_engine}) to listen on {url}. Check {log_path}")
 
         if desired_engine == "review-player" and not no_open:
-            try:
-                webbrowser.open(url)
-            except Exception:
-                pass
+            _open_preview_target(url, proj_dir, slug)
 
         srv_meta = {
             "port": port,

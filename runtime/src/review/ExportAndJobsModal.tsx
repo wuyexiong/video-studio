@@ -1,0 +1,558 @@
+import React, { useEffect, useState } from 'react';
+import {
+  formatBytes,
+  getDesktopBridge,
+  workspaceApi,
+  type EditionSummary,
+  type JobInfo,
+  type ProjectSummary,
+} from './desktopBridge';
+import {
+  IconActivity,
+  IconAlert,
+  IconCheck,
+  IconDiff,
+  IconFileText,
+  IconFilm,
+  IconGrid,
+  IconMic,
+  IconStop,
+  IconTrash,
+  IconX,
+} from './Icons';
+
+interface ExportModalProps {
+  edition: EditionSummary;
+  onClose: () => void;
+  onJobStarted: (job: JobInfo) => void;
+  onToast: (msg: string) => void;
+}
+
+type ExportPreset = 'export-4k60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
+
+export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJobStarted, onToast }) => {
+  const desktop = getDesktopBridge();
+  const [preset, setPreset] = useState<ExportPreset>('export-4k60');
+  const [subtitlesOpt, setSubtitlesOpt] = useState<'default' | 'on' | 'off'>('default');
+  const [noAvatar, setNoAvatar] = useState(false);
+  const [noQaSheet, setNoQaSheet] = useState(false);
+  const [forceRender, setForceRender] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState('');
+
+  const handleRun = async () => {
+    setSubmitting(true);
+    setErr('');
+    try {
+      const payload: Parameters<typeof workspaceApi.startJob>[0] = {
+        kind: preset,
+        noAvatar,
+        noQaSheet,
+        forceRender,
+      };
+      if (subtitlesOpt === 'on') payload.subtitles = true;
+      else if (subtitlesOpt === 'off') payload.subtitles = false;
+
+      const res = await workspaceApi.startJob(payload);
+      if (res.instant && res.srtPath) {
+        onToast(`已导出字幕：${res.srtPath.split('/').pop()}`);
+        if (desktop) {
+          desktop.notify('字幕导出完成', res.srtPath, res.srtPath);
+        }
+        onClose();
+        return;
+      }
+      if (res.job) {
+        onJobStarted(res.job);
+        onClose();
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const presets: Array<{ id: ExportPreset; icon: React.ReactNode; title: string; desc: string; tag: string }> = [
+    {
+      id: 'export-4k60',
+      icon: <IconFilm size={14} />,
+      title: '4K60 终版母带 MP4 + SRT',
+      desc: '3840×2160 · 60fps · CRF 17 · veryfast · 100% 复用缓存',
+      tag: '推荐',
+    },
+    {
+      id: 'export-1080p',
+      icon: <IconDiff size={14} />,
+      title: '1080p30 快速成片 MP4 + SRT',
+      desc: '1920×1080 · 30fps · CRF 20 · 适合快速发群审片',
+      tag: '更快',
+    },
+    {
+      id: 'preview',
+      icon: <IconMic size={14} />,
+      title: '刷新真实配音与 60fps 录屏预览 (--preview)',
+      desc: '仅重合成改动过的口播句，不编码 MP4，完成后自动热重载',
+      tag: '增量缓存',
+    },
+    {
+      id: 'dry-preview',
+      icon: <IconGrid size={14} />,
+      title: '刷新无声排版与分镜图 (--dry-preview)',
+      desc: '零 TTS / 零 GPU，快速更新静帧分镜表与排版时间轴',
+      tag: '秒级',
+    },
+    {
+      id: 'export-srt',
+      icon: <IconFileText size={14} />,
+      title: '仅导出字幕文件 (.srt / .zh.srt)',
+      desc: '从当前已对齐时间轴直接落盘，瞬间完成',
+      tag: '零耗时',
+    },
+  ];
+
+  const isVideoExport = preset === 'export-4k60' || preset === 'export-1080p';
+
+  return (
+    <div className="vs-modal-backdrop" onClick={onClose}>
+      <div className="vs-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="vs-modal-hdr">
+          <span>
+            导出与构建 · {edition.title} ({edition.editionId.toUpperCase()})
+          </span>
+          <button className="rv-mini" onClick={onClose}>
+            <IconX size={12} />
+          </button>
+        </div>
+        <div className="vs-modal-body">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {presets.map((p) => (
+              <div
+                key={p.id}
+                className={`vs-preset-card ${preset === p.id ? 'active' : ''}`}
+                onClick={() => setPreset(p.id)}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    {p.icon}
+                    {p.title}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#888888' }}>{p.desc}</div>
+                </div>
+                <span className="vs-budget-pill">{p.tag}</span>
+              </div>
+            ))}
+          </div>
+
+          {preset !== 'export-srt' && (
+            <div className="vs-me-card" style={{ gap: 8 }}>
+              <div className="vs-me-card-hdr">可选覆盖参数</div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                <span style={{ color: '#CCCCCC' }}>画面烧录字幕</span>
+                <div className="vs-edition-pills">
+                  {(['default', 'on', 'off'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`vs-ed-pill ${subtitlesOpt === opt ? 'active' : ''}`}
+                      onClick={() => setSubtitlesOpt(opt)}
+                    >
+                      {opt === 'default' ? '跟随工程' : opt === 'on' ? '强制烧录' : '关闭烧录'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
+                <input type="checkbox" checked={noAvatar} onChange={(e) => setNoAvatar(e.target.checked)} />
+                隐藏 PNGTuber 头像（--no-avatar）
+              </label>
+              {isVideoExport && (
+                <>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={noQaSheet} onChange={(e) => setNoQaSheet(e.target.checked)} />
+                    跳过导出后 2×3 QA 抽帧图（--no-qa-sheet）
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={forceRender} onChange={(e) => setForceRender(e.target.checked)} />
+                    忽略章节渲染缓存强制重渲（--force-render）
+                  </label>
+                </>
+              )}
+            </div>
+          )}
+
+          {err && (
+            <div className="vs-me-banner coral">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconAlert size={13} />
+                {err}
+              </span>
+            </div>
+          )}
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              marginTop: 4,
+              paddingTop: 10,
+              borderTop: '1px solid #1E1E1E',
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                color: '#777777',
+                fontFamily: '"SF Mono", Menlo, monospace',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+              title={edition.outDir}
+            >
+              输出目录：{edition.outDir}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="rv-btn" onClick={onClose}>
+                取消
+              </button>
+              <button className="rv-btn amber" style={{ padding: '6px 14px' }} onClick={handleRun} disabled={submitting}>
+                {submitting ? '正在启动...' : '开始执行'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface JobsDrawerProps {
+  jobs: JobInfo[];
+  logsByJob: Record<string, string[]>;
+  onClose: () => void;
+  onCancelJob: (jobId: string) => void;
+}
+
+export const JobsDrawer: React.FC<JobsDrawerProps> = ({ jobs, logsByJob, onClose, onCancelJob }) => {
+  const desktop = getDesktopBridge();
+  const [expandedJobId, setExpandedJobId] = useState<string>(jobs[0]?.id || '');
+  const latestJobId = jobs[0]?.id || '';
+  useEffect(() => {
+    if (latestJobId && jobs[0]?.status === 'running') {
+      setExpandedJobId(latestJobId);
+    }
+  }, [latestJobId]);
+
+  return (
+    <div className="vs-jobs-drawer">
+      <div className="vs-modal-hdr" style={{ padding: '10px 14px', fontSize: 12.5 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+          <IconActivity size={13} />
+          后台构建与导出任务 ({jobs.length})
+        </span>
+        <button className="rv-mini" onClick={onClose}>
+          收起
+        </button>
+      </div>
+      <div style={{ padding: 10, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {jobs.length === 0 ? (
+          <div style={{ fontSize: 12, color: '#777777', padding: 14, textAlign: 'center' }}>暂无后台任务</div>
+        ) : (
+          jobs.map((job) => {
+            const isOpen = expandedJobId === job.id;
+            const logs = logsByJob[job.id] || job.logs || [];
+            return (
+              <div key={job.id} className="vs-me-card" style={{ gap: 6, padding: '9px 11px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: '#EDEDED',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {job.status === 'running' ? (
+                      <span className="rv-live-dot" style={{ background: '#FFFFFF' }} />
+                    ) : job.status === 'done' ? (
+                      <span style={{ color: 'var(--emerald-text)', display: 'inline-flex' }}>
+                        <IconCheck size={13} />
+                      </span>
+                    ) : job.status === 'cancelled' ? (
+                      <span style={{ color: '#888888', display: 'inline-flex' }}>
+                        <IconStop size={11} />
+                      </span>
+                    ) : (
+                      <span style={{ color: 'var(--coral-text)', display: 'inline-flex' }}>
+                        <IconAlert size={13} />
+                      </span>
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{job.label}</span>
+                  </span>
+                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                    {job.status === 'running' && (
+                      <button className="rv-mini" style={{ color: 'var(--coral-text)' }} onClick={() => onCancelJob(job.id)}>
+                        停止
+                      </button>
+                    )}
+                    {job.status === 'done' && job.outputPath && desktop && (
+                      <button className="rv-mini ok" onClick={() => desktop.revealInFinder(job.outputPath!)}>
+                        Finder
+                      </button>
+                    )}
+                    <button className="rv-mini" onClick={() => setExpandedJobId(isOpen ? '' : job.id)}>
+                      {isOpen ? '隐藏日志' : '日志'}
+                    </button>
+                  </div>
+                </div>
+                <div className="vs-prog-bar">
+                  <div
+                    className={`vs-prog-fill ${job.status === 'done' ? 'done' : job.status === 'error' ? 'error' : ''}`}
+                    style={{ width: `${Math.max(4, Math.min(100, job.progress))}%` }}
+                  />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#888888' }}>
+                  <span>{job.stage}</span>
+                  <span style={{ fontFamily: '"SF Mono", Menlo, monospace' }}>{job.progress}%</span>
+                </div>
+                {isOpen && (
+                  <pre className="vs-job-log">
+                    {logs.length > 0 ? logs.slice(-80).join('\n') : job.error || '(等待日志输出...)'}
+                  </pre>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface CacheCleanModalProps {
+  project: ProjectSummary;
+  onClose: () => void;
+  onConfirm: (mode: 'render' | 'all') => Promise<void>;
+}
+
+export const CacheCleanModal: React.FC<CacheCleanModalProps> = ({ project, onClose, onConfirm }) => {
+  const renderBytes = Number(project.renderCacheBytes || 0);
+  const totalBytes = Number(project.totalCacheBytes || 0);
+  const hasRenderCache = renderBytes > 0;
+  const [mode, setMode] = useState<'render' | 'all'>(hasRenderCache ? 'render' : 'all');
+  const [cleaning, setCleaning] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !cleaning) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cleaning, onClose]);
+
+  const handleConfirm = async () => {
+    setCleaning(true);
+    try {
+      await onConfirm(mode);
+      onClose();
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const targetBytes = mode === 'render' ? renderBytes : totalBytes;
+
+  return (
+    <div className="vs-modal-backdrop" onClick={() => !cleaning && onClose()}>
+      <div className="vs-modal" style={{ width: 'min(540px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="vs-modal-hdr">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <IconTrash size={14} />
+            清理工程缓存 · {project.projectName}
+          </span>
+          <button className="rv-mini" onClick={onClose} disabled={cleaning}>
+            <IconX size={12} />
+          </button>
+        </div>
+
+        <div className="vs-modal-body">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div
+              className={`vs-preset-card ${mode === 'render' ? 'active' : ''}`}
+              style={!hasRenderCache ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+              onClick={() => hasRenderCache && setMode('render')}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF' }}>
+                  仅清理渲染与临时缓存（推荐）
+                </div>
+                <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.45 }}>
+                  删除章节 MP4 渲染缓存、分镜/录屏临时包；保留真声预览、配音缓存与审片记录，清理后仍可直接播片。
+                </div>
+              </div>
+              <span className="vs-budget-pill" style={{ flexShrink: 0 }}>
+                {formatBytes(renderBytes)}
+              </span>
+            </div>
+
+            <div
+              className={`vs-preset-card ${mode === 'all' ? 'active' : ''}`}
+              onClick={() => setMode('all')}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF' }}>
+                  彻底清空全部缓存（含配音与预览）
+                </div>
+                <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.45 }}>
+                  额外清除已合成的配音 WAV 与真声预览包；保留工程 JSON、已导出的成片 MP4/SRT 与审片修改记录。
+                </div>
+              </div>
+              <span className="vs-budget-pill" style={{ flexShrink: 0 }}>
+                {formatBytes(totalBytes)}
+              </span>
+            </div>
+          </div>
+
+          {mode === 'all' ? (
+            <div className="vs-me-banner coral" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconAlert size={14} />
+                清空后将移除当前真声预览音频；重新打开工程后会先显示无声排版预览，可一键重新生成真声预览。
+              </span>
+            </div>
+          ) : (
+            <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.45 }}>
+              安全模式：不删工程源文件、不删已导出成片、不影响当前真声预览与审片进度。
+            </div>
+          )}
+
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              marginTop: 4,
+              paddingTop: 10,
+              borderTop: '1px solid #1E1E1E',
+            }}
+          >
+            <span
+              style={{
+                fontSize: 11,
+                color: '#777777',
+                fontFamily: '"SF Mono", Menlo, monospace',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={project.projectDir}
+            >
+              {project.folderName}
+            </span>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              <button className="rv-btn" onClick={onClose} disabled={cleaning}>
+                取消
+              </button>
+              <button
+                className={`rv-btn ${mode === 'all' ? 'coral' : 'amber'}`}
+                style={{ padding: '6px 14px' }}
+                onClick={handleConfirm}
+                disabled={cleaning || targetBytes <= 0}
+              >
+                {cleaning
+                  ? '清理中…'
+                  : mode === 'all'
+                  ? `确认彻底清空 (${formatBytes(targetBytes)})`
+                  : `确认清理 (${formatBytes(targetBytes)})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface PreviewRebuildBannerProps {
+  missingBundle?: boolean;
+  missingError?: string;
+  runningJob?: JobInfo | null;
+  onRebuildPreview: (kind: 'preview' | 'dry-preview') => void;
+  onOpenJobs: () => void;
+}
+
+export const PreviewRebuildBanner: React.FC<PreviewRebuildBannerProps> = ({
+  missingBundle,
+  missingError,
+  runningJob,
+  onRebuildPreview,
+  onOpenJobs,
+}) => (
+  <div
+    className="vs-preview-notice"
+    style={{
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      padding: '7px 12px',
+      borderRadius: 6,
+      background: missingBundle ? 'rgba(229, 72, 77, 0.08)' : '#0A0A0A',
+      border: missingBundle ? '1px solid rgba(229, 72, 77, 0.35)' : '1px solid #222222',
+      fontSize: 12,
+      color: missingBundle ? 'var(--coral-text)' : '#CCCCCC',
+      flexShrink: 0,
+    }}
+  >
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0, overflow: 'hidden' }}>
+      {runningJob ? (
+        <>
+          <span className="rv-live-dot" style={{ background: '#FFFFFF' }} />
+          <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            正在生成预览：{runningJob.stage} ({runningJob.progress}%)
+          </span>
+        </>
+      ) : missingBundle ? (
+        <>
+          <IconAlert size={13} />
+          <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {missingError || '预览缓存已清空，点击右侧一键重新生成预览'}
+          </span>
+        </>
+      ) : (
+        <>
+          <IconMic size={13} />
+          <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            当前为无声排版预览（缓存已清理或尚未配音），可一键生成真声预览
+          </span>
+        </>
+      )}
+    </span>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      {runningJob ? (
+        <button className="rv-btn" onClick={onOpenJobs}>
+          <IconActivity size={12} />
+          查看日志
+        </button>
+      ) : (
+        <>
+          <button className="rv-btn" onClick={() => onRebuildPreview('dry-preview')}>
+            <IconGrid size={12} />
+            刷新分镜
+          </button>
+          <button className="rv-btn amber" onClick={() => onRebuildPreview('preview')}>
+            <IconMic size={12} />
+            生成真声预览
+          </button>
+        </>
+      )}
+    </div>
+  </div>
+);

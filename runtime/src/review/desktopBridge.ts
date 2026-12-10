@@ -1,0 +1,353 @@
+/**
+ * Typed client for Video Studio Desktop Workspace Daemon (`workspace_server.py`)
+ * and optional Electron macOS native preload bridge (`window.vstudioDesktop`).
+ * Zero Electron imports — 100% browser-safe and backward-compatible with `review_server.py`.
+ */
+
+export interface EditionSummary {
+  editionId: string;
+  lang: 'en' | 'zh' | string;
+  label: string;
+  slug: string;
+  title: string;
+  projectDir: string;
+  projectFile: string;
+  projectFileName: string;
+  outDir: string;
+  chapterCount: number;
+  sceneCount: number;
+  enabledSceneCount: number;
+  durationSec: number;
+  hasPreviewBundle: boolean;
+  previewMode: string;
+  bundleVersion: string;
+  hasStoryboard: boolean;
+  storyboardPath: string;
+  hasCover?: boolean;
+  coverPath?: string;
+  thumbKind?: 'cover' | 'qa' | 'storyboard' | '';
+  hasMasterMp4: boolean;
+  mp4Path: string;
+  srtPath: string;
+  zhSrtPath: string;
+  approvedCount: number;
+  noteCount: number;
+  cacheBytes: number;
+  renderCacheBytes?: number;
+  previewCacheBytes?: number;
+  ttsCacheBytes?: number;
+  updatedAt: number;
+}
+
+export interface ProjectSummary {
+  projectDir: string;
+  projectName: string;
+  folderName: string;
+  defaultEditionId: string;
+  editions: EditionSummary[];
+  totalCacheBytes: number;
+  renderCacheBytes?: number;
+  previewCacheBytes?: number;
+  ttsCacheBytes?: number;
+  updatedAt: number;
+  lastOpenedAt?: number;
+  lastEditionId?: string;
+}
+
+export interface LiveStudioEntry {
+  port: number;
+  slug: string;
+  projectDir: string;
+  projectTitle: string;
+  engine: string;
+}
+
+export interface JobInfo {
+  id: string;
+  kind: string;
+  label: string;
+  projectDir: string;
+  editionId: string;
+  slug: string;
+  outDir: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  stage: string;
+  startedAt: number;
+  finishedAt?: number | null;
+  returnCode?: number | null;
+  error?: string;
+  outputPath?: string;
+  logCount?: number;
+  logs?: string[];
+  newLogs?: string[];
+}
+
+export interface WorkspaceEnvironment {
+  skillRoot: string;
+  pythonBin: string;
+  nodeBin?: string;
+  nodeReady?: boolean;
+  ffmpegBin: string;
+  ffmpegReady: boolean;
+  chromePath: string;
+  chromeReady: boolean;
+  mlxDaemonOnline: boolean;
+}
+
+export interface WorkspaceStatusResponse {
+  ok: boolean;
+  workspaceMode: boolean;
+  activeProject: ProjectSummary | null;
+  activeEdition: EditionSummary | null;
+  recentProjects: ProjectSummary[];
+  jobs: JobInfo[];
+  environment: WorkspaceEnvironment;
+}
+
+export interface FieldSpec {
+  type: 'string' | 'number' | 'boolean' | 'tone' | 'mode' | 'enum' | 'media' | 'json';
+  section: 'header' | 'specific';
+  options?: string[];
+  cjkBudget?: { target: number; max: number; kind: 'pill' | 'title' | 'detail' };
+}
+
+export interface PrimitiveSpec {
+  headerKeys: string[];
+  specificKeys: string[];
+  modes: string[];
+  fields: Record<string, FieldSpec>;
+}
+
+export interface EditorSpecs {
+  primitives: Record<string, PrimitiveSpec>;
+  tones: string[];
+  mediaFields: string[];
+  availableAvatarMoods: string[];
+  avatarPackName: string;
+  sceneTotalCjkLimit: number;
+}
+
+export interface EditHistoryStatus {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undoLabel: string;
+  redoLabel: string;
+  lastWrittenHash: string;
+  externalChanged: boolean;
+}
+
+export interface DirtyTtsItem {
+  sceneId: string;
+  clauseIndex: number;
+  reason: string;
+  currentTts?: string;
+  stagedTts?: string;
+}
+
+export interface RawProjectJson {
+  slug?: string;
+  title?: string;
+  fps?: number;
+  speed_factor?: number;
+  show_subtitles?: boolean;
+  show_waveform?: boolean;
+  subtitle_font_size?: number;
+  waveform_style?: string;
+  avatar?: unknown;
+  default_voice?: string;
+  default_preset?: string;
+  chapters: Array<{
+    title?: string;
+    scenes: Array<{
+      id: string;
+      primitive: string;
+      disabled?: boolean;
+      avatar?: boolean;
+      avatarMood?: string;
+      avatarMoodDurationSec?: number;
+      pause_after_ms?: number;
+      sfx?: boolean;
+      data?: Record<string, any>;
+      clauses: Array<string | Record<string, any>>;
+    }>;
+  }>;
+}
+
+export interface EditorSourceResponse {
+  ok: boolean;
+  projectDir: string;
+  projectFile: string;
+  outDir: string;
+  editionId: string;
+  lang: string;
+  slug: string;
+  sourceHash: string;
+  source: RawProjectJson;
+  lintWarnings: string[];
+  schemaError: string;
+  history: EditHistoryStatus;
+  dirtyTts: DirtyTtsItem[];
+  specs: EditorSpecs;
+}
+
+export interface PatchOp {
+  op:
+    | 'update_scene_data'
+    | 'update_scene_meta'
+    | 'update_clause'
+    | 'update_project_meta'
+    | 'reorder_scenes';
+  [key: string]: any;
+}
+
+export interface PatchResponse {
+  ok: boolean;
+  conflict?: boolean;
+  error?: string;
+  tier?: 'instant' | 'restitch' | 'resynth';
+  needsRebuild?: string;
+  sourceHash?: string;
+  bundleVersion?: string;
+  lintWarnings?: string[];
+  history?: EditHistoryStatus;
+  dirtyTts?: DirtyTtsItem[];
+  source?: RawProjectJson;
+}
+
+export interface VStudioDesktopAPI {
+  isDesktop: boolean;
+  platform: string;
+  openProjectDialog: () => Promise<string | null>;
+  pickAssetDialog: (kind?: 'image' | 'video' | 'any') => Promise<string | null>;
+  revealInFinder: (targetPath: string) => Promise<void>;
+  openPath: (targetPath: string) => Promise<void>;
+  notify: (title: string, body: string, revealPath?: string) => Promise<void>;
+  getPathForFile?: (file: File) => string;
+  onMenuAction: (cb: (action: string, payload?: any) => void) => () => void;
+  onOpenExternalProject: (cb: (targetPath: string, editionId?: string) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    vstudio_workspace?: boolean;
+    vstudioDesktop?: VStudioDesktopAPI;
+  }
+}
+
+export function isWorkspaceMode(): boolean {
+  return Boolean(typeof window !== 'undefined' && window.vstudio_workspace);
+}
+
+export function getDesktopBridge(): VStudioDesktopAPI | null {
+  if (typeof window !== 'undefined' && window.vstudioDesktop && window.vstudioDesktop.isDesktop) {
+    return window.vstudioDesktop;
+  }
+  return null;
+}
+
+export function countCjkChars(text: string): number {
+  const m = String(text || '').match(/[\u4e00-\u9fff]/g);
+  return m ? m.length : 0;
+}
+
+export function formatBytes(bytes: number): string {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    cache: 'no-store',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok && !data.conflict) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const workspaceApi = {
+  getStatus: () => apiJson<WorkspaceStatusResponse>('/api/workspace/status'),
+  getLiveStudios: () => apiJson<{ ok: boolean; studios: LiveStudioEntry[] }>('/api/workspace/live-studios'),
+  stopLiveStudios: (opts: { port?: number; all?: boolean }) =>
+    apiJson<{ ok: boolean; stoppedPorts: number[]; remaining: LiveStudioEntry[] }>('/api/workspace/live-studios/stop', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+  openProject: (path: string, editionId?: string, autoDryPreview = true) =>
+    apiJson<{ ok: boolean; project: ProjectSummary; activeEdition: EditionSummary }>('/api/workspace/open', {
+      method: 'POST',
+      body: JSON.stringify({ path, editionId, autoDryPreview }),
+    }),
+  switchEdition: (editionId: string) =>
+    apiJson<{ ok: boolean; project: ProjectSummary; activeEdition: EditionSummary }>('/api/workspace/switch-edition', {
+      method: 'POST',
+      body: JSON.stringify({ editionId }),
+    }),
+  closeProject: () => apiJson<{ ok: boolean }>('/api/workspace/close', { method: 'POST', body: '{}' }),
+  removeRecent: (projectDir: string) =>
+    apiJson<{ ok: boolean }>('/api/workspace/recent/remove', {
+      method: 'POST',
+      body: JSON.stringify({ projectDir }),
+    }),
+  cleanCache: (projectDir: string, mode: 'render' | 'all' = 'all') =>
+    apiJson<{ ok: boolean; mode?: 'render' | 'all'; reclaimedBytes: number; closedActiveProject?: boolean }>(
+      '/api/workspace/cache/clean',
+      {
+        method: 'POST',
+        body: JSON.stringify({ projectDir, mode }),
+      }
+    ),
+
+  getEditorSource: () => apiJson<EditorSourceResponse>('/api/editor/source'),
+  patchProject: (ops: PatchOp[], opts?: { label?: string; baseHash?: string; force?: boolean }) =>
+    apiJson<PatchResponse>('/api/editor/patch', {
+      method: 'POST',
+      body: JSON.stringify({
+        ops,
+        label: opts?.label || '',
+        baseHash: opts?.baseHash || '',
+        force: Boolean(opts?.force),
+      }),
+    }),
+  undo: () => apiJson<PatchResponse & { label?: string }>('/api/editor/undo', { method: 'POST', body: '{}' }),
+  redo: () => apiJson<PatchResponse & { label?: string }>('/api/editor/redo', { method: 'POST', body: '{}' }),
+  reloadExternal: () => apiJson<{ ok: boolean; sourceHash: string }>('/api/editor/reload-external', { method: 'POST', body: '{}' }),
+  importAssetPath: (sourcePath: string, sceneId?: string, field?: string) =>
+    apiJson<{ ok: boolean; asset: { relativePath: string; fileName: string }; patch?: PatchResponse }>('/api/editor/import-asset', {
+      method: 'POST',
+      body: JSON.stringify({ sourcePath, sceneId, field }),
+    }),
+  importAssetBase64: (fileName: string, base64Data: string, sceneId?: string, field?: string) =>
+    apiJson<{ ok: boolean; asset: { relativePath: string; fileName: string }; patch?: PatchResponse }>('/api/editor/import-asset', {
+      method: 'POST',
+      body: JSON.stringify({ fileName, base64Data, sceneId, field }),
+    }),
+
+  listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),
+  startJob: (payload: {
+    kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-4k60' | 'export-srt';
+    subtitles?: boolean;
+    noAvatar?: boolean;
+    noStoryboard?: boolean;
+    noQaSheet?: boolean;
+    forceRender?: boolean;
+  }) =>
+    apiJson<{ ok: boolean; job?: JobInfo; instant?: boolean; srtPath?: string; zhSrtPath?: string }>('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cancelJob: (jobId: string) =>
+    apiJson<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }),
+};

@@ -361,6 +361,7 @@ def lint_project(
             warnings.append(f"[Voice Pending] Default voice '{vid}' weights are not trained yet ({vcfg.get('gpt_weights')}).")
 
     prev_prim = None
+    enabled_scenes_total = 0
     for c_idx, ch in enumerate(chapters, 1):
         if ch.get("voice"):
             cvid, cvcfg = resolve_voice_entry(ch.get("voice"), reg)
@@ -374,6 +375,12 @@ def lint_project(
                 f"[Chapter {c_idx}] Has {len(scenes)} scenes (>12). Split into 45-60s chapters for faster incremental rendering."
             )
         for sc in scenes:
+            sc_disabled = sc.get("disabled")
+            if sc_disabled is not None and not isinstance(sc_disabled, bool):
+                raise ValueError(f"Scene '{sc.get('id')}' field 'disabled' must be a boolean, got {type(sc_disabled).__name__}.")
+            is_disabled = bool(sc_disabled)
+            if not is_disabled:
+                enabled_scenes_total += 1
             if not sc.get("clauses"):
                 raise ValueError(f"Scene '{sc.get('id')}' in Chapter {c_idx} must contain non-empty 'clauses' array.")
             if sc.get("voice"):
@@ -398,9 +405,10 @@ def lint_project(
                 warnings.append(
                     f"[No-Emoji Policy] Scene '{sc.get('id')}' ({prim}) contains emoji in scene.data. Prefer pure text + code-drawn vector icon keys (e.g. 'bot', 'lock', 'zap', 'scale', 'cog', 'trash', 'alert')."
                 )
-            if prim == prev_prim:
-                warnings.append(f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'. Consider alternating!")
-            prev_prim = prim
+            if not is_disabled:
+                if prim == prev_prim:
+                    warnings.append(f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'. Consider alternating!")
+                prev_prim = prim
             warnings.extend(audit_scene_canvas_copy(str(sc.get("id")), str(prim), sc_data))
 
             if avatar_cfg:
@@ -413,6 +421,13 @@ def lint_project(
                     )
 
             for cl in sc.get("clauses", []):
+                for p_key in ("pause_ms", "pause_after_ms"):
+                    p_val = cl.get(p_key)
+                    if p_val is not None:
+                        if isinstance(p_val, bool) or not isinstance(p_val, (int, float)):
+                            raise ValueError(f"Scene '{sc.get('id')}' clause field '{p_key}' must be a number (0..5000), got {p_val!r}.")
+                        if float(p_val) < 0 or float(p_val) > 5000:
+                            warnings.append(f"[Pause Range] Scene '{sc.get('id')}' clause {p_key}={p_val} is outside 0..5000ms and will be clamped.")
                 if avatar_cfg:
                     cl_mood = extract_clause_avatar_mood(cl)
                     if cl_mood and cl_mood != "normal" and cl_mood not in available_avatar_moods:
@@ -448,6 +463,8 @@ def lint_project(
                 if re.search(r"[A-Za-z]", tts):
                     has_any_en_clause = True
                 warnings.extend(audit_bilingual_prosody(str(sc.get("id")), tts, disp))
+    if enabled_scenes_total == 0:
+        raise ValueError("Project must contain at least one enabled scene (all scenes have disabled=true).")
     if warn_missing_oov_dict and has_any_en_clause:
         oov_diag = get_english_vocab_diagnostic()
         if oov_diag:

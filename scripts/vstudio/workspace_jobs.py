@@ -1,0 +1,406 @@
+"""Workspace multi-project state store and async build/export subprocess job manager."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT
+from .mlx_audio_daemon import get_mlx_audio_daemon_status
+from .project_editor import (
+    EditHistoryStore,
+    compute_file_sha256,
+    discover_project_dir,
+    rebuild_dry_preview_bundle,
+    resolve_preview_paths,
+)
+from .review_server import _read_json_safe
+from .studio_daemon import atomic_write_json
+
+
+_MAX_RECENT_PROJECTS = 24
+
+
+def default_desktop_state_path() -> Path:
+    override = os.environ.get("VSTUDIO_DESKTOP_STATE")
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".config" / "video-studio" / "desktop_state.json").resolve()
+
+
+def parse_job_progress(line: str, current_pct: int, current_stage: str) -> tuple[int, str]:
+    s = (line or "").strip()
+    if not s:
+        return current_pct, current_stage
+    if "Lint passed" in s or "LINT WARN" in s:
+        return max(current_pct, 8), "校验工程 Schema & Lint"
+    if "[VoiceClone" in s or "Synthesiz" in s or "TTS" in s:
+        return max(current_pct, min(42, current_pct + 2)), "语音克隆合成与对齐"
+    if "[Capture" in s or "capture_web" in s:
+        return max(current_pct, 48), "录制 60fps 网页素材"
+    if "Timeline Ready" in s or "DRY-PREVIEW" in s:
+        return max(current_pct, 60), "组装时间轴与波形"
+    if "[Storyboard]" in s or "storyboard" in s.lower():
+        return max(current_pct, 78), "渲染分镜总览图"
+    if "[Bundle]" in s:
+        return max(current_pct, 55), "编译 Remotion 渲染包"
+    if "Rendering chapter" in s or "render " in s.lower() or "Studio16x9" in s:
+        return max(current_pct, min(88, current_pct + 4)), "渲染视频章节画面"
+    if "QA contact sheet" in s or "qa_sheet" in s:
+        return max(current_pct, 94), "生成 2×3 质检抽帧表"
+    if "Master Ready" in s or "_16x9.mp4" in s or "Done!" in s:
+        return max(current_pct, 97), "封装终版 MP4 与字幕"
+    return current_pct, current_stage
+
+
+class JobRecord:
+    def __init__(
+        self,
+        job_id: str,
+        kind: str,
+        label: str,
+        project_dir: str,
+        edition_id: str,
+        slug: str,
+        out_dir: str,
+        cmd: list[str],
+    ) -> None:
+        self.id = job_id
+        self.kind = kind
+        self.label = label
+        self.project_dir = project_dir
+        self.edition_id = edition_id
+        self.slug = slug
+        self.out_dir = out_dir
+        self.cmd = cmd
+        self.status = "running"
+        self.progress = 5
+        self.stage = "启动任务..."
+        self.started_at = round(time.time(), 3)
+        self.finished_at: float | None = None
+        self.return_code: int | None = None
+        self.error = ""
+        self.output_path = ""
+        self.logs: list[str] = []
+        self.proc: subprocess.Popen[str] | None = None
+        self.cond = threading.Condition()
+
+    def to_dict(self, include_logs: bool = False) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "id": self.id,
+            "kind": self.kind,
+            "label": self.label,
+            "projectDir": self.project_dir,
+            "editionId": self.edition_id,
+            "slug": self.slug,
+            "outDir": self.out_dir,
+            "status": self.status,
+            "progress": self.progress,
+            "stage": self.stage,
+            "startedAt": self.started_at,
+            "finishedAt": self.finished_at,
+            "returnCode": self.return_code,
+            "error": self.error,
+            "outputPath": self.output_path,
+            "logCount": len(self.logs),
+        }
+        if include_logs:
+            d["logs"] = list(self.logs[-200:])
+        return d
+
+
+class JobManager:
+    """Manages async `build_video.py` preview/export subprocesses with live SSE log & progress streaming."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, JobRecord] = {}
+        self._order: list[str] = []
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._jobs[jid].to_dict(include_logs=False) for jid in reversed(self._order[-20:]) if jid in self._jobs]
+
+    def get_job(self, job_id: str) -> JobRecord | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def start_subprocess_job(
+        self,
+        kind: str,
+        label: str,
+        project_dir: str,
+        edition_id: str,
+        slug: str,
+        out_dir: str,
+        cmd: list[str],
+        cwd: Path,
+        expected_output: str = "",
+    ) -> JobRecord:
+        job_id = f"job_{uuid.uuid4().hex[:10]}"
+        rec = JobRecord(job_id, kind, label, project_dir, edition_id, slug, out_dir, cmd)
+        rec.output_path = expected_output
+        with self._lock:
+            self._jobs[job_id] = rec
+            self._order.append(job_id)
+
+        def _runner() -> None:
+            try:
+                env = dict(os.environ)
+                env["PYTHONUNBUFFERED"] = "1"
+                extra_dirs: list[str] = []
+                for bin_cand in (NODE_BIN, FFMPEG, sys.executable):
+                    if bin_cand and Path(bin_cand).is_file():
+                        extra_dirs.append(str(Path(bin_cand).parent))
+                if extra_dirs:
+                    cur_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+                    merged_parts = list(dict.fromkeys([*extra_dirs, *cur_parts]))
+                    env["PATH"] = os.pathsep.join(merged_parts)
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(cwd),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    env=env,
+                )
+                rec.proc = proc
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    with rec.cond:
+                        rec.logs.append(line)
+                        if len(rec.logs) > 400:
+                            rec.logs = rec.logs[-400:]
+                        rec.progress, rec.stage = parse_job_progress(line, rec.progress, rec.stage)
+                        rec.cond.notify_all()
+                rc = proc.wait()
+                with rec.cond:
+                    rec.return_code = rc
+                    rec.finished_at = round(time.time(), 3)
+                    if rec.status == "cancelled":
+                        rec.stage = "已取消"
+                    elif rc == 0:
+                        rec.status = "done"
+                        rec.progress = 100
+                        rec.stage = "完成"
+                    else:
+                        rec.status = "error"
+                        rec.stage = f"失败 (exit {rc})"
+                        rec.error = "\n".join(rec.logs[-8:]) or f"Process exited with code {rc}"
+                    rec.cond.notify_all()
+            except Exception as exc:
+                with rec.cond:
+                    rec.status = "error"
+                    rec.finished_at = round(time.time(), 3)
+                    rec.stage = "启动异常"
+                    rec.error = str(exc)
+                    rec.logs.append(f"[ERROR] {exc}")
+                    rec.cond.notify_all()
+
+        threading.Thread(target=_runner, name=f"vstudio-{job_id}", daemon=True).start()
+        return rec
+
+    def cancel_job(self, job_id: str) -> bool:
+        rec = self.get_job(job_id)
+        if not rec:
+            return False
+        with rec.cond:
+            if rec.status != "running":
+                return False
+            rec.status = "cancelled"
+            rec.stage = "正在终止..."
+            proc = rec.proc
+            rec.cond.notify_all()
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            except Exception:
+                pass
+        return True
+
+    def shutdown_all(self) -> None:
+        with self._lock:
+            running_ids = [jid for jid, r in self._jobs.items() if r.status == "running"]
+        for jid in running_ids:
+            self.cancel_job(jid)
+
+
+class WorkspaceState:
+    """Thread-safe multi-project desktop workspace state persisted in `~/.config/video-studio/desktop_state.json`."""
+
+    def __init__(self, dist_dir: Path, state_path: Path | None = None) -> None:
+        self.dist_dir = dist_dir.resolve()
+        self.state_path = (state_path or default_desktop_state_path()).resolve()
+        self._lock = threading.RLock()
+        self.active_project_dir: Path | None = None
+        self.active_edition_id: str = ""
+        self.jobs = JobManager()
+        self._persisted = self._load_persisted()
+
+    def _load_persisted(self) -> dict[str, Any]:
+        data = _read_json_safe(self.state_path)
+        if not isinstance(data.get("recentProjects"), list):
+            data["recentProjects"] = []
+        return data
+
+    def _save_persisted(self) -> None:
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.state_path, self._persisted)
+        except OSError:
+            pass
+
+    def _record_recent(self, proj_dir: Path, edition_id: str) -> None:
+        p_str = str(proj_dir.resolve())
+        recents = [
+            it for it in (self._persisted.get("recentProjects") or []) if isinstance(it, dict) and str(it.get("path") or "") != p_str
+        ]
+        recents.insert(0, {"path": p_str, "lastOpenedAt": round(time.time(), 3), "lastEditionId": edition_id})
+        self._persisted["recentProjects"] = recents[:_MAX_RECENT_PROJECTS]
+        self._persisted["lastProjectDir"] = p_str
+        self._persisted["lastEditionId"] = edition_id
+        self._save_persisted()
+
+    def app_hash(self) -> str:
+        hf = self.dist_dir / "build.hash"
+        try:
+            return hf.read_text(encoding="utf-8").strip() if hf.is_file() else ""
+        except OSError:
+            return ""
+
+    def list_recent_projects(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            recents = list(self._persisted.get("recentProjects") or [])
+        for entry in recents:
+            p_str = str(entry.get("path") or "")
+            if not p_str or not Path(p_str).exists():
+                continue
+            try:
+                info = discover_project_dir(p_str)
+                info["lastOpenedAt"] = entry.get("lastOpenedAt", 0)
+                info["lastEditionId"] = entry.get("lastEditionId", info["defaultEditionId"])
+                out.append(info)
+            except Exception:
+                continue
+        return out
+
+    def remove_recent(self, project_dir: str) -> None:
+        target = str(Path(project_dir).expanduser().resolve())
+        with self._lock:
+            self._persisted["recentProjects"] = [
+                it for it in (self._persisted.get("recentProjects") or []) if isinstance(it, dict) and str(it.get("path") or "") != target
+            ]
+            if self._persisted.get("lastProjectDir") == target:
+                self._persisted["lastProjectDir"] = ""
+            self._save_persisted()
+
+    def open_project(self, target_path: str | Path, edition_id: str | None = None, auto_dry_preview: bool = True) -> dict[str, Any]:
+        with self._lock:
+            info = discover_project_dir(target_path)
+            editions = info["editions"]
+            chosen = next((ed for ed in editions if edition_id and ed["editionId"] == edition_id), None)
+            if chosen is None:
+                chosen = next((ed for ed in editions if ed["editionId"] == info["defaultEditionId"]), editions[0])
+
+            proj_dir = Path(info["projectDir"]).resolve()
+            proj_file = Path(chosen["projectFile"]).resolve()
+            out_dir = Path(chosen["outDir"]).resolve()
+            slug = str(chosen["slug"])
+
+            cur_hash = compute_file_sha256(proj_file)
+            hist = EditHistoryStore(out_dir, slug)
+            if not hist.status(current_hash=cur_hash)["lastWrittenHash"]:
+                hist.set_known_hash(cur_hash)
+
+            bundle_err = ""
+            if auto_dry_preview and not chosen.get("hasPreviewBundle"):
+                try:
+                    rebuild_dry_preview_bundle(json.loads(proj_file.read_text(encoding="utf-8")), proj_dir, out_dir)
+                    info = discover_project_dir(proj_dir)
+                    chosen = next((ed for ed in info["editions"] if ed["editionId"] == chosen["editionId"]), info["editions"][0])
+                except Exception as exc:
+                    bundle_err = str(exc)
+                    print(f"[vstudio-workspace] Failed to build dry-preview bundle for {proj_file}: {exc}", file=sys.stderr, flush=True)
+
+            self.active_project_dir = proj_dir
+            self.active_edition_id = chosen["editionId"]
+            self._record_recent(proj_dir, chosen["editionId"])
+            return {"ok": True, "project": info, "activeEdition": chosen, "bundleError": bundle_err}
+
+    def close_project(self) -> None:
+        with self._lock:
+            self.active_project_dir = None
+            self.active_edition_id = ""
+
+    def get_active_context(self) -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
+        with self._lock:
+            if self.active_project_dir is None or not self.active_project_dir.exists():
+                return None, None
+            try:
+                info = discover_project_dir(self.active_project_dir)
+            except Exception:
+                return None, None
+            chosen = next((ed for ed in info["editions"] if ed["editionId"] == self.active_edition_id), info["editions"][0])
+            self.active_edition_id = chosen["editionId"]
+            return info, chosen
+
+    def active_paths(self) -> dict[str, Any] | None:
+        info, chosen = self.get_active_context()
+        if not info or not chosen:
+            return None
+        proj_dir = Path(info["projectDir"]).resolve()
+        proj_file = Path(chosen["projectFile"]).resolve()
+        out_dir = Path(chosen["outDir"]).resolve()
+        slug = str(chosen["slug"])
+        return {
+            "project": info,
+            "edition": chosen,
+            "projDir": proj_dir,
+            "projFile": proj_file,
+            "outDir": out_dir,
+            "slug": slug,
+            **resolve_preview_paths(proj_dir, out_dir, slug),
+        }
+
+    def environment_info(self) -> dict[str, Any]:
+        try:
+            mlx_st = get_mlx_audio_daemon_status()
+        except Exception:
+            mlx_st = None
+        return {
+            "skillRoot": str(SKILL_ROOT),
+            "pythonBin": sys.executable,
+            "nodeBin": NODE_BIN,
+            "nodeReady": bool(NODE_BIN and (Path(NODE_BIN).is_file() or shutil.which(NODE_BIN))),
+            "ffmpegBin": FFMPEG,
+            "ffmpegReady": bool(FFMPEG and (Path(FFMPEG).is_file() or FFMPEG == "ffmpeg")),
+            "chromePath": CHROME_PATH,
+            "chromeReady": bool(CHROME_PATH and Path(CHROME_PATH).is_file()),
+            "mlxDaemonOnline": bool(mlx_st),
+        }
+
+    def is_known_project_dir(self, cand_dir: Path) -> bool:
+        resolved = cand_dir.resolve()
+        with self._lock:
+            if self.active_project_dir and self.active_project_dir.resolve() == resolved:
+                return True
+            for it in self._persisted.get("recentProjects") or []:
+                p = str(it.get("path") or "")
+                if p and Path(p).resolve() == resolved:
+                    return True
+        return False

@@ -96,7 +96,7 @@ export const StoryboardContactView: React.FC<{
         title="点击在新标签页放大查看原图"
       />
     )}
-    <div style={{ fontSize: 12.5, color: '#A1A1AA', fontWeight: 700 }}>
+    <div style={{ fontSize: 12.5, color: '#888888', fontWeight: 600 }}>
       点击下方任意分镜卡片，立即跳播该幕画面与真声：
     </div>
     <div className="rv-sb-grid">
@@ -115,7 +115,7 @@ export const StoryboardContactView: React.FC<{
           <div className="rv-sc-prim" style={{ alignSelf: 'flex-start' }}>
             {sc.primitive}
           </div>
-          <div style={{ fontSize: 12.5, color: '#E4E4E7', lineHeight: 1.4 }}>
+          <div style={{ fontSize: 12.5, color: '#EDEDED', lineHeight: 1.4 }}>
             {sc.clauses[0]?.displayText || '(无字幕)'}
           </div>
           {sc.clauses[0]?.reviewText && (

@@ -33,6 +33,14 @@ import {
   renderClauseDisplayText,
 } from './ReviewControls';
 import { WaveformScrubBar, type LoopRange } from './WaveformScrubBar';
+import { DESKTOP_EXTRA_STYLES } from './desktopStyles';
+import { ProjectHub } from './ProjectHub';
+import { MicroEditPanel } from './MicroEditPanel';
+import { ExportModal, JobsDrawer, PreviewRebuildBanner } from './ExportAndJobsModal';
+import { ReviewTopbar } from './ReviewTopbar';
+import { LowerTimelineDeck } from './LowerTimelineDeck';
+import { useDesktopWorkspace } from './useDesktopWorkspace';
+import { IconArrowLeft, IconCheck, IconCopy, IconEdit, IconPause, IconPlay, IconPlus, IconRepeat, IconSave, IconSkipBack, IconSkipForward, IconSliders, IconTerminal } from './Icons';
 
 type ViewMode = 'full' | 'diff' | 'storyboard';
 type LowerDeckTab = 'timeline' | 'scene_detail';
@@ -42,6 +50,10 @@ interface BundleApiResponse extends StudioPreviewProps {
   hasStoryboard?: boolean;
   storyboardUrl?: string;
   reviewNotesPath?: string;
+  noActiveProject?: boolean;
+  missingPreviewBundle?: boolean;
+  error?: string;
+  editionId?: string;
 }
 
 export const ReviewApp: React.FC = () => {
@@ -120,20 +132,26 @@ export const ReviewApp: React.FC = () => {
   );
 
   const fetchBundle = useCallback(
-    async (isReload = false) => {
+    async (isReload = false, silentToast = false) => {
       try {
         const res = await fetch('/api/bundle', { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as BundleApiResponse;
+        if (data.noActiveProject) {
+          setBundle(null);
+          return;
+        }
         setBundle(data);
         setLoadErr('');
         bundleVersionRef.current = String(data.bundleVersion || '');
         if (data.projectTitle || data.slug) {
           document.title = `[${data.slug || 'review'}] ${data.projectTitle || 'Review Studio'} · Video Studio`;
         }
-        if (isReload) {
+        if (isReload && !silentToast) {
           setSbCacheBust(Date.now());
-          showToast(`🔄 工程已热更新 (Round ${data.diffSummary?.round || 1})`);
+          showToast(`工程已热更新 (Round ${data.diffSummary?.round || 1})`);
+        } else if (isReload) {
+          setSbCacheBust(Date.now());
         }
       } catch (err) {
         setLoadErr(String(err));
@@ -142,9 +160,58 @@ export const ReviewApp: React.FC = () => {
     [showToast]
   );
 
-  useEffect(() => {
-    fetchBundle(false);
-  }, [fetchBundle]);
+  const menuNavRef = useRef<(action: string) => void>(() => {});
+  const resetEditionUi = useCallback(() => {
+    notesInitializedRef.current = false;
+    setNotes({});
+    setApprovedScenes({});
+    setOpenBoxes({});
+    setCurrentFrame(0);
+    setViewMode('full');
+    setLoopMode('off');
+    setLoopTarget(null);
+  }, []);
+
+  const {
+    wsMode,
+    desktop,
+    isMacDesktop,
+    wsReady,
+    showHub,
+    setShowHub,
+    activeProject,
+    activeEdition,
+    recentProjects,
+    wsEnv,
+    inspectorTab,
+    setInspectorTab,
+    editorState,
+    showExportModal,
+    setShowExportModal,
+    showJobsDrawer,
+    setShowJobsDrawer,
+    jobs,
+    logsByJob,
+    sourceHashRef,
+    fetchEditorSource,
+    refreshWorkspaceStatus,
+    handleOpenProject,
+    handleSwitchEdition,
+    handleApplyPatchSuccess,
+    handleTriggerPreviewRebuild,
+    handleTriggerResynth,
+    handleCancelJob,
+    handleJobStarted,
+    runUndo,
+    runRedo,
+  } = useDesktopWorkspace({
+    bundleVersionRef,
+    onFetchBundle: fetchBundle,
+    onResetEditionUi: resetEditionUi,
+    onSetLoadErr: setLoadErr,
+    onToast: showToast,
+    onMenuNavigate: (action) => menuNavRef.current(action),
+  });
 
   // Restore notes & approvals from server / localStorage
   useEffect(() => {
@@ -196,20 +263,27 @@ export const ReviewApp: React.FC = () => {
   // Live hot-reload polling (/api/version every 1.5s)
   useEffect(() => {
     const timer = window.setInterval(async () => {
+      if (wsMode && (showHub || !activeProject)) return;
       try {
         const res = await fetch('/api/version', { cache: 'no-store' });
         if (!res.ok) return;
         const info = await res.json();
         const ver = String(info?.bundleVersion || '');
-        if (ver && bundleVersionRef.current && ver !== bundleVersionRef.current) {
+        if (ver && ver !== bundleVersionRef.current) {
           fetchBundle(true);
+        }
+        if (wsMode) {
+          const sh = String(info?.sourceHash || '');
+          if (sh && sourceHashRef.current && sh !== sourceHashRef.current) {
+            fetchEditorSource();
+          }
         }
       } catch {
         // ignore
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [fetchBundle]);
+  }, [activeProject, fetchBundle, fetchEditorSource, showHub, wsMode]);
 
   // Derived timeline indices & real audio waveform samples
   const chapters = useMemo(() => (Array.isArray(bundle?.chapters) ? bundle!.chapters : []), [bundle]);
@@ -353,14 +427,14 @@ export const ReviewApp: React.FC = () => {
       const next: LoopMode = prev === 'off' ? 'scene' : prev === 'scene' ? 'clause' : 'off';
       if (next === 'off') {
         setLoopTarget(null);
-        showToast('🔁 循环已关闭');
+        showToast('循环已关闭');
       } else if (next === 'scene' && activeScene) {
         setLoopTarget({
           startFrame: activeScene.globalStartFrame,
           endFrame: Math.max(activeScene.globalStartFrame + 10, activeScene.globalEndFrame - 2),
           label: activeScene.sceneId,
         });
-        showToast(`🔁 已开启单幕循环：${activeScene.sceneId}`);
+        showToast(`已开启单幕循环：${activeScene.sceneId}`);
       } else if (next === 'clause' && activeScene && activeClause) {
         setLoopTarget({
           startFrame: activeClause.globalStartFrame,
@@ -370,7 +444,7 @@ export const ReviewApp: React.FC = () => {
           ),
           label: `${activeScene.sceneId} 句#${activeClause.clauseIdx1}`,
         });
-        showToast(`🔁 已开启单句循环：${activeScene.sceneId} 句#${activeClause.clauseIdx1}`);
+        showToast(`已开启单句循环：${activeScene.sceneId} 句#${activeClause.clauseIdx1}`);
       }
       return next;
     });
@@ -483,7 +557,7 @@ export const ReviewApp: React.FC = () => {
         const data = await res.json();
         if (!silent) {
           setSaveState('saved');
-          showToast(`💾 已保存至 ${data.fileName || 'review_notes.md'}`);
+          showToast(`已保存至 ${data.fileName || 'review_notes.md'}`);
         }
       } catch {
         if (!silent) {
@@ -533,7 +607,7 @@ export const ReviewApp: React.FC = () => {
         const approvedCnt = Object.values(nextMap).filter(Boolean).length;
         showToast(
           nextVal
-            ? `✓ ${sceneId} 验收通过 (${approvedCnt}/${fullIndex.scenes.length})`
+            ? `${sceneId} 验收通过 (${approvedCnt}/${fullIndex.scenes.length})`
             : `已取消 ${sceneId} 通过标记`
         );
         // Silently sync approval progress to workspace disk
@@ -570,6 +644,7 @@ export const ReviewApp: React.FC = () => {
     const cl = activeLocation.clause;
     if (!sc) return;
     playerRef.current?.pause();
+    setInspectorTab('review');
     const targetKey = cl ? cl.key : sc.key;
     setChapterFilter('all');
     setEnglishOnly(false);
@@ -610,7 +685,7 @@ export const ReviewApp: React.FC = () => {
       }
       if (notify) {
         const hit = SUB_MODE_OPTIONS.find((o) => o.value === mode);
-        if (hit) showToast(`💬 ${hit.toast}`);
+        if (hit) showToast(hit.toast);
       }
     },
     [showToast]
@@ -625,11 +700,44 @@ export const ReviewApp: React.FC = () => {
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
-  // Pro NLE Keyboard Shortcuts: J / K / L shuttle, [ / ] prev/next scene, Shift+A approve, Shift+C copy, Shift+M mark, Shift+T subtitle mode
+  // Pro NLE Keyboard Shortcuts + macOS Cmd+Z / Cmd+E / Cmd+O + Native Menu Bridge
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (wsMode && (e.metaKey || e.ctrlKey) && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'o' && e.shiftKey) {
+          e.preventDefault();
+          setShowHub((v) => !v);
+          return;
+        }
+        if (lower === 'o' && !e.shiftKey) {
+          e.preventDefault();
+          if (desktop) {
+            desktop.openProjectDialog().then((p) => {
+              if (p) void handleOpenProject(p);
+            });
+          } else {
+            setShowHub(true);
+          }
+          return;
+        }
+        if (lower === 'e' && activeEdition && !showHub) {
+          e.preventDefault();
+          setShowExportModal(true);
+          return;
+        }
+        if (lower === 'z' && !isEditable && activeEdition && !showHub) {
+          e.preventDefault();
+          if (e.shiftKey) runRedo();
+          else runUndo();
+          return;
+        }
+      }
+
+      if (isEditable) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const lower = e.key.toLowerCase();
@@ -660,7 +768,7 @@ export const ReviewApp: React.FC = () => {
           const curIdx = SPEED_OPTIONS.indexOf(playbackRate);
           const nextRate = SPEED_OPTIONS[Math.min(SPEED_OPTIONS.length - 1, Math.max(1, curIdx + 1))];
           setPlaybackRate(nextRate);
-          showToast(`▶ 加速 ${nextRate.toFixed(2).replace(/0$/, '')}x`);
+          showToast(`倍速 ${nextRate.toFixed(2).replace(/0$/, '')}x`);
         }
       } else if (!e.shiftKey && lower === 'j' && viewMode !== 'storyboard') {
         e.preventDefault();
@@ -682,6 +790,13 @@ export const ReviewApp: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    wsMode,
+    desktop,
+    activeEdition,
+    showHub,
+    handleOpenProject,
+    runUndo,
+    runRedo,
     activeLocation,
     copyToClipboard,
     markCurrentPlayheadClause,
@@ -694,6 +809,17 @@ export const ReviewApp: React.FC = () => {
     jumpAdjacentScene,
     showToast,
   ]);
+
+  menuNavRef.current = (action: string) => {
+    if (action === 'view-full') setViewMode('full');
+    else if (action === 'view-diff') {
+      setViewMode('diff');
+      setCurrentFrame(0);
+    } else if (action === 'view-storyboard') setViewMode('storyboard');
+    else if (action === 'play-pause') playerRef.current?.toggle();
+    else if (action === 'prev-scene') jumpAdjacentScene(-1);
+    else if (action === 'next-scene') jumpAdjacentScene(1);
+  };
 
   const noteCount = useMemo(() => Object.keys(notes).length, [notes]);
   const sceneHasNoteMap = useMemo(() => {
@@ -835,12 +961,44 @@ export const ReviewApp: React.FC = () => {
     return pairs;
   }, [activeScene, chapters]);
 
+  const combinedStyles = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}`;
+
+  if (wsMode && (!wsReady || showHub || !activeProject || !activeEdition)) {
+    return (
+      <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
+        <style>{combinedStyles}</style>
+        {!wsReady ? (
+          <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
+            正在启动 Video Studio 工作台…
+          </div>
+        ) : (
+          <ProjectHub
+            recentProjects={recentProjects}
+            environment={wsEnv}
+            hasActiveProject={Boolean(activeProject && activeEdition)}
+            onOpenProject={handleOpenProject}
+            onReturnToActive={() => setShowHub(false)}
+            onRefreshStatus={refreshWorkspaceStatus}
+            onToast={showToast}
+          />
+        )}
+        {showJobsDrawer && <JobsDrawer jobs={jobs} logsByJob={logsByJob} onClose={() => setShowJobsDrawer(false)} onCancelJob={handleCancelJob} />}
+        <div className={`rv-toast ${toastMsg ? 'show' : ''}`}>{toastMsg || '已复制'}</div>
+      </div>
+    );
+  }
+
   if (loadErr) {
     return (
       <>
-        <style>{APP_STYLES}</style>
-        <div style={{ padding: 48, color: '#FCA5A5', fontFamily: 'monospace' }}>
+        <style>{combinedStyles}</style>
+        <div style={{ padding: 48, color: 'var(--coral-text)', fontFamily: '"SF Mono", Menlo, monospace', fontSize: 13 }}>
           Failed to load preview bundle: {loadErr}
+          {wsMode && (
+            <div style={{ marginTop: 14 }}>
+              <button className="rv-btn amber" onClick={() => setShowHub(true)}><IconArrowLeft size={12} /> 返回工程库</button>
+            </div>
+          )}
         </div>
       </>
     );
@@ -849,109 +1007,53 @@ export const ReviewApp: React.FC = () => {
   if (!bundle) {
     return (
       <>
-        <style>{APP_STYLES}</style>
-        <div
-          style={{
-            height: '100vh',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#A1A1AA',
-            fontSize: 15,
-            fontWeight: 700,
-          }}
-        >
+        <style>{combinedStyles}</style>
+        <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
           正在加载 Video Studio 审片台…
         </div>
       </>
     );
   }
 
-  const totalSc = Math.max(1, fullIndex.scenes.length);
-  const approvedPct = (approvedCount / totalSc) * 100;
-  const flaggedPct = (flaggedSceneCount / totalSc) * 100;
+  const runningJobsCount = jobs.filter((j) => j.status === 'running').length;
+  const activePreviewJob = jobs.find((j) => j.status === 'running' && (j.kind === 'preview' || j.kind === 'dry-preview')) || null;
+  const isSilentOrMissingPreview = Boolean(wsMode && (bundle.mode === 'dry-preview' || bundle.missingPreviewBundle || chapters.length === 0));
   const isCurrentSceneApproved = Boolean(
     activeScene && approvedScenes[activeScene.key] && !sceneHasNoteMap[activeScene.key]
   );
 
   return (
-    <>
-      <style>{APP_STYLES}</style>
+    <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
+      <style>{combinedStyles}</style>
       <div className="rv-shell">
-        {/* Integrated 2-Zone Compact Topbar: Speed + HUD sit directly over the player at zero extra height */}
-        <header className="rv-topbar">
-          <div className="rv-topbar-left">
-            <div className="rv-brand">
-              <span className="rv-brand-bar" />
-              <span className="rv-title-compact" title={bundle.projectTitle || bundle.slug}>
-                {bundle.projectTitle || bundle.slug}
-              </span>
-              <span className="rv-meta-chip">
-                <span className="rv-live-dot" />
-                {formatTimecode(fullIndex.totalDurationSec)}
-              </span>
-            </div>
-
-            <div className="rv-mode-tabs">
-              <button
-                className={`rv-mode-btn ${viewMode === 'full' ? 'active' : ''}`}
-                onClick={() => setViewMode('full')}
-              >
-                ▶ 全片
-              </button>
-              <button
-                className={`rv-mode-btn ${viewMode === 'diff' ? 'active' : ''}`}
-                onClick={() => {
-                  setViewMode('diff');
-                  setCurrentFrame(0);
-                }}
-              >
-                ⚡ 变更
-                {changedSceneCount > 0 && <span className="rv-badge-mini">{changedSceneCount}</span>}
-              </button>
-              <button
-                className={`rv-mode-btn ${viewMode === 'storyboard' ? 'active' : ''}`}
-                onClick={() => setViewMode('storyboard')}
-              >
-                ▦ 分镜
-              </button>
-            </div>
-
-            <div className="rv-player-controls-top">
-              <button
-                className={`rv-btn ${previewHud ? 'active' : ''}`}
-                onClick={() => setPreviewHud((v) => !v)}
-                title="切换视频画面内的定位角标和 TTS 注音叠层（导出 MP4 时永远隐藏）"
-              >
-                HUD:{previewHud ? '开' : '关'}
-              </button>
-              <ReviewSubModeToggle
-                mode={effectiveReviewSubMode}
-                hasReviewText={hasReviewText}
-                exportSubtitlesEnabled={exportSubtitlesEnabled}
-                onSelect={(mode) => selectReviewSubMode(mode, true)}
-              />
-            </div>
-          </div>
-
-          <div className="rv-topbar-right">
-            <div className="rv-approval-wrap">
-              <div className="rv-approval-text">
-                <span style={{ color: '#34D399' }}>✓ 通过 {approvedCount}/{fullIndex.scenes.length}</span>
-                {flaggedSceneCount > 0 && (
-                  <span style={{ color: '#FCA5A5' }}>· 待改 {flaggedSceneCount}</span>
-                )}
-              </div>
-              <div className="rv-approval-track" title={`已验收 ${approvedCount} 幕 · 待修改 ${flaggedSceneCount} 幕`}>
-                <div className="rv-approval-ok" style={{ width: `${approvedPct.toFixed(1)}%` }} />
-                <div className="rv-approval-todo" style={{ width: `${flaggedPct.toFixed(1)}%` }} />
-              </div>
-            </div>
-            <span style={{ fontSize: 11, color: '#A1A1AA', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-              {hasReviewText ? 'J/K/L · [/] · Shift+A/C/M/T' : 'J/K/L · [/] 切幕 · Shift+A/C/M'}
-            </span>
-          </div>
-        </header>
+        <ReviewTopbar
+          wsMode={wsMode}
+          projectTitle={bundle.projectTitle || ''}
+          slug={bundle.slug || ''}
+          totalDurationSec={fullIndex.totalDurationSec}
+          activeProject={activeProject}
+          activeEdition={activeEdition}
+          viewMode={viewMode}
+          changedSceneCount={changedSceneCount}
+          previewHud={previewHud}
+          effectiveReviewSubMode={effectiveReviewSubMode}
+          hasReviewText={hasReviewText}
+          exportSubtitlesEnabled={exportSubtitlesEnabled}
+          approvedCount={approvedCount}
+          totalScenes={fullIndex.scenes.length}
+          flaggedSceneCount={flaggedSceneCount}
+          runningJobsCount={runningJobsCount}
+          onOpenHub={() => setShowHub(true)}
+          onSwitchEdition={handleSwitchEdition}
+          onSelectViewMode={(mode) => {
+            setViewMode(mode);
+            if (mode === 'diff') setCurrentFrame(0);
+          }}
+          onToggleHud={() => setPreviewHud((v) => !v)}
+          onSelectSubMode={(mode) => selectReviewSubMode(mode, true)}
+          onToggleJobs={() => setShowJobsDrawer((v) => !v)}
+          onOpenExport={() => setShowExportModal(true)}
+        />
 
         {/* Main Split Workspace */}
         <div className="rv-main">
@@ -967,10 +1069,19 @@ export const ReviewApp: React.FC = () => {
               />
             ) : (
               <>
+                {isSilentOrMissingPreview && (
+                  <PreviewRebuildBanner
+                    missingBundle={Boolean(bundle.missingPreviewBundle || chapters.length === 0)}
+                    missingError={bundle.error}
+                    runningJob={activePreviewJob}
+                    onRebuildPreview={handleTriggerPreviewRebuild}
+                    onOpenJobs={() => setShowJobsDrawer(true)}
+                  />
+                )}
                 <div className="rv-player-area">
                   <div className="rv-player-frame">
                     <Player
-                      key={viewMode}
+                      key={`${viewMode}_${bundle.mode || 'none'}_${bundle.editionId || ''}`}
                       ref={playerRef}
                       component={viewMode === 'diff' ? StudioDiffVideo : StudioFullVideo}
                       inputProps={playerInputProps}
@@ -1017,19 +1128,19 @@ export const ReviewApp: React.FC = () => {
                     </div>
                     <div className="rv-step-group" title="切幕与逐秒/逐帧控制（快捷键 [ / ] / J / K / L）">
                       <button className="rv-step-btn" onClick={() => jumpAdjacentScene(-1)} title="上一幕 ([)">
-                        ⏮幕
+                        <IconSkipBack size={12} /> 幕
                       </button>
                       <button className="rv-step-btn" onClick={() => stepPlayhead(-fullIndex.fps)} title="后退 1 秒">
                         -1s
                       </button>
                       <button className="rv-step-btn" onClick={() => playerRef.current?.toggle()} title="播放/暂停 (Space / K)">
-                        {isPlaying ? '⏸' : '▶'}
+                        {isPlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
                       </button>
                       <button className="rv-step-btn" onClick={() => stepPlayhead(fullIndex.fps)} title="前进 1 秒">
                         +1s
                       </button>
                       <button className="rv-step-btn" onClick={() => jumpAdjacentScene(1)} title="下一幕 (])">
-                        幕⏭
+                        幕 <IconSkipForward size={12} />
                       </button>
                     </div>
                     <button
@@ -1039,243 +1150,93 @@ export const ReviewApp: React.FC = () => {
                       onClick={cycleLoopMode}
                       title="点击切换：关闭循环 → 单幕循环 → 单句循环"
                     >
-                      🔁 {loopMode === 'off' ? '循环:关' : loopMode === 'scene' ? '循环幕' : '循环句'}
+                      <IconRepeat size={12} /> {loopMode === 'off' ? '循环:关' : loopMode === 'scene' ? '循环幕' : '循环句'}
                     </button>
                     <button
                       className={`rv-btn ${isCurrentSceneApproved ? 'emerald-solid' : 'emerald'}`}
                       onClick={() => activeScene && toggleSceneApproval(activeScene.sceneId)}
                       title="标记当前幕验收通过 (快捷键 Shift+A)"
                     >
-                      {isCurrentSceneApproved ? '✓ 已通过' : '✓ 通过'}
+                      <IconCheck size={12} /> {isCurrentSceneApproved ? '已通过' : '通过'}
                     </button>
                     <button
-                      className="rv-btn amber"
+                      className="rv-btn"
                       onClick={() => {
                         if (activeScene) copyToClipboard(formatSingleLocator(activeScene, activeClause));
                       }}
                       title="复制当前句定位 (快捷键 Shift+C)"
                     >
-                      📋 复制句
+                      <IconCopy size={12} /> 复制句
                     </button>
                     <button
                       className="rv-btn coral"
                       onClick={markCurrentPlayheadClause}
                       title="暂停并在右侧打开当前句修改框 (快捷键 Shift+M)"
                     >
-                      + 改
+                      <IconPlus size={12} /> 改
                     </button>
                   </div>
                 </div>
 
-                {/* Expanded Lower Half: Chapter Track + Real Audio Waveform Scrubbar + 26-Scene Deck */}
-                <div className="rv-lower-deck">
-                  <div className="rv-timeline-rack">
-                    <div className="rv-ch-track">
-                      {fullIndex.chapters.map((ch) => {
-                        const isActCh = activeLocation.chapter?.chapterIndex === ch.chapterIndex;
-                        return (
-                          <div
-                            key={ch.chapterIndex}
-                            className={`rv-ch-seg ${isActCh ? 'active' : ''}`}
-                            style={{ flex: Math.max(1, ch.durationFrames) }}
-                            onClick={() => seekFullAndPlay(ch.startFrame, true)}
-                            title={`Ch${String(ch.chapterIndex).padStart(2, '0')} · ${ch.chapterTitle} (${formatTimecode(ch.startSec)})`}
-                          >
-                            <span className="rv-ch-seg-lbl">
-                              Ch{String(ch.chapterIndex).padStart(2, '0')} · {ch.chapterTitle}
-                            </span>
-                            <span className="rv-ch-seg-ts">{formatTimecode(ch.startSec)}</span>
-                          </div>
-                        );
-                      })}
-                      <div className="rv-tl-needle" style={{ left: `${playheadPct.toFixed(2)}%` }} />
-                    </div>
-
-                    <WaveformScrubBar
-                      samples={waveformSamples}
-                      totalFrames={fullIndex.totalFrames}
-                      currentFrame={effectiveFullFrame}
-                      sceneBoundaries={sceneBoundaryFrames}
-                      loopRange={effectiveLoopRange}
-                      onSeekFrame={(f) => seekFullAndPlay(f, false, false)}
-                    />
-                  </div>
-
-                  {/* Lower Deck Switcher */}
-                  <div className="rv-deck-tabs">
-                    <div className="rv-deck-tab-group">
-                      <button
-                        className={`rv-btn ${lowerDeckTab === 'timeline' ? 'active' : ''}`}
-                        onClick={() => setLowerDeckTab('timeline')}
-                      >
-                        🎬 全部分镜时间块 ({fullIndex.scenes.length} 幕)
-                      </button>
-                      <button
-                        className={`rv-btn ${lowerDeckTab === 'scene_detail' ? 'active' : ''}`}
-                        onClick={() => setLowerDeckTab('scene_detail')}
-                      >
-                        🔍 当前幕画面参数与精修 ({activeScene?.sceneId || '-'})
-                      </button>
-                    </div>
-                    <span style={{ fontSize: 11, color: '#A1A1AA', fontFamily: 'monospace' }}>
-                      点卡片跳播 · 绿边=已通过 · 红边=待修改
-                    </span>
-                  </div>
-
-                  {/* Scrollable Lower Workspace */}
-                  <div className="rv-deck-scroll" ref={deckScrollRef}>
-                    {lowerDeckTab === 'timeline' ? (
-                      <div className="rv-scene-grid">
-                        {fullIndex.scenes.map((sc) => {
-                          const isAct = activeScene?.key === sc.key;
-                          const hasAnyNote = Boolean(sceneHasNoteMap[sc.key]);
-                          const isOk = Boolean(approvedScenes[sc.key]) && !hasAnyNote;
-                          const scDurF = Math.max(1, sc.globalEndFrame - sc.globalStartFrame);
-                          const scPct = isAct
-                            ? Math.min(100, Math.max(0, ((effectiveFullFrame - sc.globalStartFrame) / scDurF) * 100))
-                            : effectiveFullFrame >= sc.globalEndFrame
-                            ? 100
-                            : 0;
-                          return (
-                            <div
-                              key={sc.key}
-                              id={`sg_${sc.key}`}
-                              className={`rv-sg-card ${isAct ? 'active' : ''} ${
-                                hasAnyNote ? 'has-note' : isOk ? 'approved' : ''
-                              }`}
-                              onClick={() => seekFullAndPlay(sc.globalStartFrame, true)}
-                              title={`点击跳播 ${sc.sceneId} (${formatTimecode(sc.globalStartSec)})`}
-                            >
-                              <div className="rv-sg-top">
-                                <span className="rv-sg-id">
-                                  #{String(sc.globalNum).padStart(2, '0')} {sc.sceneId}
-                                  {isOk && <span style={{ color: '#34D399' }}>✓</span>}
-                                </span>
-                                <span className="rv-sg-time">
-                                  {formatTimecode(sc.globalStartSec)} · {sc.durationSec}s
-                                </span>
-                              </div>
-                              <div className="rv-sg-mid">
-                                <span className="rv-sg-prim">{sc.primitive}</span>
-                                <div style={{ display: 'flex', gap: 3 }}>
-                                  <button
-                                    className={`rv-mini ${isOk ? 'ok-solid' : 'ok'}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleSceneApproval(sc.sceneId);
-                                    }}
-                                    title="验收打勾"
-                                  >
-                                    ✓
-                                  </button>
-                                  <button
-                                    className="rv-mini"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      copyToClipboard(formatSingleLocator(sc));
-                                    }}
-                                    title="复制本幕定位"
-                                  >
-                                    📋
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="rv-sg-lead">
-                                {sc.clauses[0]?.displayText || '(无字幕)'}
-                              </div>
-                              <div className="rv-sg-prog">
-                                <div
-                                  className="rv-sg-prog-fill"
-                                  style={{
-                                    width: `${scPct.toFixed(1)}%`,
-                                    opacity: isAct ? 1 : 0.3,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="rv-detail-grid">
-                        <div className="rv-detail-box">
-                          <div className="rv-detail-title">
-                            <span>画面上屏文案与参数（点任意行复制定位）</span>
-                            <span>{activeScene?.primitive}</span>
-                          </div>
-                          {activeRawSceneData.length === 0 ? (
-                            <div style={{ fontSize: 12, color: '#A1A1AA' }}>本幕无额外上屏参数</div>
-                          ) : (
-                            activeRawSceneData.map(([k, v]) => (
-                              <div
-                                key={k}
-                                className="rv-kv-row"
-                                onClick={() => {
-                                  if (activeScene) {
-                                    copyToClipboard(`${activeScene.sceneId} 画面字段 ${k}（当前「${v}」）：`);
-                                  }
-                                }}
-                                title="点击复制该字段定位以便修改上屏文案"
-                              >
-                                <span className="rv-kv-k">{k}</span>
-                                <span className="rv-kv-v">{v}</span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                        <div className="rv-detail-box">
-                          <div className="rv-detail-title">
-                            <span>当前幕全句时间轴（点击跳帧）</span>
-                            <span>{activeScene?.clauses.length || 0} 句</span>
-                          </div>
-                          {(activeScene?.clauses || []).map((cl) => (
-                            <div
-                              key={cl.key}
-                              className="rv-kv-row"
-                              style={{
-                                borderLeft:
-                                  activeClause?.key === cl.key ? '3px solid #FE8A00' : '3px solid transparent',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                              }}
-                              onClick={() => seekFullAndPlay(cl.globalStartFrame, true)}
-                            >
-                              <div style={{ minWidth: 0 }}>
-                                <span className="rv-cl-idx" style={{ marginRight: 6 }}>
-                                  句#{cl.clauseIdx1}
-                                </span>
-                                <span className="rv-kv-v">{cl.displayText}</span>
-                                {cl.reviewText && (
-                                  <div className="rv-cl-zh">中 · {cl.reviewText}</div>
-                                )}
-                                {cl.hasTtsDiff && (
-                                  <div className="rv-cl-tts" style={{ display: 'block', marginTop: 3 }}>
-                                    TTS · {cl.ttsText}
-                                  </div>
-                                )}
-                              </div>
-                              <button
-                                className="rv-mini"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (activeScene) copyToClipboard(formatSingleLocator(activeScene, cl));
-                                }}
-                              >
-                                📋
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <LowerTimelineDeck
+                  chapters={fullIndex.chapters}
+                  scenes={fullIndex.scenes}
+                  totalFrames={fullIndex.totalFrames}
+                  effectiveFullFrame={effectiveFullFrame}
+                  playheadPct={playheadPct}
+                  waveformSamples={waveformSamples}
+                  sceneBoundaryFrames={sceneBoundaryFrames}
+                  effectiveLoopRange={effectiveLoopRange}
+                  activeChapterIndex={activeLocation.chapter?.chapterIndex}
+                  activeScene={activeScene}
+                  activeClause={activeClause}
+                  lowerDeckTab={lowerDeckTab}
+                  deckScrollRef={deckScrollRef}
+                  sceneHasNoteMap={sceneHasNoteMap}
+                  approvedScenes={approvedScenes}
+                  activeRawSceneData={activeRawSceneData}
+                  onSelectDeckTab={setLowerDeckTab}
+                  onSeekFullAndPlay={seekFullAndPlay}
+                  onToggleSceneApproval={toggleSceneApproval}
+                  onCopyToClipboard={(text) => copyToClipboard(text)}
+                />
               </>
             )}
           </section>
 
-          {/* Right Two-Way Inspector & Basket */}
+          {/* Right Two-Way Inspector (Pure Read-Only Review by default; Advanced Micro-Edit via Menu ⌘\) */}
           <aside className="rv-inspector">
+            {wsMode && inspectorTab === 'edit' ? (
+              <>
+                <div className="vs-me-toolbar" style={{ background: '#0A0A0A', borderBottom: '1px solid var(--border)' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: '#EDEDED', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <IconSliders size={13} /> 高级微剪面板
+                  </span>
+                  <button className="rv-mini" onClick={() => setInspectorTab('review')}>
+                    <IconArrowLeft size={11} /> 返回只读阅片
+                  </button>
+                </div>
+                <MicroEditPanel
+                  editorState={editorState}
+                  activeSceneId={activeScene?.sceneId || ''}
+                  activeClauseIdx0={activeClause ? activeClause.clauseIdx1 - 1 : null}
+                  onRefreshAll={async (reloadBundle) => {
+                    await refreshWorkspaceStatus();
+                    if (reloadBundle) await fetchBundle(true, true);
+                  }}
+                  onApplyPatchSuccess={handleApplyPatchSuccess}
+                  onSeekToClause={(sceneId, clIdx0) => {
+                    const sc = fullIndex.scenes.find((s) => s.sceneId === sceneId);
+                    const cl = sc?.clauses?.[clIdx0];
+                    if (cl) seekFullAndPlay(cl.globalStartFrame, true);
+                    else if (sc) seekFullAndPlay(sc.globalStartFrame, true);
+                  }}
+                  onTriggerResynth={handleTriggerResynth}
+                  onToast={showToast}
+                />
+              </>
+            ) : (
+            <>
             <div className="rv-filters">
               <div className="rv-filter-row">
                 <input
@@ -1299,7 +1260,7 @@ export const ReviewApp: React.FC = () => {
                 <button
                   className={`rv-btn ${unapprovedOnly ? 'active' : ''}`}
                   onClick={() => setUnapprovedOnly((v) => !v)}
-                  title="只看尚未勾选「✓ 通过」的幕"
+                  title="只看尚未勾选「通过」的幕"
                 >
                   未验收({unapprovedCount})
                 </button>
@@ -1426,14 +1387,14 @@ export const ReviewApp: React.FC = () => {
                                 onClick={() => toggleSceneApproval(sc.sceneId)}
                                 title="标记本幕验收通过"
                               >
-                                {isOk ? '✓ 已通过' : '✓ 通过'}
+                                <IconCheck size={11} /> {isOk ? '已通过' : '通过'}
                               </button>
                               <button
                                 className="rv-mini"
                                 onClick={() => copyToClipboard(formatSingleLocator(sc))}
                                 title="复制本幕定位"
                               >
-                                📋
+                                <IconCopy size={11} />
                               </button>
                               <button
                                 className={`rv-mini ${scHasNote ? 'active' : ''}`}
@@ -1441,7 +1402,7 @@ export const ReviewApp: React.FC = () => {
                                   setOpenBoxes((prev) => ({ ...prev, [sc.key]: !prev[sc.key] }))
                                 }
                               >
-                                {scHasNote ? '✎ 已标' : '+ 画面'}
+                                {scHasNote ? <><IconEdit size={11} /> 已标</> : <><IconPlus size={11} /> 画面</>}
                               </button>
                             </div>
                           </div>
@@ -1521,7 +1482,7 @@ export const ReviewApp: React.FC = () => {
                                         onClick={() => copyToClipboard(formatSingleLocator(sc, cl))}
                                         title="一键复制本句定位"
                                       >
-                                        📋
+                                        <IconCopy size={11} />
                                       </button>
                                       <button
                                         className={`rv-mini ${clHasNote ? 'active' : ''}`}
@@ -1533,13 +1494,13 @@ export const ReviewApp: React.FC = () => {
                                           }, 20);
                                         }}
                                       >
-                                        {clHasNote ? '✎' : '+ 改'}
+                                        {clHasNote ? <IconEdit size={11} /> : <><IconPlus size={11} /> 改</>}
                                       </button>
                                     </div>
                                   </div>
 
                                   {clOpen && (
-                                    <div className="rv-note-editor" style={{ borderRadius: 7, border: '1px solid #3A3A40' }}>
+                                    <div className="rv-note-editor" style={{ borderRadius: 6, border: '1px solid var(--border-strong)' }}>
                                       <div className="rv-chip-row">
                                         {CLAUSE_TAGS.map((tag) => (
                                           <button
@@ -1596,20 +1557,39 @@ export const ReviewApp: React.FC = () => {
                     {saveState === 'saving'
                       ? '保存中…'
                       : saveState === 'saved'
-                      ? '✓ 已存工作区'
-                      : '💾 存到工作区'}
+                      ? <><IconCheck size={12} /> 已存工作区</>
+                      : <><IconSave size={12} /> 存到工作区</>}
                   </button>
+                  {wsMode && activeEdition && (
+                    <button
+                      className="rv-btn amber"
+                      onClick={async () => {
+                        if (!notesMarkdown) {
+                          showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
+                          return;
+                        }
+                        await persistToServer(notes, approvedScenes, notesMarkdown, true);
+                        setSaveState('saved');
+                        const notesPath = bundle.reviewNotesPath || `${activeEdition.outDir}/${activeEdition.slug}_review_notes.md`;
+                        const agentPrompt = `请读取审片修改意见单 ${notesPath} ，按其中标注逐条修改工程 ${activeEdition.projectFile} 并重新运行 --preview 刷新预览。`;
+                        copyToClipboard(agentPrompt, '已落盘并复制 Agent 修改指令，直接粘贴即可');
+                      }}
+                      title="自动保存修改单并复制精简指令直接丢给 Agent 执行"
+                    >
+                      <IconTerminal size={12} /> 复制给 Agent
+                    </button>
+                  )}
                   <button
-                    className="rv-btn amber"
+                    className="rv-btn"
                     onClick={() => {
                       if (!notesMarkdown) {
                         showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
                         return;
                       }
-                      copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见 ✓`);
+                      copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见`);
                     }}
                   >
-                    📋 一键复制修改单
+                    <IconCopy size={12} /> 复制全文
                   </button>
                 </div>
               </div>
@@ -1622,11 +1602,31 @@ export const ReviewApp: React.FC = () => {
                 />
               )}
             </div>
+            </>
+            )}
           </aside>
         </div>
       </div>
 
-      <div className={`rv-toast ${toastMsg ? 'show' : ''}`}>{toastMsg || '已复制 ✓'}</div>
-    </>
+      {wsMode && showExportModal && activeEdition && (
+        <ExportModal
+          edition={activeEdition}
+          onClose={() => setShowExportModal(false)}
+          onJobStarted={handleJobStarted}
+          onToast={showToast}
+        />
+      )}
+
+      {wsMode && showJobsDrawer && (
+        <JobsDrawer
+          jobs={jobs}
+          logsByJob={logsByJob}
+          onClose={() => setShowJobsDrawer(false)}
+          onCancelJob={handleCancelJob}
+        />
+      )}
+
+      <div className={`rv-toast ${toastMsg ? 'show' : ''}`}>{toastMsg || '已复制'}</div>
+    </div>
   );
 };

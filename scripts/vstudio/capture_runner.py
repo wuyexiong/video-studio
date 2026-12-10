@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 import numpy as np
 
-from .config import CAPTURE_SCRIPT, sha256_str
+from .config import CAPTURE_SCRIPT, NODE_BIN, sha256_str
 
 
 def resolve_capture_spec(
@@ -60,7 +60,7 @@ def run_capture_if_needed(
     spec_pending = cache_dir / f"cap_{spec_hash}.{os.getpid()}.{threading.get_ident()}.pending.json"
     try:
         spec_pending.write_text(spec_json, encoding="utf-8")
-        subprocess.run(["node", str(CAPTURE_SCRIPT), "--spec", str(spec_pending)], check=True)
+        subprocess.run([NODE_BIN, str(CAPTURE_SCRIPT), "--spec", str(spec_pending)], check=True)
         spec_pending.replace(spec_marker)
         return True
     finally:

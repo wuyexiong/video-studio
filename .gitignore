@@ -1,4 +1,5 @@
 # Node & Remotion build/runtime artifacts
+runtime/node_modules
 runtime/node_modules/
 runtime/dist/
 runtime/build/
@@ -9,6 +10,13 @@ runtime/.preview_ports.lock
 runtime/.preview_servers.json
 runtime/.vstudio_bundle_cache/
 runtime/.vstudio_review_dist/
+
+# Desktop macOS Electron shell artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/out/
+desktop/release/
+desktop/*.tsbuildinfo
 
 # Python & OS caches
 .venv/
