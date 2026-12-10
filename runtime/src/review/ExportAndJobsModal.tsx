@@ -462,6 +462,82 @@ export const CacheCleanModal: React.FC<CacheCleanModalProps> = ({ project, onClo
   );
 };
 
+interface RemoveRecentModalProps {
+  project: ProjectSummary;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}
+
+export const RemoveRecentModal: React.FC<RemoveRecentModalProps> = ({ project, onClose, onConfirm }) => {
+  const [removing, setRemoving] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !removing) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [removing, onClose]);
+
+  const handleConfirm = async () => {
+    setRemoving(true);
+    try {
+      await onConfirm();
+      onClose();
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <div className="vs-modal-backdrop" onClick={() => !removing && onClose()}>
+      <div className="vs-modal" style={{ width: 'min(480px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="vs-modal-hdr">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <IconTrash size={14} />
+            移出最近工程列表
+          </span>
+          <button className="rv-mini" onClick={onClose} disabled={removing}>
+            <IconX size={12} />
+          </button>
+        </div>
+
+        <div className="vs-modal-body">
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF', lineHeight: 1.45 }}>
+            确定要将「{project.projectName}」从最近打开的工程中移出吗？
+          </div>
+          <div
+            className="vs-proj-path"
+            style={{ background: '#050505', border: '1px solid #1E1E1E', borderRadius: 6, padding: '7px 9px' }}
+          >
+            {project.projectDir}
+          </div>
+          <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.5 }}>
+            仅从工程库快捷列表中隐藏，不会删除磁盘上的任何工程文件、配音缓存或导出成片；随时可再次拖入打开。
+          </div>
+        </div>
+
+        <div
+          className="vs-modal-footer"
+          style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}
+        >
+          <button className="rv-btn" onClick={onClose} disabled={removing}>
+            取消
+          </button>
+          <button
+            className="rv-btn coral"
+            style={{ padding: '6px 14px' }}
+            onClick={handleConfirm}
+            disabled={removing}
+          >
+            {removing ? '移出中…' : '确认移出'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface PreviewRebuildBannerProps {
   missingBundle?: boolean;
   missingError?: string;

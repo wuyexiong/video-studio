@@ -20,7 +20,7 @@ import {
   IconX,
 } from './Icons';
 import { formatTimecode } from './timelineIndex';
-import { CacheCleanModal } from './ExportAndJobsModal';
+import { CacheCleanModal, RemoveRecentModal } from './ExportAndJobsModal';
 
 interface ProjectHubProps {
   recentProjects: ProjectSummary[];
@@ -50,6 +50,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [liveExpanded, setLiveExpanded] = useState(false);
   const [stoppingPort, setStoppingPort] = useState<number | 'all' | null>(null);
   const [cleanTarget, setCleanTarget] = useState<ProjectSummary | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<ProjectSummary | null>(null);
   const [errMsg, setErrMsg] = useState('');
 
   const loadLiveStudios = useCallback(async () => {
@@ -130,17 +131,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     [onRefreshStatus, onToast]
   );
 
-  const handleRemoveRecent = useCallback(
-    async (e: React.MouseEvent, projDir: string) => {
-      e.stopPropagation();
+  const handleConfirmRemoveRecent = useCallback(
+    async (proj: ProjectSummary) => {
       try {
-        await workspaceApi.removeRecent(projDir);
+        await workspaceApi.removeRecent(proj.projectDir);
+        onToast(`已从最近工程移出「${proj.projectName}」（磁盘文件未删除）`);
         await onRefreshStatus();
-      } catch {
-        // ignore
+      } catch (err) {
+        onToast(`移出失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [onRefreshStatus]
+    [onRefreshStatus, onToast]
   );
 
   const handleStopStudios = useCallback(
@@ -402,8 +403,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           )}
                           <button
                             className="rv-mini"
-                            onClick={(e) => handleRemoveRecent(e, proj.projectDir)}
-                            title="从最近列表中移出"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRemoveTarget(proj);
+                            }}
+                            title="从最近列表中移出（需二次确认，不删本地文件）"
                           >
                             <IconX size={11} />
                           </button>
@@ -557,6 +561,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           project={cleanTarget}
           onClose={() => setCleanTarget(null)}
           onConfirm={(mode) => handleConfirmCleanCache(cleanTarget, mode)}
+        />
+      )}
+      {removeTarget && (
+        <RemoveRecentModal
+          project={removeTarget}
+          onClose={() => setRemoveTarget(null)}
+          onConfirm={() => handleConfirmRemoveRecent(removeTarget)}
         />
       )}
     </div>
