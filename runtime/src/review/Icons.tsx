@@ -235,3 +235,66 @@ export const IconExternalLink: React.FC<IconProps> = (p) => (
     <path d="M7.5 8.5L13.5 2.5" />
   </BaseIcon>
 );
+
+export const IconKeyboard: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <rect x="2" y="4" width="12" height="8" rx="1.5" />
+    <path d="M4.5 6.8H5.5M7.5 6.8H8.5M10.5 6.8H11.5M5.5 9.4H10.5" />
+  </BaseIcon>
+);
+
+export const IconFilter: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2.5 3.5H13.5L9.5 8.2V12.5L6.5 11.2V8.2L2.5 3.5Z" />
+  </BaseIcon>
+);
+
+export const IconVolume: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2.5 6.5H5L8.5 3.5V12.5L5 9.5H2.5V6.5Z" />
+    <path d="M11 5.8C11.9 6.5 12.4 7.2 12.4 8C12.4 8.8 11.9 9.5 11 10.2" />
+  </BaseIcon>
+);
+
+export const IconVolumeMute: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2.5 6.5H5L8.5 3.5V12.5L5 9.5H2.5V6.5Z" />
+    <path d="M11 6L14 10M14 6L11 10" />
+  </BaseIcon>
+);
+
+export const IconChevronDown: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M4.5 6.5L8 10L11.5 6.5" />
+  </BaseIcon>
+);
+
+export const IconTimeline: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <rect x="2" y="3" width="5" height="2.4" rx="0.8" />
+    <rect x="8.5" y="3" width="5.5" height="2.4" rx="0.8" />
+    <rect x="2" y="6.8" width="8.5" height="2.4" rx="0.8" />
+    <rect x="12" y="6.8" width="2" height="2.4" rx="0.8" />
+    <rect x="2" y="10.6" width="3.5" height="2.4" rx="0.8" />
+    <rect x="7" y="10.6" width="7" height="2.4" rx="0.8" />
+  </BaseIcon>
+);
+
+export const IconCrosshair: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <circle cx="8" cy="8" r="4.5" />
+    <path d="M8 2V4.2M8 11.8V14M2 8H4.2M11.8 8H14" />
+  </BaseIcon>
+);
+
+export const IconCode: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M5.5 4.5L2.5 8L5.5 11.5M10.5 4.5L13.5 8L10.5 11.5M8.8 3.5L7.2 12.5" />
+  </BaseIcon>
+);
+
+export const IconMaximize: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2.5 6V3.5C2.5 2.9 2.9 2.5 3.5 2.5H6M10 2.5H12.5C13.1 2.5 13.5 2.9 13.5 3.5V6M13.5 10V12.5C13.5 13.1 13.1 13.5 12.5 13.5H10M6 13.5H3.5C2.9 13.5 2.5 13.1 2.5 12.5V10" />
+  </BaseIcon>
+);

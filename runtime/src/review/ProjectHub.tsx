@@ -391,7 +391,12 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <button className="rv-btn amber" style={{ padding: '7px 14px', fontSize: 12.5 }} onClick={handleBrowse}>
+            <button
+              className="rv-btn secondary-strong"
+              style={{ padding: '7px 14px', fontSize: 12.5 }}
+              onClick={handleBrowse}
+              disabled={Boolean(openingPath)}
+            >
               <IconFolder size={14} />
               选择工程文件夹
             </button>
@@ -521,7 +526,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       <div className="vs-proj-title" title={proj.projectName}>
                         {proj.projectName}
                       </div>
-                      <div className="vs-proj-path" title={proj.projectDir}>
+                      <div
+                        className="vs-proj-path"
+                        title={`点击复制完整路径：${proj.projectDir}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (navigator.clipboard && window.isSecureContext) {
+                            navigator.clipboard.writeText(proj.projectDir).catch(() => {});
+                          }
+                          onToast(`已复制工程路径：${proj.folderName}`);
+                        }}
+                      >
                         {proj.projectDir}
                       </div>
 

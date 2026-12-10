@@ -11,6 +11,7 @@ import {
   IconFileText,
   IconFolder,
   IconGrid,
+  IconKeyboard,
   IconPlay,
 } from './Icons';
 import { ReviewSubModeToggle } from './ReviewControls';
@@ -41,6 +42,7 @@ interface ReviewTopbarProps {
   onOpenProjectDir: () => void;
   onOpenPublishGuide: () => void;
   onToggleJobs: () => void;
+  onOpenShortcuts: () => void;
   onOpenExport: () => void;
 }
 
@@ -69,6 +71,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   onOpenProjectDir,
   onOpenPublishGuide,
   onToggleJobs,
+  onOpenShortcuts,
   onOpenExport,
 }) => {
   const denom = Math.max(1, totalScenes);
@@ -84,7 +87,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
           {wsMode && (
             <button className="rv-mini" onClick={onOpenHub} title="返回项目工程库 (⇧⌘O)" style={{ flexShrink: 0 }}>
               <IconArrowLeft size={12} />
-              工程库
+              <span className="rv-hide-compact">工程库</span>
             </button>
           )}
           {!wsMode && <IconBrandMark size={14} />}
@@ -109,7 +112,9 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             {formatTimecode(totalDurationSec)}
           </span>
         </div>
+      </div>
 
+      <div className="rv-topbar-center">
         <div className="rv-mode-tabs">
           <button className={`rv-mode-btn ${viewMode === 'full' ? 'active' : ''}`} onClick={() => onSelectViewMode('full')}>
             <IconPlay size={10} />
@@ -129,9 +134,11 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
           </button>
         </div>
 
+        <span className="rv-topbar-sep" aria-hidden="true" />
+
         <div className="rv-player-controls-top">
           <button
-            className={`rv-btn ${previewHud ? 'active' : ''}`}
+            className={`rv-btn ${previewHud ? 'active' : 'ghost'}`}
             onClick={onToggleHud}
             title="切换视频画面内的定位角标和 TTS 注音叠层（导出 MP4 时永远隐藏）"
           >
@@ -149,65 +156,78 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
       <div className="rv-topbar-right">
         <div className="rv-approval-wrap">
           <div className="rv-approval-text">
-            <span style={{ color: 'var(--emerald-text)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ color: 'var(--emerald-text)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
               <IconCheck size={12} />
-              通过 {approvedCount}/{totalScenes}
+              {approvedCount}/{totalScenes}
             </span>
-            {flaggedSceneCount > 0 && <span style={{ color: 'var(--coral-text)' }}>· 待改 {flaggedSceneCount}</span>}
+            {flaggedSceneCount > 0 && <span style={{ color: 'var(--coral-text)' }}>· {flaggedSceneCount}待改</span>}
           </div>
           <div className="rv-approval-track" title={`已验收 ${approvedCount} 幕 · 待修改 ${flaggedSceneCount} 幕`}>
             <div className="rv-approval-ok" style={{ width: `${approvedPct.toFixed(1)}%` }} />
             <div className="rv-approval-todo" style={{ width: `${flaggedPct.toFixed(1)}%` }} />
           </div>
         </div>
-        {wsMode ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-            <button
-              className="rv-btn"
-              onClick={onOpenProjectDir}
-              title={
-                activeProject?.projectDir
-                  ? `打开当前项目目录 (⇧⌘F)：${activeProject.projectDir}`
-                  : '打开当前项目目录 (⇧⌘F)'
-              }
-            >
-              <IconFolder size={13} />
-              目录
-            </button>
-            <button
-              className={`rv-btn ${hasPublishGuide ? '' : 'muted'}`}
-              onClick={onOpenPublishGuide}
-              title={
-                publishGuideName
-                  ? `打开发布指导 HTML (⇧⌘P)：${publishGuideName}`
-                  : '当前版本未检测到发布指导 HTML，点击重新扫描 (⇧⌘P)'
-              }
-            >
-              <IconFileText size={13} />
-              发布指导
-            </button>
-            <button
-              className={`rv-btn ${runningJobsCount > 0 ? 'active' : ''}`}
-              onClick={onToggleJobs}
-              title="查看后台构建、配音与导出任务日志 (⌘J)"
-            >
-              <IconActivity size={13} />
-              {runningJobsCount > 0 ? `任务 (${runningJobsCount})` : '任务'}
-            </button>
+
+        <span className="rv-topbar-sep" aria-hidden="true" />
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          {wsMode && (
+            <>
+              <button
+                className="rv-btn ghost"
+                onClick={onOpenProjectDir}
+                title={
+                  activeProject?.projectDir
+                    ? `打开当前项目目录 (⇧⌘F)：${activeProject.projectDir}`
+                    : '打开当前项目目录 (⇧⌘F)'
+                }
+              >
+                <IconFolder size={13} />
+                <span className="rv-hide-compact">目录</span>
+              </button>
+              <button
+                className={`rv-btn ghost ${hasPublishGuide ? '' : 'muted'}`}
+                onClick={onOpenPublishGuide}
+                title={
+                  publishGuideName
+                    ? `打开发布指导 HTML (⇧⌘P)：${publishGuideName}`
+                    : '当前版本未检测到发布指导 HTML，点击重新扫描 (⇧⌘P)'
+                }
+              >
+                <IconFileText size={13} />
+                <span className="rv-hide-compact">发布指导</span>
+              </button>
+              <button
+                className={`rv-btn ${runningJobsCount > 0 ? 'active' : 'ghost'}`}
+                onClick={onToggleJobs}
+                title="查看后台构建、配音与导出任务日志 (⌘J)"
+              >
+                <IconActivity size={13} />
+                <span className={runningJobsCount > 0 ? '' : 'rv-hide-compact'}>
+                  {runningJobsCount > 0 ? `任务 (${runningJobsCount})` : '任务'}
+                </span>
+              </button>
+            </>
+          )}
+          <button
+            className="rv-btn ghost icon-only"
+            onClick={onOpenShortcuts}
+            title="键盘快捷键速查 (?)"
+            aria-label="键盘快捷键速查"
+          >
+            <IconKeyboard size={14} />
+          </button>
+          {wsMode && (
             <button
               className="rv-btn amber"
               onClick={onOpenExport}
-              title="导出 1080p / 4K60 MP4、刷新真实配音预览或导出 SRT (⌘E)"
+              title="导出 1080p / 4K30 / 4K60 MP4、刷新真实配音预览或导出 SRT (⌘E)"
             >
               <IconDownload size={13} />
               导出
             </button>
-          </div>
-        ) : (
-          <span style={{ fontSize: 11, color: '#666666', fontFamily: '"SF Mono", Menlo, monospace', whiteSpace: 'nowrap' }}>
-            {hasReviewText ? 'J/K/L · [/] · Shift+A/C/M/T' : 'J/K/L · [/] · Shift+A/C/M'}
-          </span>
-        )}
+          )}
+        </div>
       </div>
     </header>
   );

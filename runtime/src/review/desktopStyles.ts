@@ -1,7 +1,7 @@
 export const DESKTOP_EXTRA_STYLES = `
 /* macOS Native Titlebar Drag Region & Traffic Lights Inset */
 .vs-macos-inset .rv-topbar {
-  padding-left: 74px;
+  padding-left: 78px;
   -webkit-app-region: drag;
 }
 .vs-macos-inset .rv-topbar button,
@@ -13,11 +13,11 @@ export const DESKTOP_EXTRA_STYLES = `
   -webkit-app-region: no-drag;
 }
 
-/* Edition Switcher Pills (Vercel Segmented Control) */
+/* Edition Switcher Pills (Unified Geist Segmented Control) */
 .vs-edition-pills {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   background: #0A0A0A;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -36,8 +36,13 @@ export const DESKTOP_EXTRA_STYLES = `
   font-family: "SF Mono", Menlo, monospace;
   transition: all 0.12s ease;
 }
-.vs-ed-pill:hover { color: #FFFFFF; }
-.vs-ed-pill.active { background: #EDEDED; color: #000000; font-weight: 700; }
+.vs-ed-pill:hover { color: #FFFFFF; background: #141414; }
+.vs-ed-pill.active {
+  background: var(--active-bg);
+  color: #FFFFFF;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--active-border);
+}
 
 /* Project Hub (Vercel Monochrome Dashboard) */
 .vs-hub {
@@ -103,7 +108,12 @@ export const DESKTOP_EXTRA_STYLES = `
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
 }
-@media (max-width: 960px) {
+@media (max-width: 1359px) {
+  .vs-hub-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 900px) {
   .vs-hub-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -190,19 +200,24 @@ export const DESKTOP_EXTRA_STYLES = `
 }
 .vs-proj-path {
   font-size: 10.5px;
-  color: #888888;
+  color: #8E8E8E;
   font-family: "SF Mono", Menlo, monospace;
   white-space: normal;
   word-break: break-all;
-  line-height: 1.4;
+  line-height: 1.42;
   background: #050505;
   border: 1px solid #1C1C1C;
   border-radius: 6px;
   padding: 4px 7px;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+.vs-proj-path:hover {
+  border-color: #363636;
+  color: #CCCCCC;
 }
 .vs-live-path {
   font-size: 11px;
-  color: #777777;
+  color: #7A7A7A;
   font-family: "SF Mono", Menlo, monospace;
   white-space: normal;
   word-break: break-all;
@@ -585,4 +600,89 @@ export const DESKTOP_EXTRA_STYLES = `
 }
 .vs-prog-fill.done { background: var(--emerald); }
 .vs-prog-fill.error { background: var(--coral); }
+
+/* Monochrome Custom Checkboxes (No Browser Default Blue) */
+.vs-modal input[type="checkbox"],
+.vs-me-wrap input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid #444444;
+  background: #000000;
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.vs-modal input[type="checkbox"]:hover,
+.vs-me-wrap input[type="checkbox"]:hover {
+  border-color: #777777;
+}
+.vs-modal input[type="checkbox"]:checked,
+.vs-me-wrap input[type="checkbox"]:checked {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+}
+.vs-modal input[type="checkbox"]:checked::after,
+.vs-me-wrap input[type="checkbox"]:checked::after {
+  content: "";
+  width: 8px;
+  height: 4.5px;
+  border-left: 1.8px solid #000000;
+  border-bottom: 1.8px solid #000000;
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+/* Keyboard Shortcuts Reference Modal */
+.vs-shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .vs-shortcut-grid { grid-template-columns: 1fr; }
+}
+.vs-shortcut-sec {
+  background: #0E0E0E;
+  border: 1px solid #202020;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.vs-shortcut-sec-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid #1C1C1C;
+  padding-bottom: 5px;
+}
+.vs-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #D4D4D4;
+}
+.vs-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #EDEDED;
+  background: #171717;
+  border: 1px solid #323232;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 `;

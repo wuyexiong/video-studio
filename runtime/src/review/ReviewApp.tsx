@@ -28,21 +28,45 @@ import {
   StoryboardContactView,
   loadInitialSubMode,
 } from './ReviewControls';
-import { type LoopRange } from './WaveformScrubBar';
+import {
+  type LoopRange,
+  type WaveformHoverInfo,
+  type WaveformNoteMarker,
+  type WaveformSceneBand,
+} from './WaveformScrubBar';
 import { DESKTOP_EXTRA_STYLES } from './desktopStyles';
 import { ProjectHub } from './ProjectHub';
 import { MicroEditPanel } from './MicroEditPanel';
-import { ExportModal, JobsDrawer, PreviewRebuildBanner } from './ExportAndJobsModal';
+import {
+  ClearNotesModal,
+  ExportModal,
+  JobsDrawer,
+  PreviewRebuildBanner,
+  ShortcutHelpModal,
+} from './ExportAndJobsModal';
 import { ReviewTopbar } from './ReviewTopbar';
-import { LowerTimelineDeck } from './LowerTimelineDeck';
+import { LowerTimelineDeck, type LowerDeckTab } from './LowerTimelineDeck';
 import { ReviewScriptList } from './ReviewScriptList';
+import { ReviewBasket } from './ReviewBasket';
+import { ReviewTransportBar } from './ReviewTransportBar';
+import { ReviewFilterBar } from './ReviewFilterBar';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
-import { IconArrowLeft, IconCheck, IconCopy, IconPause, IconPlay, IconPlus, IconRepeat, IconSave, IconSkipBack, IconSkipForward, IconSliders, IconTerminal } from './Icons';
+import { IconArrowLeft, IconBrandMark, IconSliders } from './Icons';
 
 const COMBINED_STYLES = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}`;
+const SPLIT_LS_KEY = 'vstudio_review_split_left_pct';
+
+function loadInitialSplitPct(): number {
+  try {
+    const raw = Number(localStorage.getItem(SPLIT_LS_KEY));
+    if (Number.isFinite(raw) && raw >= 40 && raw <= 72) return raw;
+  } catch {
+    // ignore
+  }
+  return 55;
+}
 
 type ViewMode = 'full' | 'diff' | 'storyboard';
-type LowerDeckTab = 'timeline' | 'scene_detail';
 type LoopMode = 'off' | 'scene' | 'clause';
 
 interface BundleApiResponse extends StudioPreviewProps {
@@ -59,14 +83,19 @@ export const ReviewApp: React.FC = () => {
   const [bundle, setBundle] = useState<BundleApiResponse | null>(null);
   const [loadErr, setLoadErr] = useState<string>('');
   const [viewMode, setViewMode] = useState<ViewMode>('full');
-  const [lowerDeckTab, setLowerDeckTab] = useState<LowerDeckTab>('timeline');
+  const [lowerDeckTab, setLowerDeckTab] = useState<LowerDeckTab>('rhythm');
   const [loopMode, setLoopMode] = useState<LoopMode>('off');
   const [loopTarget, setLoopTarget] = useState<LoopRange | null>(null);
   const [previewHud, setPreviewHud] = useState<boolean>(true);
   const [reviewSubMode, setReviewSubMode] = useState<ReviewSubtitleMode>(loadInitialSubMode);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
+  const [isMuted, setIsMuted] = useState<boolean>(false);
   const [currentFrame, setCurrentFrame] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+
+  // Resizable split state (55/45 default)
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(loadInitialSplitPct);
+  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
 
   // Filters & inspector state
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -77,7 +106,10 @@ export const ReviewApp: React.FC = () => {
   const [diffOnly, setDiffOnly] = useState<boolean>(false);
   const [unapprovedOnly, setUnapprovedOnly] = useState<boolean>(false);
   const [markedOnly, setMarkedOnly] = useState<boolean>(false);
-  const [basketCollapsed, setBasketCollapsed] = useState<boolean>(false);
+
+  // Modals
+  const [showClearNotesModal, setShowClearNotesModal] = useState<boolean>(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
 
   // Review notes & per-scene approvals
   const [notes, setNotes] = useState<Record<string, ReviewNoteEntry>>({});
@@ -88,6 +120,8 @@ export const ReviewApp: React.FC = () => {
   const [sbCacheBust, setSbCacheBust] = useState<number>(() => Date.now());
 
   const playerRef = useRef<PlayerRef | null>(null);
+  const playerFrameRef = useRef<HTMLDivElement | null>(null);
+  const mainWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const deckScrollRef = useRef<HTMLDivElement | null>(null);
   const pendingSeekRef = useRef<{ frame: number; play: boolean } | null>(null);
@@ -130,6 +164,58 @@ export const ReviewApp: React.FC = () => {
     },
     [showToast]
   );
+
+  // Sync mute state to Remotion Player
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (isMuted) p.mute();
+      else p.unmute();
+    } catch {
+      // ignore
+    }
+  }, [isMuted, viewMode, bundle?.bundleVersion]);
+
+  const handleStartSplitDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingSplit(true);
+    let latestPct = splitLeftPct;
+
+    const onMove = (ev: PointerEvent) => {
+      const box = mainWorkspaceRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0) return;
+      const rawPct = ((ev.clientX - box.left) / box.width) * 100;
+      latestPct = Math.max(40, Math.min(72, Number(rawPct.toFixed(1))));
+      setSplitLeftPct(latestPct);
+    };
+
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      try {
+        localStorage.setItem(SPLIT_LS_KEY, String(latestPct));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [splitLeftPct]);
+
+  const handleResetSplit = useCallback(() => {
+    setSplitLeftPct(55);
+    try {
+      localStorage.setItem(SPLIT_LS_KEY, '55');
+    } catch {
+      // ignore
+    }
+    showToast('已恢复默认 55 / 45 分栏比例');
+  }, [showToast]);
 
   const fetchBundle = useCallback(
     async (isReload = false, silentToast = false) => {
@@ -174,7 +260,6 @@ export const ReviewApp: React.FC = () => {
 
   const {
     wsMode,
-    desktop,
     isMacDesktop,
     wsReady,
     showHub,
@@ -261,7 +346,7 @@ export const ReviewApp: React.FC = () => {
     }
   }, [bundle?.slug, notes, approvedScenes]);
 
-  // Live hot-reload polling (/api/version every 1.5s, automatically paused while window is hidden)
+  // Live hot-reload polling (/api/version every 1.5s, paused when window hidden)
   useEffect(() => {
     const checkVersion = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -293,7 +378,7 @@ export const ReviewApp: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [activeProject, fetchBundle, fetchEditorSource, showHub, wsMode]);
+  }, [activeProject, fetchBundle, fetchEditorSource, showHub, sourceHashRef, wsMode]);
 
   // Derived timeline indices & real audio waveform samples
   const chapters = useMemo(() => (Array.isArray(bundle?.chapters) ? bundle!.chapters : []), [bundle]);
@@ -355,7 +440,7 @@ export const ReviewApp: React.FC = () => {
     loopRangeRef.current = effectiveLoopRange;
   }, [loopMode, effectiveLoopRange]);
 
-  // Subscribe to @remotion/player frameupdate / play / pause + enforce Scene/Clause Loop!
+  // Subscribe to @remotion/player frameupdate / play / pause + enforce Scene/Clause Loop
   useEffect(() => {
     const player = playerRef.current;
     if (!player) return;
@@ -582,7 +667,7 @@ export const ReviewApp: React.FC = () => {
       } catch {
         if (!silent) {
           setSaveState('idle');
-          showToast('保存失败，可直接点「一键复制」粘贴给 AI');
+          showToast('保存失败，可直接点「复制全文」粘贴给 Agent');
         }
       }
     },
@@ -605,7 +690,6 @@ export const ReviewApp: React.FC = () => {
         else copy[key] = next;
         return copy;
       });
-      // Adding a note clears green approval on that scene so pending status stays honest
       setApprovedScenes((prev) => {
         if (!prev[base.sceneId]) return prev;
         const copy = { ...prev };
@@ -630,7 +714,6 @@ export const ReviewApp: React.FC = () => {
             ? `${sceneId} 验收通过 (${approvedCnt}/${fullIndex.scenes.length})`
             : `已取消 ${sceneId} 通过标记`
         );
-        // Silently sync approval progress to workspace disk
         persistToServer(notes, nextMap, notesMarkdown, true);
         return nextMap;
       });
@@ -659,6 +742,28 @@ export const ReviewApp: React.FC = () => {
     [upsertNote]
   );
 
+  const deleteSingleNote = useCallback(
+    (key: string) => {
+      setNotes((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        const nextMd = formatReviewNotesMarkdown(bundle?.slug || 'project', bundle?.projectTitle || '', next);
+        void persistToServer(next, approvedScenes, nextMd, true);
+        return next;
+      });
+      setOpenBoxes((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setSaveState('idle');
+      showToast('已移除该条批注');
+    },
+    [approvedScenes, bundle?.projectTitle, bundle?.slug, persistToServer, showToast]
+  );
+
   const markCurrentPlayheadClause = useCallback(() => {
     const sc = activeLocation.scene;
     const cl = activeLocation.clause;
@@ -677,7 +782,7 @@ export const ReviewApp: React.FC = () => {
       const inp = document.getElementById(`inp_${targetKey}`) as HTMLInputElement | null;
       if (inp) inp.focus();
     }, 45);
-  }, [activeLocation]);
+  }, [activeLocation, setInspectorTab]);
 
   const stepPlayhead = useCallback(
     (deltaFrames: number) => {
@@ -720,12 +825,22 @@ export const ReviewApp: React.FC = () => {
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
+  const anyModalOpen = showExportModal || showClearNotesModal || showShortcutsModal;
+
   // Pro NLE Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (wsMode && showHub) return;
+
+      if (e.key === '?' && !showExportModal && !showClearNotesModal) {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+        return;
+      }
+      if (anyModalOpen) return;
 
       const lower = e.key.toLowerCase();
       if (e.shiftKey && lower === 'c') {
@@ -742,6 +857,12 @@ export const ReviewApp: React.FC = () => {
       } else if (e.shiftKey && lower === 't') {
         e.preventDefault();
         cycleReviewSubMode();
+      } else if (!e.shiftKey && lower === 'm' && viewMode !== 'storyboard') {
+        e.preventDefault();
+        setIsMuted((prev) => {
+          showToast(!prev ? '已静音预览' : '已恢复预览声音');
+          return !prev;
+        });
       } else if (!e.shiftKey && lower === 'k' && viewMode !== 'storyboard') {
         e.preventDefault();
         playerRef.current?.pause();
@@ -777,6 +898,11 @@ export const ReviewApp: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    wsMode,
+    showHub,
+    showExportModal,
+    showClearNotesModal,
+    anyModalOpen,
     activeLocation,
     copyToClipboard,
     markCurrentPlayheadClause,
@@ -809,6 +935,62 @@ export const ReviewApp: React.FC = () => {
     }
     return map;
   }, [fullIndex.scenes, notes]);
+
+  // Waveform situation overlays: per-scene approval/flag ribbon + exact note pins
+  const waveformSceneBands: WaveformSceneBand[] = useMemo(
+    () =>
+      fullIndex.scenes.map((sc) => ({
+        sceneId: sc.sceneId,
+        startFrame: sc.globalStartFrame,
+        endFrame: sc.globalEndFrame,
+        status: sceneHasNoteMap[sc.key]
+          ? 'flagged'
+          : approvedScenes[sc.key]
+          ? 'approved'
+          : 'pending',
+      })),
+    [fullIndex.scenes, approvedScenes, sceneHasNoteMap]
+  );
+
+  const waveformNoteMarkers: WaveformNoteMarker[] = useMemo(() => {
+    const out: WaveformNoteMarker[] = [];
+    for (const entry of Object.values(notes)) {
+      const sc = fullIndex.scenes.find((s) => s.sceneId === entry.sceneId);
+      if (!sc) continue;
+      if (entry.type === 'clause' && entry.clauseIdx) {
+        const cl = sc.clauses.find((c) => c.clauseIdx1 === entry.clauseIdx);
+        out.push({
+          key: entry.key,
+          frame: cl ? cl.globalStartFrame : sc.globalStartFrame,
+          label: `${entry.sceneId} 句#${entry.clauseIdx}`,
+        });
+      } else {
+        out.push({
+          key: entry.key,
+          frame: sc.globalStartFrame,
+          label: entry.sceneId,
+        });
+      }
+    }
+    return out;
+  }, [fullIndex.scenes, notes]);
+
+  const resolveWaveformHoverInfo = useCallback(
+    (frame: number): WaveformHoverInfo | null => {
+      const loc = resolveActivePlayhead(fullIndex, frame);
+      if (!loc.scene) return null;
+      const status: 'approved' | 'flagged' | 'pending' = sceneHasNoteMap[loc.scene.key]
+        ? 'flagged'
+        : approvedScenes[loc.scene.key]
+        ? 'approved'
+        : 'pending';
+      const label = loc.clause
+        ? `${loc.scene.sceneId} · 句#${loc.clause.clauseIdx1}`
+        : loc.scene.sceneId;
+      return { timecode: formatTimecode(loc.globalSec), label, status };
+    },
+    [approvedScenes, fullIndex, sceneHasNoteMap]
+  );
 
   const approvedCount = useMemo(
     () => fullIndex.scenes.filter((s) => Boolean(approvedScenes[s.key]) && !sceneHasNoteMap[s.key]).length,
@@ -851,14 +1033,15 @@ export const ReviewApp: React.FC = () => {
     ]
   );
 
+  const activeSecondaryFilterCount =
+    (unapprovedOnly ? 1 : 0) +
+    (englishOnly ? 1 : 0) +
+    (ttsOnly ? 1 : 0) +
+    (diffOnly ? 1 : 0) +
+    (markedOnly ? 1 : 0);
+
   const hasAnyActiveFilter =
-    chapterFilter !== 'all' ||
-    Boolean(searchQuery.trim()) ||
-    englishOnly ||
-    ttsOnly ||
-    diffOnly ||
-    unapprovedOnly ||
-    markedOnly;
+    chapterFilter !== 'all' || Boolean(searchQuery.trim()) || activeSecondaryFilterCount > 0;
 
   const resetAllFilters = useCallback(() => {
     setChapterFilter('all');
@@ -881,6 +1064,51 @@ export const ReviewApp: React.FC = () => {
     await persistToServer({}, approvedScenes, '', true);
     showToast('已清空修改清单（验收打勾保留）');
   }, [approvedScenes, persistToServer, showToast]);
+
+  const handleJumpToNote = useCallback(
+    (entry: ReviewNoteEntry) => {
+      const sc = fullIndex.scenes.find((s) => s.sceneId === entry.sceneId);
+      if (!sc) return;
+      const cl = entry.type === 'clause' && entry.clauseIdx
+        ? sc.clauses.find((c) => c.clauseIdx1 === entry.clauseIdx)
+        : undefined;
+      const targetFrame = cl ? cl.globalStartFrame : sc.globalStartFrame;
+      setChapterFilter('all');
+      setSearchQuery('');
+      setUnapprovedOnly(false);
+      setEnglishOnly(false);
+      setTtsOnly(false);
+      setDiffOnly(false);
+      setMarkedOnly(false);
+      setOpenBoxes((prev) => ({ ...prev, [entry.key]: true }));
+      seekFullAndPlay(targetFrame, false, true);
+      window.setTimeout(() => {
+        const rowEl = document.getElementById(`row_${entry.key}`) || document.getElementById(`row_${sc.key}`);
+        if (rowEl) rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 40);
+    },
+    [fullIndex.scenes, seekFullAndPlay]
+  );
+
+  const handleCopyForAgent = useCallback(async () => {
+    if (!notesMarkdown || !activeEdition) {
+      showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
+      return;
+    }
+    await persistToServer(notes, approvedScenes, notesMarkdown, true);
+    setSaveState('saved');
+    const notesPath = bundle?.reviewNotesPath || `${activeEdition.outDir}/${activeEdition.slug}_review_notes.md`;
+    const agentPrompt = `请读取审片修改意见单 ${notesPath} ，按其中标注逐条修改工程 ${activeEdition.projectFile} 并重新运行 --preview 刷新预览。`;
+    copyToClipboard(agentPrompt, '已落盘并复制 Agent 修改指令，直接粘贴即可');
+  }, [activeEdition, approvedScenes, bundle?.reviewNotesPath, copyToClipboard, notes, notesMarkdown, persistToServer, showToast]);
+
+  const handleCopyMarkdown = useCallback(() => {
+    if (!notesMarkdown) {
+      showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
+      return;
+    }
+    copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见`);
+  }, [copyToClipboard, noteCount, notesMarkdown, showToast]);
 
   const exportSubtitlesEnabled = chapters.length === 0 || chapters[0]?.showSubtitles !== false;
   const effectiveReviewSubMode: ReviewSubtitleMode = hasReviewText
@@ -952,7 +1180,9 @@ export const ReviewApp: React.FC = () => {
     [selectReviewSubMode]
   );
   const handleToggleJobs = useCallback(() => setShowJobsDrawer((v) => !v), [setShowJobsDrawer]);
+  const handleOpenShortcuts = useCallback(() => setShowShortcutsModal(true), []);
   const handleOpenExport = useCallback(() => setShowExportModal(true), [setShowExportModal]);
+
   const handleToggleOpenBox = useCallback((key: string, focusInput = false) => {
     setOpenBoxes((prev) => ({ ...prev, [key]: !prev[key] }));
     if (focusInput) {
@@ -963,13 +1193,44 @@ export const ReviewApp: React.FC = () => {
     }
   }, []);
 
+  const handleDismissEmptyBox = useCallback(
+    (key: string) => {
+      setOpenBoxes((prev) => {
+        if (!prev[key]) return prev;
+        if (notes[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    },
+    [notes]
+  );
+
+  const handleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen();
+        return;
+      }
+      if (playerRef.current?.requestFullscreen) {
+        playerRef.current.requestFullscreen();
+        return;
+      }
+      void playerFrameRef.current?.requestFullscreen?.();
+    } catch {
+      // ignore
+    }
+  }, []);
+
   if (wsMode && (!wsReady || showHub || !activeProject || !activeEdition)) {
     return (
       <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
         <style>{COMBINED_STYLES}</style>
         {!wsReady ? (
-          <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
-            正在启动 Video Studio 工作台…
+          <div className="rv-loading-screen">
+            <IconBrandMark size={24} />
+            <div style={{ fontSize: 13, fontWeight: 500, color: '#EDEDED' }}>正在启动 Video Studio 工作台</div>
+            <div className="rv-loading-bar" />
           </div>
         ) : (
           <ProjectHub
@@ -982,7 +1243,9 @@ export const ReviewApp: React.FC = () => {
             onToast={showToast}
           />
         )}
-        {showJobsDrawer && <JobsDrawer jobs={jobs} logsByJob={logsByJob} onClose={() => setShowJobsDrawer(false)} onCancelJob={handleCancelJob} />}
+        {showJobsDrawer && (
+          <JobsDrawer jobs={jobs} logsByJob={logsByJob} onClose={() => setShowJobsDrawer(false)} onCancelJob={handleCancelJob} />
+        )}
         <div className={`rv-toast ${toastMsg ? 'show' : ''}`}>{toastMsg || '已复制'}</div>
       </div>
     );
@@ -996,7 +1259,9 @@ export const ReviewApp: React.FC = () => {
           Failed to load preview bundle: {loadErr}
           {wsMode && (
             <div style={{ marginTop: 14 }}>
-              <button className="rv-btn amber" onClick={() => setShowHub(true)}><IconArrowLeft size={12} /> 返回工程库</button>
+              <button className="rv-btn amber" onClick={() => setShowHub(true)}>
+                <IconArrowLeft size={12} /> 返回工程库
+              </button>
             </div>
           )}
         </div>
@@ -1008,16 +1273,21 @@ export const ReviewApp: React.FC = () => {
     return (
       <>
         <style>{COMBINED_STYLES}</style>
-        <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888888', fontSize: 13.5, fontWeight: 500 }}>
-          正在加载 Video Studio 审片台…
+        <div className="rv-loading-screen">
+          <IconBrandMark size={24} />
+          <div style={{ fontSize: 13, fontWeight: 500, color: '#EDEDED' }}>正在加载 Video Studio 审片台</div>
+          <div className="rv-loading-bar" />
         </div>
       </>
     );
   }
 
   const runningJobsCount = jobs.filter((j) => j.status === 'running').length;
-  const activePreviewJob = jobs.find((j) => j.status === 'running' && (j.kind === 'preview' || j.kind === 'dry-preview')) || null;
-  const isSilentOrMissingPreview = Boolean(wsMode && (bundle.mode === 'dry-preview' || bundle.missingPreviewBundle || chapters.length === 0));
+  const activePreviewJob =
+    jobs.find((j) => j.status === 'running' && (j.kind === 'preview' || j.kind === 'dry-preview')) || null;
+  const isSilentOrMissingPreview = Boolean(
+    wsMode && (bundle.mode === 'dry-preview' || bundle.missingPreviewBundle || chapters.length === 0)
+  );
   const isCurrentSceneApproved = Boolean(
     activeScene && approvedScenes[activeScene.key] && !sceneHasNoteMap[activeScene.key]
   );
@@ -1051,11 +1321,16 @@ export const ReviewApp: React.FC = () => {
           onOpenProjectDir={handleOpenProjectDir}
           onOpenPublishGuide={handleOpenPublishGuide}
           onToggleJobs={handleToggleJobs}
+          onOpenShortcuts={handleOpenShortcuts}
           onOpenExport={handleOpenExport}
         />
 
-        {/* Main Split Workspace */}
-        <div className="rv-main">
+        {/* Main Resizable Split Workspace */}
+        <div
+          className="rv-main"
+          ref={mainWorkspaceRef}
+          style={{ ['--split-left' as string]: `${splitLeftPct}%` }}
+        >
           {/* Left Stage */}
           <section className="rv-stage">
             {viewMode === 'storyboard' ? (
@@ -1078,7 +1353,7 @@ export const ReviewApp: React.FC = () => {
                   />
                 )}
                 <div className="rv-player-area">
-                  <div className="rv-player-frame">
+                  <div className="rv-player-frame" ref={playerFrameRef}>
                     <Player
                       key={`${viewMode}_${bundle.mode || 'none'}_${bundle.editionId || ''}`}
                       ref={playerRef}
@@ -1089,7 +1364,8 @@ export const ReviewApp: React.FC = () => {
                       compositionWidth={1920}
                       compositionHeight={1080}
                       playbackRate={playbackRate}
-                      controls
+                      initiallyMuted={isMuted}
+                      controls={false}
                       clickToPlay
                       spaceKeyToPlayOrPause
                       acknowledgeRemotionLicense
@@ -1098,84 +1374,28 @@ export const ReviewApp: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Live Playhead Action Dock + Shuttle + Loop + Quick Approve */}
-                <div className="rv-playhead-bar">
-                  <div className="rv-ph-meta">
-                    <span>Ch{String(activeLocation.chapter?.chapterIndex || 1).padStart(2, '0')}</span>
-                    <span className="rv-ph-id">{activeScene?.sceneId || '-'}</span>
-                    {activeClause && (
-                      <span className="rv-ph-cl">
-                        句#{activeClause.clauseIdx1}/{activeClause.totalSceneClauses}
-                      </span>
-                    )}
-                    <span className="rv-ph-prim">{activeScene?.primitive || '-'}</span>
-                    <span className="rv-ph-ts">
-                      {formatTimecode(activeLocation.globalSec)} / {formatTimecode(fullIndex.totalDurationSec)}
-                    </span>
-                  </div>
-                  <div className="rv-ph-actions">
-                    <div className="rv-speed-group" role="group" aria-label="播放倍速">
-                      {SPEED_OPTIONS.map((sp) => (
-                        <button
-                          key={sp}
-                          className={`rv-speed-pill ${playbackRate === sp ? 'active' : ''}`}
-                          onClick={() => setPlaybackRate(sp)}
-                        >
-                          {sp.toFixed(2).replace(/0$/, '')}x
-                        </button>
-                      ))}
-                    </div>
-                    <div className="rv-step-group" title="切幕与逐秒/逐帧控制（快捷键 [ / ] / J / K / L）">
-                      <button className="rv-step-btn" onClick={() => jumpAdjacentScene(-1)} title="上一幕 ([)">
-                        <IconSkipBack size={12} /> 幕
-                      </button>
-                      <button className="rv-step-btn" onClick={() => stepPlayhead(-fullIndex.fps)} title="后退 1 秒">
-                        -1s
-                      </button>
-                      <button className="rv-step-btn" onClick={() => playerRef.current?.toggle()} title="播放/暂停 (Space / K)">
-                        {isPlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
-                      </button>
-                      <button className="rv-step-btn" onClick={() => stepPlayhead(fullIndex.fps)} title="前进 1 秒">
-                        +1s
-                      </button>
-                      <button className="rv-step-btn" onClick={() => jumpAdjacentScene(1)} title="下一幕 (])">
-                        幕 <IconSkipForward size={12} />
-                      </button>
-                    </div>
-                    <button
-                      className={`rv-btn ${
-                        loopMode === 'clause' ? 'emerald' : loopMode === 'scene' ? 'active' : ''
-                      }`}
-                      onClick={cycleLoopMode}
-                      title="点击切换：关闭循环 → 单幕循环 → 单句循环"
-                    >
-                      <IconRepeat size={12} /> {loopMode === 'off' ? '循环:关' : loopMode === 'scene' ? '循环幕' : '循环句'}
-                    </button>
-                    <button
-                      className={`rv-btn ${isCurrentSceneApproved ? 'emerald-solid' : 'emerald'}`}
-                      onClick={() => activeScene && toggleSceneApproval(activeScene.sceneId)}
-                      title="标记当前幕验收通过 (快捷键 Shift+A)"
-                    >
-                      <IconCheck size={12} /> {isCurrentSceneApproved ? '已通过' : '通过'}
-                    </button>
-                    <button
-                      className="rv-btn"
-                      onClick={() => {
-                        if (activeScene) copyToClipboard(formatSingleLocator(activeScene, activeClause));
-                      }}
-                      title="复制当前句定位 (快捷键 Shift+C)"
-                    >
-                      <IconCopy size={12} /> 复制句
-                    </button>
-                    <button
-                      className="rv-btn coral"
-                      onClick={markCurrentPlayheadClause}
-                      title="暂停并在右侧打开当前句修改框 (快捷键 Shift+M)"
-                    >
-                      <IconPlus size={12} /> 改
-                    </button>
-                  </div>
-                </div>
+                <ReviewTransportBar
+                  isPlaying={isPlaying}
+                  isMuted={isMuted}
+                  playbackRate={playbackRate}
+                  loopMode={loopMode}
+                  globalSec={activeLocation.globalSec}
+                  totalDurationSec={fullIndex.totalDurationSec}
+                  fps={fullIndex.fps}
+                  activeScene={activeScene}
+                  activeClause={activeClause}
+                  isCurrentSceneApproved={isCurrentSceneApproved}
+                  onJumpAdjacentScene={jumpAdjacentScene}
+                  onStepPlayhead={stepPlayhead}
+                  onTogglePlay={() => playerRef.current?.toggle()}
+                  onSelectRate={setPlaybackRate}
+                  onToggleMute={() => setIsMuted((v) => !v)}
+                  onFullscreen={handleFullscreen}
+                  onCycleLoopMode={cycleLoopMode}
+                  onToggleSceneApproval={toggleSceneApproval}
+                  onCopyToClipboard={(text) => copyToClipboard(text)}
+                  onMarkCurrentClause={markCurrentPlayheadClause}
+                />
 
                 <LowerTimelineDeck
                   chapters={fullIndex.chapters}
@@ -1185,14 +1405,17 @@ export const ReviewApp: React.FC = () => {
                   playheadPct={playheadPct}
                   waveformSamples={waveformSamples}
                   sceneBoundaryFrames={sceneBoundaryFrames}
+                  sceneBands={waveformSceneBands}
+                  noteMarkers={waveformNoteMarkers}
+                  resolveHoverInfo={resolveWaveformHoverInfo}
                   effectiveLoopRange={effectiveLoopRange}
                   activeChapterIndex={activeLocation.chapter?.chapterIndex}
                   activeScene={activeScene}
-                  activeClause={activeClause}
                   lowerDeckTab={lowerDeckTab}
                   deckScrollRef={deckScrollRef}
                   sceneHasNoteMap={sceneHasNoteMap}
                   approvedScenes={approvedScenes}
+                  notes={notes}
                   activeRawSceneData={activeRawSceneData}
                   onSelectDeckTab={setLowerDeckTab}
                   onSeekFullAndPlay={seekFullAndPlay}
@@ -1202,6 +1425,16 @@ export const ReviewApp: React.FC = () => {
               </>
             )}
           </section>
+
+          {/* Draggable Split Handle */}
+          <div
+            className={`rv-splitter ${isDraggingSplit ? 'dragging' : ''}`}
+            onPointerDown={handleStartSplitDrag}
+            onDoubleClick={handleResetSplit}
+            title="拖拽调整左右比例（双击恢复 55 / 45）"
+            role="separator"
+            aria-orientation="vertical"
+          />
 
           {/* Right Two-Way Inspector (Pure Read-Only Review by default; Advanced Micro-Edit via Menu ⌘\) */}
           <aside className="rv-inspector">
@@ -1235,172 +1468,70 @@ export const ReviewApp: React.FC = () => {
                 />
               </>
             ) : (
-            <>
-            <div className="rv-filters">
-              <div className="rv-filter-row">
-                <input
-                  className="rv-search"
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={
-                    hasReviewText
-                      ? '搜英文/中文译文、ch2_s3 或原语...'
-                      : '搜台词、ch2_s3、品牌或原语...'
-                  }
+              <>
+                <ReviewFilterBar
+                  chapters={fullIndex.chapters}
+                  hasReviewText={hasReviewText}
+                  searchQuery={searchQuery}
+                  chapterFilter={chapterFilter}
+                  autoFollow={autoFollow}
+                  unapprovedOnly={unapprovedOnly}
+                  englishOnly={englishOnly}
+                  ttsOnly={ttsOnly}
+                  diffOnly={diffOnly}
+                  markedOnly={markedOnly}
+                  unapprovedCount={unapprovedCount}
+                  englishClauseCount={englishClauseCount}
+                  changedSceneCount={changedSceneCount}
+                  noteCount={noteCount}
+                  hasAnyActiveFilter={hasAnyActiveFilter}
+                  onSearchChange={setSearchQuery}
+                  onToggleAutoFollow={() => setAutoFollow((v) => !v)}
+                  onToggleUnapproved={() => setUnapprovedOnly((v) => !v)}
+                  onToggleEnglish={() => setEnglishOnly((v) => !v)}
+                  onToggleTts={() => setTtsOnly((v) => !v)}
+                  onToggleDiff={() => setDiffOnly((v) => !v)}
+                  onToggleMarked={() => setMarkedOnly((v) => !v)}
+                  onResetFilters={resetAllFilters}
+                  onSelectChapter={(val, startFrame) => {
+                    setChapterFilter(val);
+                    if (typeof startFrame === 'number') seekFullAndPlay(startFrame, false);
+                  }}
                 />
-                <button
-                  className={`rv-btn ${autoFollow ? 'active' : ''}`}
-                  onClick={() => setAutoFollow((v) => !v)}
-                  title="播放或拖动时自动将当前幕置顶"
-                >
-                  置顶跟随:{autoFollow ? '开' : '关'}
-                </button>
-                <button
-                  className={`rv-btn ${unapprovedOnly ? 'active' : ''}`}
-                  onClick={() => setUnapprovedOnly((v) => !v)}
-                  title="只看尚未勾选「通过」的幕"
-                >
-                  未验收({unapprovedCount})
-                </button>
-                <button
-                  className={`rv-btn ${englishOnly ? 'active' : ''}`}
-                  onClick={() => setEnglishOnly((v) => !v)}
-                  title="只看有英文的台词句（方便集中核对中英混排读音与字幕）"
-                >
-                  含英文({englishClauseCount})
-                </button>
-                <button
-                  className={`rv-btn ${ttsOnly ? 'active' : ''}`}
-                  onClick={() => setTtsOnly((v) => !v)}
-                  title="只看有独立 TTS 注音改写的台词句"
-                >
-                  注音
-                </button>
-                {changedSceneCount > 0 && (
-                  <button
-                    className={`rv-btn ${diffOnly ? 'active' : ''}`}
-                    onClick={() => setDiffOnly((v) => !v)}
-                  >
-                    变更
-                  </button>
-                )}
-                <button
-                  className={`rv-btn ${markedOnly ? 'active' : ''}`}
-                  onClick={() => setMarkedOnly((v) => !v)}
-                >
-                  已标({noteCount})
-                </button>
-              </div>
-              <div className="rv-ch-pills">
-                <button
-                  className={`rv-ch-pill ${chapterFilter === 'all' ? 'active' : ''}`}
-                  onClick={() => setChapterFilter('all')}
-                >
-                  全部 {fullIndex.chapters.length} 章
-                </button>
-                {fullIndex.chapters.map((ch) => (
-                  <button
-                    key={ch.chapterIndex}
-                    className={`rv-ch-pill ${chapterFilter === String(ch.chapterIndex) ? 'active' : ''}`}
-                    onClick={() => {
-                      setChapterFilter(String(ch.chapterIndex));
-                      seekFullAndPlay(ch.startFrame, false);
-                    }}
-                  >
-                    Ch{String(ch.chapterIndex).padStart(2, '0')} · {formatTimecode(ch.startSec)}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            <ReviewScriptList
-              listScrollRef={listScrollRef}
-              filteredChapters={filteredChapters}
-              hasAnyActiveFilter={hasAnyActiveFilter}
-              activeSceneKey={activeScene?.key}
-              activeClauseKey={activeClause?.key}
-              englishOnly={englishOnly}
-              notes={notes}
-              openBoxes={openBoxes}
-              onResetFilters={resetAllFilters}
-              onSeekFullAndPlay={seekFullAndPlay}
-              onToggleSceneApproval={toggleSceneApproval}
-              onCopyToClipboard={copyToClipboard}
-              onToggleOpenBox={handleToggleOpenBox}
-              onToggleTag={toggleTagOnItem}
-              onUpdateNoteText={updateNoteText}
-            />
-
-            {/* Sticky Bottom Feedback Basket */}
-            <div className="rv-basket">
-              <div className="rv-basket-head">
-                <div className="rv-basket-title">
-                  <span>审片修改单</span>
-                  <span className="rv-count-pill">{noteCount} 条</span>
-                  <button className="rv-mini" onClick={() => setBasketCollapsed((v) => !v)}>
-                    {basketCollapsed ? '展开' : '收起'}
-                  </button>
-                </div>
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                  <button className="rv-btn coral" onClick={clearNotes}>
-                    清空
-                  </button>
-                  <button
-                    className={`rv-btn ${saveState === 'saved' ? 'copied' : 'emerald'}`}
-                    onClick={saveNotesToWorkspace}
-                    disabled={saveState === 'saving'}
-                    title="直接保存到当前项目的 video_output/<slug>_review_notes.md"
-                  >
-                    {saveState === 'saving'
-                      ? '保存中…'
-                      : saveState === 'saved'
-                      ? <><IconCheck size={12} /> 已存工作区</>
-                      : <><IconSave size={12} /> 存到工作区</>}
-                  </button>
-                  {wsMode && activeEdition && (
-                    <button
-                      className="rv-btn amber"
-                      onClick={async () => {
-                        if (!notesMarkdown) {
-                          showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
-                          return;
-                        }
-                        await persistToServer(notes, approvedScenes, notesMarkdown, true);
-                        setSaveState('saved');
-                        const notesPath = bundle.reviewNotesPath || `${activeEdition.outDir}/${activeEdition.slug}_review_notes.md`;
-                        const agentPrompt = `请读取审片修改意见单 ${notesPath} ，按其中标注逐条修改工程 ${activeEdition.projectFile} 并重新运行 --preview 刷新预览。`;
-                        copyToClipboard(agentPrompt, '已落盘并复制 Agent 修改指令，直接粘贴即可');
-                      }}
-                      title="自动保存修改单并复制精简指令直接丢给 Agent 执行"
-                    >
-                      <IconTerminal size={12} /> 复制给 Agent
-                    </button>
-                  )}
-                  <button
-                    className="rv-btn"
-                    onClick={() => {
-                      if (!notesMarkdown) {
-                        showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
-                        return;
-                      }
-                      copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见`);
-                    }}
-                  >
-                    <IconCopy size={12} /> 复制全文
-                  </button>
-                </div>
-              </div>
-              {!basketCollapsed && (
-                <textarea
-                  className="rv-basket-area"
-                  readOnly
-                  value={notesMarkdown}
-                  placeholder="拖拽声波轨快速定位停顿；J/K/L 梭控播放，[/] 切幕，Shift+A 验收通过，Shift+C 复制当前句，Shift+M 记一笔修改。"
+                <ReviewScriptList
+                  listScrollRef={listScrollRef}
+                  filteredChapters={filteredChapters}
+                  hasAnyActiveFilter={hasAnyActiveFilter}
+                  activeSceneKey={activeScene?.key}
+                  activeClauseKey={activeClause?.key}
+                  englishOnly={englishOnly}
+                  notes={notes}
+                  openBoxes={openBoxes}
+                  onResetFilters={resetAllFilters}
+                  onSeekFullAndPlay={seekFullAndPlay}
+                  onToggleSceneApproval={toggleSceneApproval}
+                  onCopyToClipboard={copyToClipboard}
+                  onToggleOpenBox={handleToggleOpenBox}
+                  onDismissEmptyBox={handleDismissEmptyBox}
+                  onToggleTag={toggleTagOnItem}
+                  onUpdateNoteText={updateNoteText}
                 />
-              )}
-            </div>
-            </>
+
+                <ReviewBasket
+                  wsMode={wsMode}
+                  notes={notes}
+                  notesMarkdown={notesMarkdown}
+                  saveState={saveState}
+                  hasActiveEdition={Boolean(activeEdition)}
+                  onJumpToNote={handleJumpToNote}
+                  onDeleteNote={deleteSingleNote}
+                  onRequestClearNotes={() => setShowClearNotesModal(true)}
+                  onSaveNotes={saveNotesToWorkspace}
+                  onCopyForAgent={handleCopyForAgent}
+                  onCopyMarkdown={handleCopyMarkdown}
+                />
+              </>
             )}
           </aside>
         </div>
@@ -1412,6 +1543,22 @@ export const ReviewApp: React.FC = () => {
           onClose={() => setShowExportModal(false)}
           onJobStarted={handleJobStarted}
           onToast={showToast}
+        />
+      )}
+
+      {showClearNotesModal && noteCount > 0 && (
+        <ClearNotesModal
+          noteCount={noteCount}
+          onClose={() => setShowClearNotesModal(false)}
+          onConfirm={clearNotes}
+        />
+      )}
+
+      {showShortcutsModal && (
+        <ShortcutHelpModal
+          wsMode={wsMode}
+          hasReviewText={hasReviewText}
+          onClose={() => setShowShortcutsModal(false)}
         />
       )}
 
