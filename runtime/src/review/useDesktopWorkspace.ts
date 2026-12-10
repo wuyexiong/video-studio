@@ -313,6 +313,109 @@ export function useDesktopWorkspace({
       .catch(() => {});
   }, [handleApplyPatchSuccess, onToast]);
 
+  const handleOpenProjectDir = useCallback(async () => {
+    const projDir = activeProject?.projectDir || activeEdition?.projectDir || '';
+    if (!projDir) {
+      onToast('当前没有打开的工程目录');
+      return;
+    }
+    if (desktop) {
+      try {
+        if (projDir.toLowerCase().endsWith('.app') && activeEdition?.projectFile) {
+          await desktop.revealInFinder(activeEdition.projectFile);
+        } else {
+          const openErr = await desktop.openPath(projDir);
+          if (typeof openErr === 'string' && openErr.trim()) {
+            await desktop.revealInFinder(activeEdition?.projectFile || projDir);
+          }
+        }
+        onToast(`已打开项目目录：${activeProject?.folderName || projDir.split('/').pop()}`);
+      } catch (err) {
+        onToast(`打开项目目录失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(projDir);
+      onToast(`已复制工程目录路径：${projDir}`);
+    } catch {
+      onToast(`工程目录：${projDir}`);
+    }
+  }, [activeEdition?.projectDir, activeEdition?.projectFile, activeProject?.folderName, activeProject?.projectDir, desktop, onToast]);
+
+  const handleOpenPublishGuide = useCallback(async () => {
+    let targetEdition = activeEdition;
+    let guidePath = targetEdition?.publishGuideHtmlPath || '';
+    let guideRel = targetEdition?.publishGuideHtmlRelPath || '';
+    let guideName = targetEdition?.publishGuideHtmlName || '';
+
+    if (!guidePath && wsMode) {
+      try {
+        const st = await workspaceApi.getStatus();
+        if (st.ok) {
+          setActiveProject(st.activeProject);
+          setActiveEdition(st.activeEdition);
+          setRecentProjects(st.recentProjects || []);
+          targetEdition = st.activeEdition;
+          guidePath = targetEdition?.publishGuideHtmlPath || '';
+          guideRel = targetEdition?.publishGuideHtmlRelPath || '';
+          guideName = targetEdition?.publishGuideHtmlName || '';
+        }
+      } catch {
+        // ignore refresh failure and show not-found message below
+      }
+    }
+
+    if (!guidePath) {
+      onToast('当前工程未找到发布指导 HTML（如 publish_kit_and_covers.html / publish_kit_en.html）');
+      return;
+    }
+
+    const displayName = guideName || guidePath.split('/').pop() || '发布指导.html';
+    if (desktop) {
+      try {
+        let openErr = await desktop.openPath(guidePath);
+        if (typeof openErr === 'string' && openErr.trim() && wsMode) {
+          // Re-scan disk once in case the publish guide HTML was renamed or recreated
+          const st = await workspaceApi.getStatus().catch(() => null);
+          if (st?.ok) {
+            setActiveProject(st.activeProject);
+            setActiveEdition(st.activeEdition);
+            setRecentProjects(st.recentProjects || []);
+            const freshPath = st.activeEdition?.publishGuideHtmlPath || '';
+            const freshName = st.activeEdition?.publishGuideHtmlName || freshPath.split('/').pop() || displayName;
+            if (freshPath && freshPath !== guidePath) {
+              openErr = await desktop.openPath(freshPath);
+              if (!openErr || !openErr.trim()) {
+                onToast(`已打开发布指导：${freshName}`);
+                return;
+              }
+            }
+          }
+        }
+        if (typeof openErr === 'string' && openErr.trim()) {
+          onToast(`打开发布指导失败：${openErr}`);
+          return;
+        }
+        onToast(`已打开发布指导：${displayName}`);
+      } catch (err) {
+        onToast(`打开发布指导失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+
+    if (guideRel) {
+      const encodedRel = guideRel
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      window.open(`/api/workspace/project-files/${encodedRel}`, '_blank', 'noopener');
+      onToast(`已打开发布指导：${displayName}`);
+    } else {
+      onToast(`发布指导路径：${guidePath}`);
+    }
+  }, [activeEdition, desktop, onToast, wsMode]);
+
   useEffect(() => {
     if (wsMode) {
       refreshWorkspaceStatus();
@@ -325,6 +428,45 @@ export function useDesktopWorkspace({
     };
   }, [wsMode, refreshWorkspaceStatus, onFetchBundle]);
 
+  // Workspace Cmd/Ctrl shortcuts (browser fallback + non-menu shortcuts)
+  useEffect(() => {
+    if (!wsMode) return;
+    const onWorkspaceKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const lower = e.key.toLowerCase();
+      if (lower === 'o' && e.shiftKey) {
+        e.preventDefault();
+        setShowHub((v) => !v);
+      } else if (lower === 'o' && !e.shiftKey) {
+        e.preventDefault();
+        if (desktop) {
+          desktop.openProjectDialog().then((p) => {
+            if (p) void handleOpenProject(p);
+          });
+        } else {
+          setShowHub(true);
+        }
+      } else if (lower === 'e' && activeEdition && !showHub) {
+        e.preventDefault();
+        setShowExportModal(true);
+      } else if (lower === 'f' && e.shiftKey && activeProject && !showHub) {
+        e.preventDefault();
+        void handleOpenProjectDir();
+      } else if (lower === 'p' && e.shiftKey && activeEdition && !showHub) {
+        e.preventDefault();
+        void handleOpenPublishGuide();
+      } else if (lower === 'z' && !isEditable && activeEdition && !showHub) {
+        e.preventDefault();
+        if (e.shiftKey) runRedo();
+        else runUndo();
+      }
+    };
+    window.addEventListener('keydown', onWorkspaceKeyDown);
+    return () => window.removeEventListener('keydown', onWorkspaceKeyDown);
+  }, [wsMode, desktop, activeProject, activeEdition, showHub, handleOpenProject, handleOpenProjectDir, handleOpenPublishGuide, runUndo, runRedo]);
+
   // Electron macOS native menu & external Dock/URL open listener
   useEffect(() => {
     if (!desktop) return;
@@ -335,6 +477,10 @@ export function useDesktopWorkspace({
         });
       } else if (action === 'open-hub') {
         setShowHub(true);
+      } else if (action === 'open-project-dir' && activeProject) {
+        void handleOpenProjectDir();
+      } else if (action === 'open-publish-guide' && activeEdition) {
+        void handleOpenPublishGuide();
       } else if (action === 'export' && activeEdition) {
         setShowExportModal(true);
       } else if (action === 'undo' && activeEdition) {
@@ -356,7 +502,7 @@ export function useDesktopWorkspace({
       offMenu();
       offExt();
     };
-  }, [activeEdition, desktop, handleOpenProject, onMenuNavigate, runRedo, runUndo]);
+  }, [activeEdition, activeProject, desktop, handleOpenProject, handleOpenProjectDir, handleOpenPublishGuide, onMenuNavigate, runRedo, runUndo]);
 
   return {
     wsMode,
@@ -383,6 +529,8 @@ export function useDesktopWorkspace({
     refreshHubOnly,
     refreshWorkspaceStatus,
     handleOpenProject,
+    handleOpenProjectDir,
+    handleOpenPublishGuide,
     handleSwitchEdition,
     handleApplyPatchSuccess,
     handleTriggerPreviewRebuild,

@@ -197,14 +197,14 @@ export const ReviewApp: React.FC = () => {
     refreshHubOnly,
     refreshWorkspaceStatus,
     handleOpenProject,
+    handleOpenProjectDir,
+    handleOpenPublishGuide,
     handleSwitchEdition,
     handleApplyPatchSuccess,
     handleTriggerPreviewRebuild,
     handleTriggerResynth,
     handleCancelJob,
     handleJobStarted,
-    runUndo,
-    runRedo,
   } = useDesktopWorkspace({
     bundleVersionRef,
     onFetchBundle: fetchBundle,
@@ -701,44 +701,11 @@ export const ReviewApp: React.FC = () => {
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
-  // Pro NLE Keyboard Shortcuts + macOS Cmd+Z / Cmd+E / Cmd+O + Native Menu Bridge
+  // Pro NLE Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-
-      if (wsMode && (e.metaKey || e.ctrlKey) && !e.altKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'o' && e.shiftKey) {
-          e.preventDefault();
-          setShowHub((v) => !v);
-          return;
-        }
-        if (lower === 'o' && !e.shiftKey) {
-          e.preventDefault();
-          if (desktop) {
-            desktop.openProjectDialog().then((p) => {
-              if (p) void handleOpenProject(p);
-            });
-          } else {
-            setShowHub(true);
-          }
-          return;
-        }
-        if (lower === 'e' && activeEdition && !showHub) {
-          e.preventDefault();
-          setShowExportModal(true);
-          return;
-        }
-        if (lower === 'z' && !isEditable && activeEdition && !showHub) {
-          e.preventDefault();
-          if (e.shiftKey) runRedo();
-          else runUndo();
-          return;
-        }
-      }
-
-      if (isEditable) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const lower = e.key.toLowerCase();
@@ -791,13 +758,6 @@ export const ReviewApp: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    wsMode,
-    desktop,
-    activeEdition,
-    showHub,
-    handleOpenProject,
-    runUndo,
-    runRedo,
     activeLocation,
     copyToClipboard,
     markCurrentPlayheadClause,
@@ -1052,6 +1012,8 @@ export const ReviewApp: React.FC = () => {
           }}
           onToggleHud={() => setPreviewHud((v) => !v)}
           onSelectSubMode={(mode) => selectReviewSubMode(mode, true)}
+          onOpenProjectDir={handleOpenProjectDir}
+          onOpenPublishGuide={handleOpenPublishGuide}
           onToggleJobs={() => setShowJobsDrawer((v) => !v)}
           onOpenExport={() => setShowExportModal(true)}
         />

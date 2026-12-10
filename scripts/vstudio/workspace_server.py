@@ -47,6 +47,25 @@ from .workspace_jobs import JobManager, JobRecord, WorkspaceState  # noqa: F401
 
 
 _MAX_API_BODY_BYTES = 20 * 1024 * 1024
+_PROJECT_STATIC_ALLOWED_EXTS = {
+    ".html",
+    ".htm",
+    ".css",
+    ".js",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".svg",
+    ".gif",
+    ".ico",
+    ".woff2",
+    ".woff",
+    ".mp4",
+    ".webm",
+    ".md",
+    ".txt",
+}
 
 
 def build_workspace_index_html(app_hash: str = "", active_title: str = "Video Studio") -> str:
@@ -230,6 +249,24 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             return None
         cand = (public_root / clean).resolve()
         return cand if cand.is_relative_to(public_root) else None
+
+    def _resolve_active_project_file(self, rel_path: str) -> Path | None:
+        ctx = self.state.active_paths()
+        if not ctx:
+            return None
+        proj_dir: Path = ctx["projDir"].resolve()
+        clean = urllib.parse.unquote(rel_path).lstrip("/")
+        if not clean or "\x00" in clean:
+            return None
+        parts = Path(clean).parts
+        if any(p in {"", ".", ".."} or p.startswith(".") for p in parts):
+            return None
+        cand = (proj_dir / clean).resolve()
+        if not cand.is_relative_to(proj_dir) or not cand.is_file():
+            return None
+        if cand.suffix.lower() not in _PROJECT_STATIC_ALLOWED_EXTS:
+            return None
+        return cand
 
     def _notes_paths(self, ctx: dict[str, Any]) -> tuple[Path, Path]:
         slug, out_dir = str(ctx["slug"]), ctx["outDir"]
@@ -443,6 +480,18 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 },
                 head_only=head_only,
             )
+            return
+
+        if req_path.startswith("/api/workspace/project-files/"):
+            if not ctx:
+                self._send_bytes(b"No active project", "text/plain", status=HTTPStatus.NOT_FOUND, head_only=head_only)
+                return
+            rel = req_path[len("/api/workspace/project-files/") :]
+            target = self._resolve_active_project_file(rel)
+            if target is None:
+                self._send_bytes(b"Not Found", "text/plain", status=HTTPStatus.NOT_FOUND, head_only=head_only)
+                return
+            self._serve_file_with_range(target, cache_control="no-store", head_only=head_only)
             return
 
         if req_path.startswith("/public/") or (ctx and req_path.startswith(f"/{ctx['previewKey']}/")):

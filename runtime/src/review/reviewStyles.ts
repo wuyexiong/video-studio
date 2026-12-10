@@ -160,6 +160,8 @@ html, body, #root {
 .rv-btn.coral { background: #0A0A0A; color: var(--coral-text); border-color: rgba(229, 72, 77, 0.38); }
 .rv-btn.coral:hover { background: var(--coral-soft); border-color: var(--coral); }
 .rv-btn.copied { background: #EDEDED; color: #000000; border-color: #EDEDED; font-weight: 600; }
+.rv-btn.muted { opacity: 0.62; color: var(--muted); }
+.rv-btn.muted:hover { opacity: 1; color: #FFFFFF; }
 
 .rv-main {
   flex: 1 1 auto;
@@ -572,13 +574,14 @@ html, body, #root {
 }
 .rv-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-@media (max-width: 1240px) {
+@media (max-width: 1280px) {
   .rv-topbar-left { gap: 5px; padding: 0 8px; }
   .rv-topbar-right { gap: 6px; padding: 4px 10px; }
+  .rv-topbar-right .rv-btn { padding: 4px 7px; font-size: 11px; gap: 4px; }
   .rv-mode-btn { padding: 3px 6px; font-size: 11px; gap: 3px; }
   .rv-sub-pill { padding: 3px 5px; font-size: 10.5px; }
   .rv-meta-chip { display: none; }
-  .rv-approval-track { max-width: 90px; }
+  .rv-approval-track { display: none; }
 }
 
 @media (max-width: 920px) {

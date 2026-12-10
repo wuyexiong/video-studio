@@ -301,14 +301,31 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('shell:openPath', async (_ev, targetPath: string) => {
-    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return;
+  ipcMain.handle('shell:openPath', async (_ev, targetPath: string): Promise<string> => {
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return 'Invalid path';
+    if (!fs.existsSync(targetPath)) return 'Path does not exist';
+    let isDir = false;
+    try {
+      isDir = fs.statSync(targetPath).isDirectory();
+    } catch {
+      return 'Unable to inspect path';
+    }
+    if (isDir) {
+      const isMacAppBundle =
+        process.platform === 'darwin' &&
+        targetPath.toLowerCase().endsWith('.app') &&
+        fs.existsSync(path.join(targetPath, 'Contents', 'Info.plist'));
+      if (isMacAppBundle) return 'Blocked application bundle';
+      if (process.platform === 'darwin' && targetPath.toLowerCase().endsWith('.app')) {
+        shell.showItemInFolder(targetPath);
+        return '';
+      }
+      return await shell.openPath(targetPath);
+    }
     const ext = path.extname(targetPath).toLowerCase();
     const blockedExts = new Set(['.app', '.command', '.sh', '.scpt', '.pkg', '.dmg', '.exe', '.bat', '.cmd']);
-    if (blockedExts.has(ext)) return;
-    if (fs.existsSync(targetPath)) {
-      await shell.openPath(targetPath);
-    }
+    if (blockedExts.has(ext)) return 'Blocked file type';
+    return await shell.openPath(targetPath);
   });
 
   ipcMain.handle('notify:show', async (_ev, payload: { title: string; body: string; revealPath?: string }) => {

@@ -325,6 +325,86 @@ def find_edition_cover(proj_dir: Path, lang: str, out_dir: Path, slug: str) -> t
     return None, ""
 
 
+_EN_PUBLISH_HTML_NAMES = (
+    "publish_kit_en.html",
+    "publish_kit_youtube_en.html",
+    "publish_kit_and_covers_en.html",
+    "publish_guide_en.html",
+)
+_ZH_PUBLISH_HTML_NAMES = (
+    "publish_kit_and_covers.html",
+    "publish_kit_zh.html",
+    "publish_kit_and_covers_zh.html",
+    "publish_guide.html",
+    "publish_kit.html",
+)
+
+
+def _is_en_publish_html_name(stem: str) -> bool:
+    low = stem.lower()
+    return (
+        low.endswith(("_en", "-en"))
+        or "_en_" in low
+        or "-en-" in low
+        or "youtube_en" in low
+        or "youtube-en" in low
+    )
+
+
+def find_edition_publish_guide_html(proj_dir: Path, lang: str, out_dir: Path) -> Path | None:
+    """
+    Locate the edition-matching publish guide HTML file inside a project:
+      - EN edition prefers `publish_kit_en.html` / `publish_kit_youtube_en.html` / `*publish*en*.html`,
+        then falls back to general `publish_kit_and_covers.html` / `*publish*.html`.
+      - ZH edition prefers `publish_kit_and_covers.html` / `publish_kit_zh.html` / non-EN `*publish*.html`,
+        then falls back to EN publish HTML if only EN exists.
+    Searches project root first (so relative `./covers/...` paths resolve cleanly), then `out_dir`.
+    """
+    search_dirs: list[Path] = [proj_dir]
+    if out_dir.resolve() != proj_dir.resolve() and out_dir.is_dir():
+        search_dirs.append(out_dir)
+
+    primary_names = _EN_PUBLISH_HTML_NAMES if lang == "en" else _ZH_PUBLISH_HTML_NAMES
+    fallback_names = _ZH_PUBLISH_HTML_NAMES if lang == "en" else _EN_PUBLISH_HTML_NAMES
+
+    for d in search_dirs:
+        for fname in primary_names:
+            cand = d / fname
+            if cand.is_file():
+                return cand.resolve()
+
+    def _scan_publish_htmls(want_en: bool) -> Path | None:
+        for d in search_dirs:
+            cands: list[Path] = []
+            try:
+                for p in d.iterdir():
+                    if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in {".html", ".htm"}:
+                        continue
+                    low = p.stem.lower()
+                    if "publish" not in low:
+                        continue
+                    if _is_en_publish_html_name(low) == want_en:
+                        cands.append(p)
+            except OSError:
+                continue
+            if cands:
+                cands.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+                return cands[0].resolve()
+        return None
+
+    matched = _scan_publish_htmls(lang == "en")
+    if matched is not None:
+        return matched
+
+    for d in search_dirs:
+        for fname in fallback_names:
+            cand = d / fname
+            if cand.is_file():
+                return cand.resolve()
+
+    return _scan_publish_htmls(lang != "en")
+
+
 def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
     """Read summary metadata for one `video_project*.json` edition without mutating files."""
     proj_dir = proj_dir.resolve()
@@ -375,6 +455,13 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
     approved_map = notes_json.get("approved") if isinstance(notes_json.get("approved"), dict) else {}
     storyboard_path = out_dir / f"{slug}_storyboard_sheet.jpg"
     cover_path, thumb_kind = find_edition_cover(proj_dir, lang, out_dir, slug)
+    publish_guide_path = find_edition_publish_guide_html(proj_dir, lang, out_dir)
+    publish_guide_rel = ""
+    if publish_guide_path is not None:
+        try:
+            publish_guide_rel = publish_guide_path.relative_to(proj_dir).as_posix()
+        except ValueError:
+            publish_guide_rel = publish_guide_path.name
     mp4_candidates = [
         out_dir / f"{slug}_4k60.mp4",
         out_dir / f"{slug}_4k_30fps.mp4",
@@ -414,6 +501,10 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
         "hasCover": cover_path is not None and thumb_kind == "cover",
         "coverPath": str(cover_path) if cover_path is not None else "",
         "thumbKind": thumb_kind,
+        "hasPublishGuideHtml": publish_guide_path is not None,
+        "publishGuideHtmlPath": str(publish_guide_path) if publish_guide_path is not None else "",
+        "publishGuideHtmlName": publish_guide_path.name if publish_guide_path is not None else "",
+        "publishGuideHtmlRelPath": publish_guide_rel,
         "hasMasterMp4": mp4_path.is_file(),
         "mp4Path": str(mp4_path) if mp4_path.is_file() else "",
         "srtPath": str(srt_path) if srt_path.is_file() else "",

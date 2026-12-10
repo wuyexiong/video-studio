@@ -145,6 +145,55 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         with self.assertRaises(ValueError):
             pe.discover_project_dir(bad_dir)
 
+    def test_publish_guide_html_discovery_bilingual_and_fallback(self) -> None:
+        # Non-publish HTMLs must NOT be falsely detected as publish guide HTML
+        (self.proj_dir / "covers_en_compare.html").write_text("<html>compare</html>", encoding="utf-8")
+        (self.proj_dir / "review_board.html").write_text("<html>board</html>", encoding="utf-8")
+        info0 = pe.discover_project_dir(self.proj_dir)
+        for ed in info0["editions"]:
+            self.assertFalse(ed["hasPublishGuideHtml"])
+            self.assertEqual(ed["publishGuideHtmlPath"], "")
+
+        # Only ZH publish_kit_and_covers.html exists -> ZH matches, EN falls back to it
+        zh_html = self.proj_dir / "publish_kit_and_covers.html"
+        zh_html.write_text("<html>zh publish</html>", encoding="utf-8")
+        info1 = pe.discover_project_dir(self.proj_dir)
+        en1 = next(e for e in info1["editions"] if e["editionId"] == "en")
+        zh1 = next(e for e in info1["editions"] if e["editionId"] == "zh")
+        self.assertTrue(zh1["hasPublishGuideHtml"])
+        self.assertEqual(zh1["publishGuideHtmlName"], "publish_kit_and_covers.html")
+        self.assertEqual(zh1["publishGuideHtmlRelPath"], "publish_kit_and_covers.html")
+        self.assertTrue(en1["hasPublishGuideHtml"])
+        self.assertEqual(en1["publishGuideHtmlName"], "publish_kit_and_covers.html")
+
+        # Add EN YouTube publish HTML -> EN switches to publish_kit_youtube_en.html, ZH stays on ZH file
+        yt_en_html = self.proj_dir / "publish_kit_youtube_en.html"
+        yt_en_html.write_text("<html>en yt publish</html>", encoding="utf-8")
+        info2 = pe.discover_project_dir(self.proj_dir)
+        en2 = next(e for e in info2["editions"] if e["editionId"] == "en")
+        zh2 = next(e for e in info2["editions"] if e["editionId"] == "zh")
+        self.assertEqual(en2["publishGuideHtmlName"], "publish_kit_youtube_en.html")
+        self.assertEqual(zh2["publishGuideHtmlName"], "publish_kit_and_covers.html")
+
+        # Add canonical publish_kit_en.html -> EN prefers it over publish_kit_youtube_en.html
+        en_html = self.proj_dir / "publish_kit_en.html"
+        en_html.write_text("<html>en canonical publish</html>", encoding="utf-8")
+        info3 = pe.discover_project_dir(self.proj_dir)
+        en3 = next(e for e in info3["editions"] if e["editionId"] == "en")
+        self.assertEqual(en3["publishGuideHtmlName"], "publish_kit_en.html")
+
+        # Fallback inside video_output/ when project root has no publish HTML
+        zh_html.unlink()
+        yt_en_html.unlink()
+        en_html.unlink()
+        self.zh_out.mkdir(parents=True, exist_ok=True)
+        out_html = self.zh_out / "publish_kit_and_covers.html"
+        out_html.write_text("<html>out dir publish</html>", encoding="utf-8")
+        info4 = pe.discover_project_dir(self.proj_dir)
+        zh4 = next(e for e in info4["editions"] if e["editionId"] == "zh")
+        self.assertTrue(zh4["hasPublishGuideHtml"])
+        self.assertEqual(zh4["publishGuideHtmlRelPath"], "video_output/publish_kit_and_covers.html")
+
     def test_fast_patch_instant_edit_undo_redo_and_conflict_guard(self) -> None:
         # Stage initial dry-preview bundle
         raw_zh = json.loads(self.zh_file.read_text(encoding="utf-8"))
@@ -342,9 +391,27 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
             self.assertEqual(st_forbid, 403)
 
             # 3. Switch edition EN -> ZH
+            (self.proj_dir / "publish_kit_en.html").write_text("<html>EN Guide</html>", encoding="utf-8")
+            (self.proj_dir / "publish_kit_and_covers.html").write_text("<html>ZH Guide</html>", encoding="utf-8")
+            (self.proj_dir / ".env").write_text("SECRET=1", encoding="utf-8")
+
+            st_pf, data_pf = _req("GET", "/api/workspace/project-files/publish_kit_en.html")
+            self.assertEqual(st_pf, 200)
+            self.assertIn(b"EN Guide", data_pf)
+
+            # Dotfiles, traversal, and non-whitelisted files must be rejected
+            st_dot, _ = _req("GET", "/api/workspace/project-files/.env")
+            self.assertEqual(st_dot, 404)
+            st_trav, _ = _req("GET", "/api/workspace/project-files/../desktop_state.json")
+            self.assertEqual(st_trav, 404)
+            st_json, _ = _req("GET", "/api/workspace/project-files/video_project.json")
+            self.assertEqual(st_json, 404)
+
             st_sw, data_sw = _req("POST", "/api/workspace/switch-edition", {"editionId": "zh"})
             self.assertEqual(st_sw, 200)
-            self.assertEqual(json.loads(data_sw)["activeEdition"]["editionId"], "zh")
+            sw_obj = json.loads(data_sw)
+            self.assertEqual(sw_obj["activeEdition"]["editionId"], "zh")
+            self.assertEqual(sw_obj["activeEdition"]["publishGuideHtmlName"], "publish_kit_and_covers.html")
 
             # 4. Editor source + micro-edit patch + undo
             st_src, data_src = _req("GET", "/api/editor/source")

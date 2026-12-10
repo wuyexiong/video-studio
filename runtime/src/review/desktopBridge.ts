@@ -26,6 +26,10 @@ export interface EditionSummary {
   hasCover?: boolean;
   coverPath?: string;
   thumbKind?: 'cover' | 'qa' | 'storyboard' | '';
+  hasPublishGuideHtml?: boolean;
+  publishGuideHtmlPath?: string;
+  publishGuideHtmlName?: string;
+  publishGuideHtmlRelPath?: string;
   hasMasterMp4: boolean;
   mp4Path: string;
   srtPath: string;
@@ -224,7 +228,7 @@ export interface VStudioDesktopAPI {
   consumePendingOpen?: () => Promise<{ targetPath: string; editionId?: string } | null>;
   pickAssetDialog: (kind?: 'image' | 'video' | 'any') => Promise<string | null>;
   revealInFinder: (targetPath: string) => Promise<void>;
-  openPath: (targetPath: string) => Promise<void>;
+  openPath: (targetPath: string) => Promise<string | void>;
   notify: (title: string, body: string, revealPath?: string) => Promise<void>;
   getPathForFile?: (file: File) => string;
   onMenuAction: (cb: (action: string, payload?: any) => void) => () => void;

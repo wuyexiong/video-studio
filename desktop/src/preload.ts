@@ -9,7 +9,7 @@ const desktopApi = {
   pickAssetDialog: (kind?: 'image' | 'video' | 'any'): Promise<string | null> =>
     ipcRenderer.invoke('dialog:pickAsset', kind || 'any'),
   revealInFinder: (targetPath: string): Promise<void> => ipcRenderer.invoke('shell:revealInFinder', targetPath),
-  openPath: (targetPath: string): Promise<void> => ipcRenderer.invoke('shell:openPath', targetPath),
+  openPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', targetPath),
   notify: (title: string, body: string, revealPath?: string): Promise<void> =>
     ipcRenderer.invoke('notify:show', { title, body, revealPath }),
   getPathForFile: (file: File): string => {

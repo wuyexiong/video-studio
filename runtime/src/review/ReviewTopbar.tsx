@@ -8,6 +8,8 @@ import {
   IconCheck,
   IconDiff,
   IconDownload,
+  IconFileText,
+  IconFolder,
   IconGrid,
   IconPlay,
 } from './Icons';
@@ -36,6 +38,8 @@ interface ReviewTopbarProps {
   onSelectViewMode: (mode: 'full' | 'diff' | 'storyboard') => void;
   onToggleHud: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
+  onOpenProjectDir: () => void;
+  onOpenPublishGuide: () => void;
   onToggleJobs: () => void;
   onOpenExport: () => void;
 }
@@ -62,12 +66,16 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = ({
   onSelectViewMode,
   onToggleHud,
   onSelectSubMode,
+  onOpenProjectDir,
+  onOpenPublishGuide,
   onToggleJobs,
   onOpenExport,
 }) => {
   const denom = Math.max(1, totalScenes);
   const approvedPct = (approvedCount / denom) * 100;
   const flaggedPct = (flaggedSceneCount / denom) * 100;
+  const hasPublishGuide = Boolean(activeEdition?.publishGuideHtmlPath);
+  const publishGuideName = activeEdition?.publishGuideHtmlName || '';
 
   return (
     <header className="rv-topbar">
@@ -153,7 +161,31 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = ({
           </div>
         </div>
         {wsMode ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+            <button
+              className="rv-btn"
+              onClick={onOpenProjectDir}
+              title={
+                activeProject?.projectDir
+                  ? `打开当前项目目录 (⇧⌘F)：${activeProject.projectDir}`
+                  : '打开当前项目目录 (⇧⌘F)'
+              }
+            >
+              <IconFolder size={13} />
+              目录
+            </button>
+            <button
+              className={`rv-btn ${hasPublishGuide ? '' : 'muted'}`}
+              onClick={onOpenPublishGuide}
+              title={
+                publishGuideName
+                  ? `打开发布指导 HTML (⇧⌘P)：${publishGuideName}`
+                  : '当前版本未检测到发布指导 HTML，点击重新扫描 (⇧⌘P)'
+              }
+            >
+              <IconFileText size={13} />
+              发布指导
+            </button>
             <button
               className={`rv-btn ${runningJobsCount > 0 ? 'active' : ''}`}
               onClick={onToggleJobs}

@@ -64,8 +64,8 @@ export const DESKTOP_EXTRA_STYLES = `
 .vs-hub-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 26px 32px 36px;
-  max-width: 1280px;
+  padding: 24px 28px 36px;
+  max-width: 1560px;
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -100,8 +100,18 @@ export const DESKTOP_EXTRA_STYLES = `
 }
 .vs-hub-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 960px) {
+  .vs-hub-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .vs-hub-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .vs-proj-card {
   background: #0A0A0A;
@@ -162,13 +172,15 @@ export const DESKTOP_EXTRA_STYLES = `
   font-weight: 500;
 }
 .vs-proj-card-body {
-  padding: 13px 14px;
+  flex: 1 1 auto;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 .vs-proj-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: #FFFFFF;
   letter-spacing: -0.01em;
@@ -177,16 +189,16 @@ export const DESKTOP_EXTRA_STYLES = `
   text-overflow: ellipsis;
 }
 .vs-proj-path {
-  font-size: 11px;
+  font-size: 10.5px;
   color: #888888;
   font-family: "SF Mono", Menlo, monospace;
   white-space: normal;
   word-break: break-all;
-  line-height: 1.45;
+  line-height: 1.4;
   background: #050505;
   border: 1px solid #1C1C1C;
   border-radius: 6px;
-  padding: 5px 8px;
+  padding: 4px 7px;
 }
 .vs-live-path {
   font-size: 11px;
@@ -196,27 +208,31 @@ export const DESKTOP_EXTRA_STYLES = `
   word-break: break-all;
   line-height: 1.38;
 }
-.vs-ed-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.vs-ed-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .vs-ed-chip {
   border: 1px solid #2A2A2A;
   background: #111111;
   color: #D4D4D4;
   border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 11px;
+  padding: 3.5px 7px;
+  font-size: 10.5px;
   font-weight: 500;
   font-family: "SF Mono", Menlo, monospace;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  max-width: 100%;
   transition: all 0.12s ease;
 }
 .vs-ed-chip:hover { border-color: #FFFFFF; color: #FFFFFF; background: #1A1A1A; }
 .vs-proj-footer {
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
   padding-top: 8px;
   border-top: 1px solid #1C1C1C;
   font-size: 11px;
