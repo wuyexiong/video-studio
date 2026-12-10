@@ -802,6 +802,121 @@ class TestP0PerformancePipeline(unittest.TestCase):
                 self.assertEqual(parts[2], "30/1")
                 self.assertEqual(int(parts[3]), 75)
 
+    def test_real_capture_web_native_hidpi_4k_resolution_and_optional_downscale(self) -> None:
+        if not vstudio.CHROME_PATH or not Path(vstudio.CHROME_PATH).is_file():
+            self.skipTest("Local Chrome executable not found")
+        if not Path(vstudio.FFMPEG).is_file():
+            self.skipTest("Local FFmpeg executable not found")
+        ffprobe = str(Path(vstudio.FFMPEG).with_name("ffprobe"))
+        if not Path(ffprobe).is_file():
+            self.skipTest("Local ffprobe executable not found")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            html_p = td_p / "hidpi.html"
+            html_p.write_text(
+                "<!doctype html><html><body style='margin:0;background:#262626;color:#f5f5f5;height:1600px;'><h1>HiDPI 4K</h1></body></html>",
+                encoding="utf-8",
+            )
+
+            # 1. Default 4K HiDPI (dpr=1.5 on 1280x800 viewport) preserves native 1920x1200 @ 60fps
+            hidpi_mp4 = td_p / "hidpi_1920x1200.mp4"
+            hidpi_spec = td_p / "hidpi_spec.json"
+            hidpi_spec.write_text(
+                json.dumps(
+                    {
+                        "url": html_p.as_uri(),
+                        "output": str(hidpi_mp4),
+                        "durationSec": 1.0,
+                        "fps": 60,
+                        "deviceScaleFactor": 1.5,
+                        "viewport": {"width": 1280, "height": 800},
+                        "startScrollY": 0,
+                        "endScrollY": 120,
+                        "initialWaitMs": 50,
+                        "networkIdleTimeoutMs": 300,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_hi = subprocess.run(
+                ["node", str(vstudio.CAPTURE_SCRIPT), "--spec", str(hidpi_spec)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("1920x1200", res_hi.stdout)
+            probe_hi = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height,r_frame_rate",
+                    "-of", "csv=p=0", str(hidpi_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip().split(",")
+            self.assertEqual(probe_hi[:3], ["1920", "1200", "60/1"])
+
+            # 2. Explicit downscaleToViewport=True supersamples at 1.5x and downscales back to 1280x800
+            down_mp4 = td_p / "downscaled_1280x800.mp4"
+            down_spec = td_p / "down_spec.json"
+            down_spec.write_text(
+                json.dumps(
+                    {
+                        "url": html_p.as_uri(),
+                        "output": str(down_mp4),
+                        "durationSec": 1.0,
+                        "fps": 30,
+                        "deviceScaleFactor": 1.5,
+                        "downscaleToViewport": True,
+                        "viewport": {"width": 1280, "height": 800},
+                        "startScrollY": 0,
+                        "endScrollY": 0,
+                        "initialWaitMs": 50,
+                        "networkIdleTimeoutMs": 300,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["node", str(vstudio.CAPTURE_SCRIPT), "--spec", str(down_spec)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            probe_down = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height,r_frame_rate",
+                    "-of", "csv=p=0", str(down_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip().split(",")
+            self.assertEqual(probe_down[:3], ["1280", "800", "30/1"])
+
+            # 3. Cache marker invalidation: legacy dpr=1.5 marker (without native_hidpi_v2 salt) misses once & upgrades
+            cache_dir = td_p / "cache"
+            cache_dir.mkdir()
+            resolved_15 = {
+                "url": html_p.as_uri(),
+                "output": str(hidpi_mp4),
+                "durationSec": 1.0,
+                "fps": 60,
+                "deviceScaleFactor": 1.5,
+            }
+            legacy_hash = vstudio.sha256_str(json.dumps(resolved_15, ensure_ascii=False, sort_keys=True, indent=2))
+            (cache_dir / f"cap_{legacy_hash}.json").write_text("{}", encoding="utf-8")
+            with mock.patch("vstudio.capture_runner.subprocess.run") as mock_sub:
+                ran = capture_runner.run_capture_if_needed(resolved_15, hidpi_mp4, cache_dir, force_render=False)
+                self.assertTrue(ran, "Legacy downscaled 1.5x cache must invalidate once for native HiDPI")
+                self.assertEqual(mock_sub.call_count, 1)
+                ran_again = capture_runner.run_capture_if_needed(resolved_15, hidpi_mp4, cache_dir, force_render=False)
+                self.assertFalse(ran_again, "Upgraded native HiDPI marker must hit cache on subsequent runs")
+                self.assertEqual(mock_sub.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -91,13 +91,18 @@ def describe_primitives(query_csv: str, catalog_path: Path | None = None) -> str
     return "\n\n".join(out_sections)
 
 
+def _count_en_words(s: str) -> int:
+    """Count whitespace-delimited tokens containing at least one ASCII letter/digit (keeps '$59.99/yr' & '30-day' as 1 word)."""
+    return sum(1 for tok in re.split(r"\s+", str(s or "").strip()) if tok and re.search(r"[A-Za-z0-9]", tok))
+
+
 def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
     """
-    Enforce the '6-8-12 Minimal Visual Copy Diet' on Remotion scene.data:
-    - Badges / Pills / Rooms / Stepper items: <= 7 CJK chars (target <= 6)
-    - Card Titles / Headers: <= 9 CJK chars (target <= 8)
-    - Subtitles / Details / Notes: <= 14 CJK chars (target <= 12)
-    - Total visible CJK chars per scene canvas (excluding code/evidence quotes): <= 45 CJK chars
+    Enforce the '6-8-12 Minimal Visual Copy Diet' on Remotion scene.data (CJK & English parity):
+    - Badges / Pills / Rooms / Stepper items: <= 7 CJK chars (target <= 6) | <= 4 EN words & <= 28 chars (list items: <= 5 words & <= 34 chars)
+    - Card Titles / Headers: <= 9 CJK chars (target <= 8) | <= 8 EN words & <= 54 chars
+    - Subtitles / Details / Notes: <= 14 CJK chars (target <= 12) | <= 14 EN words & <= 95 chars
+    - Total visible canvas budget (excluding code/evidence quotes): <= 45 CJK chars | <= 65 EN words (pure-English scenes)
     """
     warns: list[str] = []
     if not isinstance(sc_data, dict):
@@ -144,56 +149,122 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
         "footerWarning",
     }
     SKIP_TOTAL_PRIMS = {"evidence_clip", "terminal_code_live", "skill_editor_spotlight"}
-    IGNORE_KEYS = {"videoFile", "imageFile", "avatarFile", "mode", "objectFit", "tone", "topAccentTone", "topAccentWord", "color", "icon", "stepperStyle", "taskIcon", "cursorIcon", "criteriaIcon", "leftIcon", "rightIcon", "gaugeIcon"}
+    IGNORE_KEYS = {
+        "videoFile",
+        "imageFile",
+        "avatarFile",
+        "placeholderLabel",
+        "filePath",
+        "mode",
+        "objectFit",
+        "tone",
+        "topAccentTone",
+        "topAccentWord",
+        "color",
+        "icon",
+        "stepperStyle",
+        "taskIcon",
+        "cursorIcon",
+        "criteriaIcon",
+        "leftIcon",
+        "rightIcon",
+        "gaugeIcon",
+        "sourceIcon",
+        "targetIcon",
+        "avatarMonogram",
+        "id",
+        "status",
+        "kind",
+        "align",
+        "url",
+        "codeLines",
+    }
+
+    def _is_ignored_key(key: str) -> bool:
+        return key in IGNORE_KEYS or key.endswith(("Icon", "Tone", "Color"))
 
     total_cjk = 0
+    total_en_words = 0
 
     def _walk(obj, path: str = "data"):
-        nonlocal total_cjk
+        nonlocal total_cjk, total_en_words
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if k in IGNORE_KEYS:
+                if _is_ignored_key(k):
                     continue
                 sub_p = f"{path}.{k}"
                 if isinstance(v, str):
-                    n_cjk = count_cjk(v)
+                    s_clean = v.strip()
+                    n_cjk = count_cjk(s_clean)
+                    n_en = _count_en_words(s_clean) if n_cjk == 0 else 0
                     if k != "code":
                         total_cjk += n_cjk
-                    if k in PILL_KEYS and n_cjk > 7:
-                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>7): {v!r}")
-                    elif k in TITLE_KEYS and n_cjk > 9:
-                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>9): {v!r}")
-                    elif k in DETAIL_KEYS and n_cjk > 14:
-                        warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>14): {v!r}")
+                        total_en_words += n_en
+                    if n_cjk > 0:
+                        if k in PILL_KEYS and n_cjk > 7:
+                            warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>7): {v!r}")
+                        elif k in TITLE_KEYS and n_cjk > 9:
+                            warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>9): {v!r}")
+                        elif k in DETAIL_KEYS and n_cjk > 14:
+                            warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_cjk} CJK chars (>14): {v!r}")
+                    elif n_en > 0:
+                        if k in PILL_KEYS and (n_en > 4 or len(s_clean) > 28):
+                            warns.append(
+                                f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_en} EN words / {len(s_clean)} chars (>4 words or >28 chars): {v!r}"
+                            )
+                        elif k in TITLE_KEYS and (n_en > 8 or len(s_clean) > 54):
+                            warns.append(
+                                f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_en} EN words / {len(s_clean)} chars (>8 words or >54 chars): {v!r}"
+                            )
+                        elif k in DETAIL_KEYS and (n_en > 14 or len(s_clean) > 95):
+                            warns.append(
+                                f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p} has {n_en} EN words / {len(s_clean)} chars (>14 words or >95 chars): {v!r}"
+                            )
                 elif isinstance(v, list) and k in PILL_LIST_KEYS:
                     for idx_item, item in enumerate(v):
                         s_val = (
                             item
                             if isinstance(item, str)
                             else (
-                                item.get("label", "") or (item.get("title", "") + item.get("sub", ""))
+                                item.get("label", "")
+                                or " ".join(p for p in (str(item.get("title", "") or ""), str(item.get("sub", "") or "")) if p)
                                 if isinstance(item, dict)
                                 else ""
                             )
                         )
-                        n_cjk = count_cjk(s_val)
+                        s_clean = s_val.strip()
+                        n_cjk = count_cjk(s_clean)
+                        n_en = _count_en_words(s_clean) if n_cjk == 0 else 0
                         total_cjk += n_cjk
+                        total_en_words += n_en
                         if n_cjk > 8:
                             warns.append(f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p}[{idx_item}] has {n_cjk} CJK chars (>8): {s_val!r}")
+                        elif n_cjk == 0 and n_en > 0 and (n_en > 5 or len(s_clean) > 34):
+                            warns.append(
+                                f"[Canvas Copy Diet] Scene '{sc_id}' {sub_p}[{idx_item}] has {n_en} EN words / {len(s_clean)} chars (>5 words or >34 chars): {s_val!r}"
+                            )
                 else:
                     _walk(v, sub_p)
         elif isinstance(obj, list):
             for idx_item, item in enumerate(obj):
                 if isinstance(item, str):
-                    total_cjk += count_cjk(item)
+                    n_cjk = count_cjk(item)
+                    total_cjk += n_cjk
+                    if n_cjk == 0:
+                        total_en_words += _count_en_words(item)
                 else:
                     _walk(item, f"{path}[{idx_item}]")
 
     _walk(sc_data)
-    if prim not in SKIP_TOTAL_PRIMS and total_cjk > 45:
-        warns.append(
-            f"[Canvas Overload] Scene '{sc_id}' ({prim}) packs {total_cjk} CJK chars on screen (>45 limit). Distill into short keywords!"
-        )
+    if prim not in SKIP_TOTAL_PRIMS:
+        if total_cjk > 45:
+            warns.append(
+                f"[Canvas Overload] Scene '{sc_id}' ({prim}) packs {total_cjk} CJK chars on screen (>45 limit). Distill into short keywords!"
+            )
+        elif total_cjk == 0 and total_en_words > 65:
+            warns.append(
+                f"[Canvas Overload] Scene '{sc_id}' ({prim}) packs {total_en_words} EN words on screen (>65 limit). Distill into short keywords!"
+            )
     return warns
 
 
@@ -441,9 +512,17 @@ def lint_project(
                         warnings.append(f"[Voice Pending] Scene '{sc.get('id')}' clause uses untrained voice '{clvid}'.")
                 disp = cl.get("display_text", "")
                 tts = cl.get("tts_text") or disp
-                u = count_units(disp)
-                if u > 21:
-                    warnings.append(f"[Caption Length] Scene '{sc.get('id')}' display_text has {u} units (>21): {disp}")
+                if count_cjk(disp) == 0 and re.search(r"[A-Za-z]", disp):
+                    en_w = _count_en_words(disp)
+                    disp_len = len(disp.strip())
+                    if en_w > 16 or disp_len > 90:
+                        warnings.append(
+                            f"[Caption Length] Scene '{sc.get('id')}' EN display_text has {en_w} words / {disp_len} chars (>16 words or >90 chars): {disp}"
+                        )
+                else:
+                    u = count_units(disp)
+                    if u > 21:
+                        warnings.append(f"[Caption Length] Scene '{sc.get('id')}' display_text has {u} units (>21): {disp}")
                 if re.search(r"(第\s*3\s*方|(?<!\d)1\s*(?:个|遍|起|人公司|套|次性))", disp):
                     warnings.append(
                         f"[Robotic Numeral] Scene '{sc.get('id')}' display_text uses Arabic digit in Chinese idiom ({disp!r}); prefer 第三方/一个/一遍/一人公司."

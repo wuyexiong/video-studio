@@ -22,7 +22,8 @@ def resolve_capture_spec(
     Resolve a project capture entry into a concrete capture_web.mjs spec:
     - Auto-extends durationSec to cover linked scene voiceover duration (+0.35s safety margin).
     - Aligns capture fps to min(spec.fps, project_fps) unless preserveFps=True (cuts 60->30fps work in half!).
-    - Sets deviceScaleFactor=1 for 1080p (1.5 for 4K) unless explicitly overridden, avoiding wasteful 2x downscaling.
+    - Sets deviceScaleFactor=1 for 1080p (1.5 for 4K) unless explicitly overridden, preserving native HiDPI
+      pixel resolution (e.g. 1920x1200 for a 1280x800 viewport on 4K) unless downscaleToViewport=True.
     """
     target_mp4 = (proj_dir / cap_spec["output"]).resolve()
     resolved_spec = dict(cap_spec)
@@ -52,7 +53,9 @@ def run_capture_if_needed(
 ) -> bool:
     """Execute capture_web.mjs on cache miss with atomic marker commit; returns True if newly captured."""
     spec_json = json.dumps(resolved_spec, ensure_ascii=False, sort_keys=True, indent=2)
-    spec_hash = sha256_str(spec_json)
+    dpr_val = float(resolved_spec.get("deviceScaleFactor", 1) or 1)
+    hash_salt = "|native_hidpi_v2" if (dpr_val > 1.0 and not resolved_spec.get("downscaleToViewport")) else ""
+    spec_hash = sha256_str(spec_json + hash_salt)
     spec_marker = cache_dir / f"cap_{spec_hash}.json"
     if not force_render and target_mp4.is_file() and spec_marker.is_file():
         return False

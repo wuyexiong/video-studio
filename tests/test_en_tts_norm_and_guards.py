@@ -481,6 +481,95 @@ class TestEnglishNormalizationAndGuards(unittest.TestCase):
         self.assertGreaterEqual(len(buckets[0]), 8)
         self.assertGreaterEqual(len(buckets[1]), 1)
 
+    def test_en_canvas_copy_diet_and_clause_length_linter(self) -> None:
+        # 1. Crisp English canvas passes with zero warnings (metadata keys like icon/tone/filePath ignored)
+        clean_data = {
+            "badge": "UNIT ECONOMICS",
+            "title": "Why Annual Paywalls Bleed Cash",
+            "subtitle": "Apple takes 30% past $1M while Meta bills T+1.",
+            "pills": ["$59.99/yr Plan", "14% Refund Drag", "33-Day Float"],
+            "icon": "shield",
+            "tone": "amber",
+            "filePath": "scripts/vstudio/very_long_internal_metadata_path_name_for_testing.py",
+        }
+        self.assertEqual(bv.audit_scene_canvas_copy("ch1_s1", "chapter_card", clean_data), [])
+
+        # 2. Bloated English pills, titles, subtitles, pill lists, and overall canvas word count trigger warnings
+        bloated_data = {
+            "badge": "THIS BADGE HAS FAR TOO MANY WORDS",
+            "title": "This Card Title Reads Like An Entire Academic Research Paper Paragraph",
+            "subtitle": (
+                "Here is a sprawling multi-clause prose explanation that belongs in spoken narration "
+                "rather than being crammed onto a minimalist editorial Remotion slide card."
+            ),
+            "pills": [
+                "Step one analyze every single user review in full detail",
+                "Short Pill",
+            ],
+            "nodes": [
+                {"title": "Node One", "detail": "Extra filler copy to push total canvas English words well beyond sixty five words total."},
+                {"title": "Node Two", "detail": "Another long block of verbose text describing every operational step in exhaustive prose."},
+                {"title": "Node Three", "detail": "Final redundant paragraph explaining the exact same conclusion again in twenty extra words."},
+            ],
+        }
+        warns = bv.audit_scene_canvas_copy("ch1_s2", "flow_3node", bloated_data)
+        self.assertTrue(any("data.badge" in w and "Canvas Copy Diet" in w for w in warns), warns)
+        self.assertTrue(any("data.title" in w and "Canvas Copy Diet" in w for w in warns), warns)
+        self.assertTrue(any("data.subtitle" in w and "Canvas Copy Diet" in w for w in warns), warns)
+        self.assertTrue(any("data.pills[0]" in w and "Canvas Copy Diet" in w for w in warns), warns)
+        self.assertTrue(any("Canvas Overload" in w and "EN words" in w for w in warns), warns)
+
+        # 3. Evidence/code primitives still skip total canvas word overload
+        ev_warns = bv.audit_scene_canvas_copy(
+            "ch1_s3",
+            "evidence_clip",
+            {
+                "docTitle": "App Store Reviews",
+                "excerpts": [{"text": " ".join(["word"] * 80)}],
+            },
+        )
+        self.assertFalse(any("Canvas Overload" in w for w in ev_warns), ev_warns)
+
+        # 4. Mixed CJK+EN scene keeps CJK semantics without false EN total overload
+        mixed_data = {
+            "badge": "AI 拆解",
+            "title": "SaaS 增长飞轮",
+            "subtitle": "月入 $50K 的真实净利账本",
+        }
+        self.assertEqual(bv.audit_scene_canvas_copy("ch1_s4", "chapter_card", mixed_data), [])
+
+        # 5. Pure-English spoken clause length guard (>16 words or >90 chars)
+        en_proj = {
+            "slug": "en_lint_demo",
+            "default_preset": "en",
+            "chapters": [
+                {
+                    "title": "Hook",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "chapter_card",
+                            "clauses": [
+                                {"text": "Apple doubles its cut from 15% to 30% past $1M.", "zh_text": "过百万美金后苹果抽成翻倍。"},
+                                {
+                                    "text": (
+                                        "Wait, why did this aggressively marketed annual subscription paywall trigger "
+                                        "such a massive wave of refunds and chargebacks across iOS users?"
+                                    ),
+                                    "zh_text": "为什么这个激进年付墙引发了大规模退款？",
+                                },
+                            ],
+                            "data": {"headline": "The $1M Apple Cliff", "subheadline": "15% jumps straight to 30%."},
+                        }
+                    ],
+                }
+            ],
+        }
+        proj_warns = bv.lint_project(copy.deepcopy(en_proj), strict_sync=False, warn_missing_oov_dict=False)
+        cap_warns = [w for w in proj_warns if "[Caption Length]" in w]
+        self.assertEqual(len(cap_warns), 1, cap_warns)
+        self.assertIn("EN display_text", cap_warns[0])
+
 
 if __name__ == "__main__":
     unittest.main()

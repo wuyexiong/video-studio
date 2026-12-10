@@ -14,6 +14,7 @@
  *   "durationSec": 4.5,
  *   "fps": 30,
  *   "deviceScaleFactor": 1,
+ *   "downscaleToViewport": false,
  *   "dynamicPage": false,
  *   "viewport": { "width": 1280, "height": 800 },
  *   "startScrollY": 0,
@@ -109,6 +110,7 @@ const totalFrames = Math.max(15, Math.round(durationSec * fps));
 const width = Math.max(64, Math.round(Number(spec.viewport?.width || 1280)));
 const height = Math.max(64, Math.round(Number(spec.viewport?.height || 800)));
 const dpr = Math.max(1, Number(spec.deviceScaleFactor ?? 1));
+const downscaleToViewport = Boolean(spec.downscaleToViewport);
 const jpegQuality = Math.max(60, Math.min(100, Math.round(Number(spec.jpegQuality ?? 90))));
 const dynamicPage = Boolean(spec.dynamicPage);
 const startY = Number(spec.startScrollY ?? 0);
@@ -228,14 +230,23 @@ try {
   await page.waitForTimeout(spec.initialWaitMs ?? 500);
 
   fs.mkdirSync(path.dirname(outMp4), { recursive: true });
-  const needsScale = dpr !== 1 || width % 2 !== 0 || height % 2 !== 0;
+  const exactScaledW = width * dpr;
+  const exactScaledH = height * dpr;
+  const outW = Math.max(2, Math.floor(Math.round(downscaleToViewport ? width : exactScaledW) / 2) * 2);
+  const outH = Math.max(2, Math.floor(Math.round(downscaleToViewport ? height : exactScaledH) / 2) * 2);
+  const needsScale = downscaleToViewport
+    ? (dpr !== 1 || width % 2 !== 0 || height % 2 !== 0)
+    : (!Number.isInteger(exactScaledW) || !Number.isInteger(exactScaledH) || exactScaledW % 2 !== 0 || exactScaledH % 2 !== 0);
+  const scaleFilter = downscaleToViewport
+    ? `scale=trunc(${width}/2)*2:trunc(${height}/2)*2:flags=lanczos`
+    : 'scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos';
   const ffmpegArgs = [
     '-y', '-hide_banner', '-loglevel', 'error',
     '-framerate', String(fps),
     '-f', 'image2pipe',
     '-vcodec', 'mjpeg',
     '-i', '-',
-    ...(needsScale ? ['-vf', `scale=trunc(${width}/2)*2:trunc(${height}/2)*2:flags=lanczos`] : []),
+    ...(needsScale ? ['-vf', scaleFilter] : []),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart',
     tmpMp4,
@@ -362,7 +373,7 @@ try {
   browser = null;
 
   console.log(
-    `Captured ${fps}fps stream (${totalFrames} frames: ${renderedShots} rendered, ${reusedShots} static reused -> ${outMp4})`
+    `Captured ${fps}fps ${outW}x${outH} stream (${totalFrames} frames: ${renderedShots} rendered, ${reusedShots} static reused -> ${outMp4})`
   );
 } finally {
   if (ffmpegProc) {
