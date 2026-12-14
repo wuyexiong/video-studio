@@ -79,15 +79,11 @@ from vstudio.text_norm import (
     normalize_tts_text,
 )
 from vstudio.linter import (
-    describe_primitives,
-    audit_scene_canvas_copy,
-    _KNOWN_EN_VOCAB_CACHE,
-    _WHISPER_EN_EQUIVALENTS,
-    _get_known_english_vocab,
-    _is_known_english_word,
-    audit_bilingual_prosody,
-    lint_project,
+    describe_primitives, audit_scene_canvas_copy, audit_evidence_ratio, format_evidence_telemetry,
+    _KNOWN_EN_VOCAB_CACHE, _WHISPER_EN_EQUIVALENTS, _get_known_english_vocab, _is_known_english_word,
+    audit_bilingual_prosody, lint_project,
 )
+from vstudio.handoff import parse_script_review_timeline, generate_handoff_markdown, write_stage2_handoff
 from vstudio.schema_validator import (
     PRIMITIVE_ALLOWED_KEYS,
     PRIMITIVE_ALLOWED_MODES,
@@ -207,7 +203,8 @@ __all__ = [
     "_fmt_num_str",
     "verbalize_zh_cardinal", "verbalize_en_cardinal",
     "normalize_tts_text",
-    "audit_scene_canvas_copy",
+    "audit_scene_canvas_copy", "audit_evidence_ratio", "format_evidence_telemetry",
+    "parse_script_review_timeline", "generate_handoff_markdown", "write_stage2_handoff",
     "sha256_str",
     "compute_runtime_source_hash",
     "NUMBER_CHARS",

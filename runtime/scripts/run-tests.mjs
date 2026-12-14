@@ -380,22 +380,38 @@ test('3. P0/P1 Contract Regressions: clauseFocus -1, itemFocus 1D/2D, chart icon
   assert.notEqual(chartSvg, layersSvg, "'chart' icon must not fall back to 'layers'");
   assert.ok(chartSvg.includes('<rect'), "'chart' icon must render ascending vector bars");
 
-  // 3e. evidence_clip excerpts[].highlight renders persistent highlight on non-active clause
-  const evHtml = renderPayloadAtFrame(
-    makeTestPayload({
-      primitive: 'evidence_clip',
-      data: {
-        docTitle: 'Forensic Proof',
-        excerpts: [
-          { text: 'Ordinary clause zero' },
-          { text: 'Pinned key evidence', highlight: true },
-        ],
-      },
-    }),
-    10 // Clause 0 active, yet excerpt 1 has highlight: true
+  // 3e. evidence_clip excerpts[].highlight stays unhighlighted before its clause is spoken, then remains pinned at 0.45
+  const evPayload = makeTestPayload({
+    primitive: 'evidence_clip',
+    data: {
+      docTitle: 'Forensic Proof',
+      excerpts: [
+        { text: 'Pinned clause one evidence', highlight: true },
+        { text: 'Future pinned evidence', highlight: true },
+      ],
+    },
+  });
+  // Clause 0 (0.0-1.4s) is Title intro beat -> neither excerpt reached yet (zero premature highlights)
+  const evClause0Html = renderPayloadAtFrame(evPayload, 10);
+  assert.equal(
+    (evClause0Html.match(/4px solid rgba\(254, 138, 0, 0\.000\)/g) || []).length,
+    2,
+    'Unspoken excerpts with highlight:true must stay unhighlighted during Title intro beat'
   );
-  const matchesAmberBorder = evHtml.match(/4px solid rgba\(254, 138, 0, 0\.550\)/g) || [];
-  assert.equal(matchesAmberBorder.length, 1, 'Expected excerpt with highlight:true to carry 0.55 amber border even on Clause 0');
+  // Clause 1 (1.6-3.1s) focuses excerpt 0 -> excerpt 1 still unspoken stays at 0.000
+  const evClause1Html = renderPayloadAtFrame(evPayload, 70);
+  assert.equal(
+    (evClause1Html.match(/4px solid rgba\(254, 138, 0, 0\.000\)/g) || []).length,
+    1,
+    'Unspoken excerpt 1 with highlight:true must remain unhighlighted during Clause 1'
+  );
+  // Clause 2 (3.3-4.8s) focuses excerpt 1 -> already-spoken excerpt 0 stays persistently pinned at 0.450
+  const evClause2Html = renderPayloadAtFrame(evPayload, 125);
+  assert.equal(
+    (evClause2Html.match(/4px solid rgba\(254, 138, 0, 0\.450\)/g) || []).length,
+    1,
+    'Already-spoken excerpt 0 with highlight:true must remain pinned with 0.450 amber border on Clause 2'
+  );
 
   // 3f. multi_perspective_ring lights ONLY the matching speaker node when order differs
   const ringHtml = renderPayloadAtFrame(

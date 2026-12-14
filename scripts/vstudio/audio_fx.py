@@ -9,7 +9,14 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
-from .config import FFMPEG, sha256_str
+from .config import (
+    BANNED_SFX_EXACT,
+    BANNED_SFX_RE,
+    FFMPEG,
+    SAFE_SFX_WHITELIST,
+    find_banned_sfx_reason,
+    sha256_str,
+)
 
 
 _SFX_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
@@ -188,6 +195,9 @@ def make_warm_sfx(
     proj_dir: Path | None = None,
     gain_db: float | None = None,
 ) -> np.ndarray:
+    banned_reason = find_banned_sfx_reason(kind)
+    if banned_reason:
+        raise ValueError(f"[Banned SFX] {banned_reason}")
     sfx_path = resolve_sfx_file(kind, proj_dir=proj_dir)
     if sfx_path is not None:
         cache_key = (str(sfx_path), sr)

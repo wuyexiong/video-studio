@@ -5,7 +5,7 @@ import pickle
 import re
 from pathlib import Path
 
-from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT
+from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT, find_banned_sfx_reason
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config
 from .schema_validator import PRIMITIVE_ALLOWED_KEYS, validate_scene_data_schema
 from .voice_registry import load_voice_registry, resolve_voice_entry
@@ -407,6 +407,160 @@ def audit_bilingual_prosody(sc_id: str, tts_text: str, disp_text: str) -> list[s
     return warns
 
 
+REAL_EVIDENCE_PRIMITIVES = {"spotlight_window_tour", "live_web_showcase"}
+REAL_EVIDENCE_MEDIA_KEYS = ("imageFile", "secondaryImageFile", "videoFile", "captureId")
+# Primitives whose distinct visual modes (e.g. full_bleed_evidence vs dual_phone_compare)
+# produce completely different screen compositions and may legally appear back-to-back
+# when their mode and primary media assets differ.
+MULTI_MODE_EVIDENCE_PRIMITIVES = {"spotlight_window_tour"}
+
+
+def _scene_media_signature(sc_data: dict) -> tuple[str, ...]:
+    if not isinstance(sc_data, dict):
+        return ()
+    sig: list[str] = []
+    for k in REAL_EVIDENCE_MEDIA_KEYS:
+        val = sc_data.get(k)
+        if isinstance(val, str) and val.strip():
+            sig.append(f"{k}:{val.strip()}")
+    return tuple(sig)
+
+
+def _is_real_evidence_scene(prim: str, sc_data: dict) -> bool:
+    if prim in REAL_EVIDENCE_PRIMITIVES:
+        return True
+    if isinstance(sc_data, dict):
+        return any(isinstance(sc_data.get(k), str) and sc_data.get(k).strip() for k in REAL_EVIDENCE_MEDIA_KEYS)
+    return False
+
+
+def audit_evidence_ratio(proj: dict, min_ratio: float | None = None) -> dict:
+    """
+    Deterministic visual-evidence telemetry across the entire project and per chapter:
+    - Computes spoken-weight (units) ratio of real-evidence scenes (screenshots/UI/captures/video)
+      versus abstract vector cards (excluding chapter_card transitions from consecutive-abstract checks).
+    - Detects consecutive runs of >= 2 non-chapter abstract cards (visual PPT fatigue).
+    """
+    raw_target = proj.get("min_evidence_ratio") if min_ratio is None else min_ratio
+    target_ratio = float(raw_target) if raw_target is not None else 0.60
+
+    total_scenes = 0
+    evidence_scenes = 0
+    non_chapter_scenes = 0
+    non_chapter_evidence_scenes = 0
+    total_units = 0
+    evidence_units = 0
+    per_chapter: list[dict] = []
+    consecutive_abstract_runs: list[dict] = []
+
+    current_run: list[dict] = []
+
+    def _flush_run() -> None:
+        nonlocal current_run
+        if len(current_run) >= 2:
+            consecutive_abstract_runs.append(
+                {
+                    "scenes": [item["id"] for item in current_run],
+                    "primitives": [item["primitive"] for item in current_run],
+                    "chapters": sorted({item["chapter"] for item in current_run}),
+                    "units": sum(item["units"] for item in current_run),
+                }
+            )
+        current_run = []
+
+    for c_idx, ch in enumerate(proj.get("chapters", []), 1):
+        ch_total_scenes = 0
+        ch_ev_scenes = 0
+        ch_total_units = 0
+        ch_ev_units = 0
+        for sc in ch.get("scenes", []):
+            if bool(sc.get("disabled")):
+                continue
+            sc_id = str(sc.get("id") or "?")
+            prim = str(sc.get("primitive") or "")
+            sc_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
+            sc_units = 0
+            for cl in sc.get("clauses", []):
+                if isinstance(cl, dict):
+                    txt = str(cl.get("display_text") or cl.get("text") or cl.get("tts_text") or "")
+                else:
+                    txt = str(cl or "")
+                sc_units += max(1, count_units(txt)) if txt.strip() else 0
+
+            is_ch_card = prim == "chapter_card"
+            is_ev = _is_real_evidence_scene(prim, sc_data)
+
+            total_scenes += 1
+            ch_total_scenes += 1
+            total_units += sc_units
+            ch_total_units += sc_units
+            if not is_ch_card:
+                non_chapter_scenes += 1
+            if is_ev:
+                evidence_scenes += 1
+                ch_ev_scenes += 1
+                evidence_units += sc_units
+                ch_ev_units += sc_units
+                if not is_ch_card:
+                    non_chapter_evidence_scenes += 1
+                _flush_run()
+            elif is_ch_card:
+                # Chapter cards break visual runs cleanly
+                _flush_run()
+            else:
+                current_run.append({"id": sc_id, "primitive": prim, "chapter": c_idx, "units": sc_units})
+
+        per_chapter.append(
+            {
+                "chapter": c_idx,
+                "title": str(ch.get("title") or f"Ch{c_idx:02d}"),
+                "total_scenes": ch_total_scenes,
+                "evidence_scenes": ch_ev_scenes,
+                "total_units": ch_total_units,
+                "evidence_units": ch_ev_units,
+                "ratio": (ch_ev_units / ch_total_units) if ch_total_units > 0 else 0.0,
+            }
+        )
+    _flush_run()
+
+    overall_ratio = (evidence_units / total_units) if total_units > 0 else 0.0
+    return {
+        "target_ratio": target_ratio,
+        "has_real_evidence": evidence_scenes > 0,
+        "total_scenes": total_scenes,
+        "evidence_scenes": evidence_scenes,
+        "non_chapter_scenes": non_chapter_scenes,
+        "non_chapter_evidence_scenes": non_chapter_evidence_scenes,
+        "total_units": total_units,
+        "evidence_units": evidence_units,
+        "overall_ratio": overall_ratio,
+        "per_chapter": per_chapter,
+        "consecutive_abstract_runs": consecutive_abstract_runs,
+    }
+
+
+def format_evidence_telemetry(report: dict) -> str:
+    """Format a compact one-block human/agent telemetry summary for CLI lint output."""
+    overall_pct = report["overall_ratio"] * 100.0
+    target_pct = report["target_ratio"] * 100.0
+    ch_parts = [
+        f"Ch{c['chapter']:02d}={c['ratio'] * 100.0:.0f}%({c['evidence_scenes']}/{c['total_scenes']})"
+        for c in report.get("per_chapter", [])
+    ]
+    runs = report.get("consecutive_abstract_runs", [])
+    run_str = (
+        "none"
+        if not runs
+        else "; ".join(f"{' -> '.join(r['scenes'])} ({r['units']}u)" for r in runs)
+    )
+    return (
+        f"[Evidence Telemetry] Real-media spoken ratio: {overall_pct:.1f}% "
+        f"(target >= {target_pct:.0f}%, {report['evidence_scenes']}/{report['total_scenes']} scenes, "
+        f"{report['non_chapter_evidence_scenes']}/{report['non_chapter_scenes']} non-chapter) | "
+        f"Per-chapter: {' | '.join(ch_parts)} | Consecutive abstract runs: {run_str}"
+    )
+
+
 def lint_project(
     proj: dict,
     strict_sync: bool = False,
@@ -416,11 +570,16 @@ def lint_project(
     avatar_override: str | None = None,
 ) -> list[str]:
     warnings = []
+    banned_sfx_errors: list[str] = []
     has_any_en_clause = False
     normalize_project_clauses(proj)
     chapters = proj.get("chapters", [])
     if not chapters:
         raise ValueError("Project JSON must contain non-empty 'chapters' array.")
+
+    top_sfx_err = find_banned_sfx_reason(proj.get("sfx"))
+    if top_sfx_err:
+        banned_sfx_errors.append(f"[Banned SFX] Project sfx={proj.get('sfx')!r}: {top_sfx_err}")
 
     avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=avatar_override)
     available_avatar_moods = set(avatar_cfg["availableMoods"]) if avatar_cfg else set()
@@ -433,8 +592,13 @@ def lint_project(
             warnings.append(f"[Voice Pending] Default voice '{vid}' weights are not trained yet ({vcfg.get('gpt_weights')}).")
 
     prev_prim = None
+    prev_mode = None
+    prev_media_sig: tuple[str, ...] = ()
     enabled_scenes_total = 0
     for c_idx, ch in enumerate(chapters, 1):
+        ch_sfx_err = find_banned_sfx_reason(ch.get("sfx"))
+        if ch_sfx_err:
+            banned_sfx_errors.append(f"[Banned SFX] Chapter {c_idx} sfx={ch.get('sfx')!r}: {ch_sfx_err}")
         if ch.get("voice"):
             cvid, cvcfg = resolve_voice_entry(ch.get("voice"), reg)
             if not cvcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / cvcfg.get("gpt_weights", "")).is_file():
@@ -455,6 +619,9 @@ def lint_project(
                 enabled_scenes_total += 1
             if not sc.get("clauses"):
                 raise ValueError(f"Scene '{sc.get('id')}' in Chapter {c_idx} must contain non-empty 'clauses' array.")
+            sc_sfx_err = find_banned_sfx_reason(sc.get("sfx"))
+            if sc_sfx_err:
+                banned_sfx_errors.append(f"[Banned SFX] Scene '{sc.get('id')}' sfx={sc.get('sfx')!r}: {sc_sfx_err}")
             if sc.get("voice"):
                 svid, svcfg = resolve_voice_entry(sc.get("voice"), reg)
                 if not svcfg.get("gpt_weights") or not (VOICE_CLONE_ROOT / svcfg.get("gpt_weights", "")).is_file():
@@ -478,9 +645,24 @@ def lint_project(
                     f"[No-Emoji Policy] Scene '{sc.get('id')}' ({prim}) contains emoji in scene.data. Prefer pure text + code-drawn vector icon keys (e.g. 'bot', 'lock', 'zap', 'scale', 'cog', 'trash', 'alert')."
                 )
             if not is_disabled:
-                if prim == prev_prim:
-                    warnings.append(f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'. Consider alternating!")
+                cur_media_sig = _scene_media_signature(sc_data)
+                same_prim = prim == prev_prim
+                allowed_multimode_adjacent = (
+                    same_prim
+                    and prim in MULTI_MODE_EVIDENCE_PRIMITIVES
+                    and sc_mode is not None
+                    and prev_mode is not None
+                    and sc_mode != prev_mode
+                    and (not cur_media_sig or cur_media_sig != prev_media_sig)
+                )
+                if same_prim and not allowed_multimode_adjacent:
+                    warnings.append(
+                        f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'"
+                        f"{f' (mode={sc_mode!r})' if sc_mode else ''}. Consider alternating!"
+                    )
                 prev_prim = prim
+                prev_mode = sc_mode
+                prev_media_sig = cur_media_sig
             warnings.extend(audit_scene_canvas_copy(str(sc.get("id")), str(prim), sc_data))
 
             if avatar_cfg:
@@ -492,7 +674,12 @@ def lint_project(
                         f"'{avatar_cfg['packName']}' (available: {sorted(available_avatar_moods)})."
                     )
 
-            for cl in sc.get("clauses", []):
+            for cl_idx, cl in enumerate(sc.get("clauses", []), 1):
+                cl_sfx_err = find_banned_sfx_reason(cl.get("sfx"))
+                if cl_sfx_err:
+                    banned_sfx_errors.append(
+                        f"[Banned SFX] Scene '{sc.get('id')}' clause #{cl_idx} sfx={cl.get('sfx')!r}: {cl_sfx_err}"
+                    )
                 for p_key in ("pause_ms", "pause_after_ms"):
                     p_val = cl.get(p_key)
                     if p_val is not None:
@@ -545,6 +732,33 @@ def lint_project(
                 warnings.extend(audit_bilingual_prosody(str(sc.get("id")), tts, disp))
     if enabled_scenes_total == 0:
         raise ValueError("Project must contain at least one enabled scene (all scenes have disabled=true).")
+    if banned_sfx_errors:
+        raise ValueError("\n".join(banned_sfx_errors))
+
+    # Real-evidence ratio & consecutive abstract-card fatigue guard (auto-active for evidence-backed documentaries)
+    ev_report = audit_evidence_ratio(proj)
+    explicit_ev_target = proj.get("min_evidence_ratio") is not None
+    if (ev_report["has_real_evidence"] and enabled_scenes_total >= 4) or explicit_ev_target:
+        target_ratio = ev_report["target_ratio"]
+        if round(ev_report["overall_ratio"] * 100.0, 1) < round(target_ratio * 100.0, 1):
+            warnings.append(
+                f"[Evidence Ratio] Overall real-evidence spoken weight is {ev_report['overall_ratio'] * 100.0:.1f}% "
+                f"(< {target_ratio * 100.0:.0f}% target; {ev_report['evidence_scenes']}/{ev_report['total_scenes']} scenes). "
+                f"Add more spotlight_window_tour (full_bleed_evidence / dual_phone_compare) or live_web_showcase captures."
+            )
+        for ch_stat in ev_report["per_chapter"]:
+            if ch_stat["total_scenes"] >= 3 and ch_stat["ratio"] < 0.45:
+                warnings.append(
+                    f"[Evidence Ratio] Chapter {ch_stat['chapter']} ({ch_stat['title']!r}) drops to "
+                    f"{ch_stat['ratio'] * 100.0:.1f}% real-evidence weight (<45%; {ch_stat['evidence_scenes']}/{ch_stat['total_scenes']} scenes)."
+                )
+        for run in ev_report["consecutive_abstract_runs"]:
+            warnings.append(
+                f"[Abstract Fatigue] Consecutive non-evidence abstract cards detected: "
+                f"{' -> '.join(run['scenes'])} ({', '.join(run['primitives'])}; ~{run['units']} spoken units). "
+                f"Break up abstract runs with real UI screenshots, dual_phone_compare, or live_web_showcase captures."
+            )
+
     if warn_missing_oov_dict and has_any_en_clause:
         oov_diag = get_english_vocab_diagnostic()
         if oov_diag:

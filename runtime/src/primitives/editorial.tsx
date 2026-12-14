@@ -533,24 +533,44 @@ export const PrimitiveEvidenceClip: React.FC<{ scene: StudioScene }> = ({ scene 
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {excerpts.map((ex, i) => {
-            const targetClauseIdx = hasTitleIntroBeat ? i + 1 : Math.min(i, numClauses - 1);
-            const startF = targetClauseIdx === 0 ? 4 : getBeatFrame(scene, targetClauseIdx, fps, i / Math.max(1, excerpts.length));
+            let firstClauseIdx = -1;
+            for (let c = 0; c < numClauses; c++) {
+              const t = resolveFocusedTarget(c, numClauses, excerpts.length, customFocus);
+              if (t === i || t === 'all') {
+                firstClauseIdx = c;
+                break;
+              }
+            }
+            const startF =
+              firstClauseIdx < 0
+                ? Number.POSITIVE_INFINITY
+                : firstClauseIdx === 0
+                  ? 4
+                  : getBeatFrame(scene, firstClauseIdx, fps, i / Math.max(1, excerpts.length));
             const appearP = settle(spring({ frame: frame - i * 5, fps, config: SPRING_SILKY }));
-            const hiSweep = interpolate(frame, [startF, startF + 20], [0, 1], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-              easing: Easing.out(Easing.cubic),
-            });
+            const hiSweep =
+              firstClauseIdx < 0
+                ? 0
+                : interpolate(frame, [startF, startF + 20], [0, 1], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                    easing: Easing.out(Easing.cubic),
+                  });
 
+            const hasReachedW =
+              firstClauseIdx < 0
+                ? 0
+                : getSmoothClauseValue(scene, frame, fps, (c) => (c >= firstClauseIdx ? 1 : 0));
             const rawFocusW = getSmoothClauseValue(scene, frame, fps, (c) => {
               const t = resolveFocusedTarget(c, numClauses, excerpts.length, customFocus);
               return t === 'all' || t === i ? 1 : 0;
             });
-            const pinnedW = ex.highlight ? 0.55 : 0;
+            const pinnedW = ex.highlight ? 0.45 * hasReachedW : 0;
             const focusW = Math.max(pinnedW, rawFocusW);
             const visW = getSmoothClauseValue(scene, frame, fps, (c) => {
               const t = resolveFocusedTarget(c, numClauses, excerpts.length, customFocus);
-              if (t === 'all' || t === i || ex.highlight) return 1;
+              if (t === 'all' || t === i) return 1;
+              if (ex.highlight && firstClauseIdx >= 0 && c >= firstClauseIdx) return 0.9;
               if (t === 'overview') return 0.78;
               if (typeof t === 'number' && i < t) return 0.54;
               return 0.36;
@@ -567,7 +587,7 @@ export const PrimitiveEvidenceClip: React.FC<{ scene: StudioScene }> = ({ scene 
                   fontWeight: focusW > 0.5 ? 700 : 500,
                   background:
                     focusW > 0.02
-                      ? `linear-gradient(90deg, rgba(254, 138, 0, ${(0.32 * focusW).toFixed(3)}) ${(ex.highlight && rawFocusW < 0.1 ? 100 : hiSweep * 100).toFixed(1)}%, rgba(0,0,0,0.02) ${(ex.highlight && rawFocusW < 0.1 ? 100 : hiSweep * 100).toFixed(1)}%)`
+                      ? `linear-gradient(90deg, rgba(254, 138, 0, ${(0.32 * focusW).toFixed(3)}) ${(hiSweep * 100).toFixed(1)}%, rgba(0,0,0,0.02) ${(hiSweep * 100).toFixed(1)}%)`
                       : 'transparent',
                   borderLeft: `4px solid rgba(254, 138, 0, ${focusW.toFixed(3)})`,
                   padding: '8px 14px',

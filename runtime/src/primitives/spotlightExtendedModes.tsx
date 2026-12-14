@@ -327,7 +327,22 @@ export const SpotlightDualPhoneCompare: React.FC<{
           </div>
           {renderPhone(d.secondaryImageFile, d.rightLabel, d.rightTag, rightPal, rightFocus, rightScale, rightEnter, 32)}
         </div>
-        {d.footnote && (
+        {/* Top-left subtle dark scrim so the global Chapter HUD stays crisp on bright full-bleed screenshots */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: 820,
+          height: 124,
+          background:
+            'radial-gradient(ellipse at 0% 0%, rgba(12, 12, 14, 0.84) 0%, rgba(12, 12, 14, 0.58) 52%, rgba(12, 12, 14, 0) 82%)',
+          pointerEvents: 'none',
+          zIndex: 15,
+        }}
+      />
+
+      {d.footnote && (
           <div style={{ fontFamily: TOKENS.fontMono, fontSize: 19, color: TOKENS.inkSecondary }}>
             {d.footnote}
           </div>

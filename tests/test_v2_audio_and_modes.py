@@ -303,6 +303,291 @@ class TestV2AudioAndModes(unittest.TestCase):
         h2 = json.dumps(audio_fx.build_chapter_fx_hash_payload(**kw2), sort_keys=True)
         self.assertNotEqual(h1, h2)
 
+    def test_banned_sfx_hard_blocked_in_linter_and_mixer(self) -> None:
+        # Clean whitelisted cues and safe basenames (even inside directories mentioning 'error' or 'static') pass
+        for ok_cue in (
+            None,
+            False,
+            True,
+            "none",
+            "off",
+            "whoosh-short",
+            "whoosh",
+            "whoosh-cinematic",
+            "impact-bass-1",
+            "impact-bass-2",
+            "riser",
+            "click-soft",
+            "click",
+            "pop",
+            "ping",
+            "chime",
+            "sparkle",
+            "notification",
+            "key-press",
+            "typing",
+            "warm_pop",
+            "soft_transition",
+            {"name": "click-soft", "gain_db": -18},
+            "/tmp/error_handling_static_site/assets/sfx/custom_ping.wav",
+        ):
+            self.assertIsNone(audio_fx.find_banned_sfx_reason(ok_cue), f"Unexpected ban for {ok_cue!r}")
+
+        # Harsh static / glitch / white-noise / error-buzzer cues are blocked
+        for bad_cue in (
+            "glitch-1",
+            "glitch-2",
+            "glitch-3",
+            "glitch",
+            "error",
+            "error.mp3",
+            "electric-static",
+            "white_noise_burst.wav",
+            "assets/sfx/retro_buzzer.mp3",
+            {"name": "glitch-2", "gain_db": -16},
+            {"file": "assets/sfx/harsh_static.wav"},
+            "alarm",
+            "siren",
+            "screech",
+            "zap",
+        ):
+            self.assertIsNotNone(audio_fx.find_banned_sfx_reason(bad_cue), f"Expected ban for {bad_cue!r}")
+
+        # Runtime mixer defense-in-depth rejects banned cues directly
+        with self.assertRaises(ValueError) as ctx_mix:
+            audio_fx.make_warm_sfx("glitch-1", sr=48000)
+        self.assertIn("Banned SFX", str(ctx_mix.exception))
+
+        with self.assertRaises(ValueError) as ctx_err:
+            audio_fx.make_warm_sfx("error", sr=48000)
+        self.assertIn("Banned SFX", str(ctx_err.exception))
+
+        # lint_project hard-fails and aggregates both scene-level and clause-level banned SFX violations
+        bad_proj = {
+            "slug": "sfx_hygiene_test",
+            "title": "SFX Hygiene Test",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "Ch 1",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "chapter_card",
+                            "sfx": "glitch-1",
+                            "clauses": [
+                                {"text": "First clause.", "sfx": {"name": "error", "gain_db": -16}},
+                                {"text": "Second clause.", "sfx": "click-soft"},
+                            ],
+                            "data": {"mode": "flash_stamp", "eyebrow": "CH 01", "headline": "Test"},
+                        }
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(ValueError) as ctx_lint:
+            bv.lint_project(bad_proj)
+        msg = str(ctx_lint.exception)
+        self.assertIn("ch1_s1", msg)
+        self.assertIn("glitch-1", msg)
+        self.assertIn("clause #1", msg)
+        self.assertIn("error", msg)
+
+        # Fixing to whitelisted cues passes lint cleanly
+        bad_proj["chapters"][0]["scenes"][0]["sfx"] = "whoosh-short"
+        bad_proj["chapters"][0]["scenes"][0]["clauses"][0]["sfx"] = "click-soft"
+        warnings = bv.lint_project(bad_proj)
+        self.assertIsInstance(warnings, list)
+
+    def test_multimode_spotlight_adjacent_and_evidence_ratio_audit(self) -> None:
+        # Adjacent spotlight_window_tour with distinct modes (full_bleed_evidence -> dual_phone_compare)
+        # and distinct media files must NOT emit [Anti-Fatigue] warning.
+        proj_ok = {
+            "slug": "ev_ratio_ok",
+            "title": "Evidence Ratio OK",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "Ch 1",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "spotlight_window_tour",
+                            "clauses": [{"text": "Look at this full bleed screenshot evidence right now."}],
+                            "data": {"mode": "full_bleed_evidence", "imageFile": "./assets/shared/hero.png"},
+                        },
+                        {
+                            "id": "ch1_s2",
+                            "primitive": "spotlight_window_tour",
+                            "clauses": [{"text": "Now compare both iOS apps side by side on screen."}],
+                            "data": {
+                                "mode": "dual_phone_compare",
+                                "imageFile": "./assets/shared/app_a.jpg",
+                                "secondaryImageFile": "./assets/shared/app_b.jpg",
+                            },
+                        },
+                        {
+                            "id": "ch1_s3",
+                            "primitive": "live_web_showcase",
+                            "clauses": [{"text": "Watch the live pricing page scroll at sixty frames."}],
+                            "data": {"mode": "full_bleed", "videoFile": "./assets/en/cap_pricing.mp4"},
+                        },
+                        {
+                            "id": "ch1_s4",
+                            "primitive": "flow_3node",
+                            "clauses": [{"text": "Three steps turn free traffic into annual buyers."}],
+                            "data": {"nodes": [{"title": "Traffic"}, {"title": "Trial"}, {"title": "Annual"}]},
+                        },
+                    ],
+                }
+            ],
+        }
+        warns_ok = bv.lint_project(copy.deepcopy(proj_ok))
+        self.assertFalse(any("[Anti-Fatigue]" in w for w in warns_ok), f"Unexpected Anti-Fatigue: {warns_ok}")
+        self.assertFalse(any("[Evidence Ratio]" in w for w in warns_ok), f"Unexpected Evidence Ratio: {warns_ok}")
+        self.assertFalse(any("[Abstract Fatigue]" in w for w in warns_ok), f"Unexpected Abstract Fatigue: {warns_ok}")
+
+        rep = bv.audit_evidence_ratio(proj_ok)
+        self.assertGreater(rep["overall_ratio"], 0.70)
+        self.assertEqual(rep["consecutive_abstract_runs"], [])
+
+        # Repeating the SAME mode on adjacent spotlight_window_tour MUST still warn
+        proj_same_mode = copy.deepcopy(proj_ok)
+        proj_same_mode["chapters"][0]["scenes"][1]["data"] = {
+            "mode": "full_bleed_evidence",
+            "imageFile": "./assets/shared/other.png",
+        }
+        warns_same = bv.lint_project(proj_same_mode)
+        self.assertTrue(any("[Anti-Fatigue]" in w and "ch1_s2" in w for w in warns_same), f"Expected Anti-Fatigue: {warns_same}")
+
+        # Consecutive abstract cards & low evidence ratio MUST trigger [Abstract Fatigue] & [Evidence Ratio]
+        proj_ppt = {
+            "slug": "ev_ratio_ppt",
+            "title": "Too Much PPT",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "Ch 1",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "spotlight_window_tour",
+                            "clauses": [{"text": "Quick screenshot."}],
+                            "data": {"mode": "full_bleed_evidence", "imageFile": "./assets/shared/a.png"},
+                        },
+                        {
+                            "id": "ch1_s2",
+                            "primitive": "matrix_compare",
+                            "clauses": [{"text": "Long abstract comparison text explaining ten points without real screenshots at all."}],
+                            "data": {"leftTitle": "Old", "rightTitle": "New", "rows": [{"left": "Slow", "right": "Fast"}]},
+                        },
+                        {
+                            "id": "ch1_s3",
+                            "primitive": "binary_decision_tree",
+                            "clauses": [{"text": "Another long abstract card right after the first card causing pure slide fatigue."}],
+                            "data": {"question": "Build?", "yesLabel": "Yes", "noLabel": "No"},
+                        },
+                        {
+                            "id": "ch1_s4",
+                            "primitive": "flow_3node",
+                            "clauses": [{"text": "Third consecutive abstract slide with zero real visual evidence."}],
+                            "data": {"nodes": [{"title": "A"}, {"title": "B"}, {"title": "C"}]},
+                        },
+                    ],
+                }
+            ],
+        }
+        warns_ppt = bv.lint_project(copy.deepcopy(proj_ppt))
+        self.assertTrue(any("[Evidence Ratio]" in w for w in warns_ppt), f"Expected Evidence Ratio warn: {warns_ppt}")
+        self.assertTrue(any("[Abstract Fatigue]" in w and "ch1_s2 -> ch1_s3 -> ch1_s4" in w for w in warns_ppt), f"Expected Abstract Fatigue: {warns_ppt}")
+
+    def test_deterministic_stage2_handoff_generator(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out_en = root / "video_output_en"
+            out_en.mkdir(parents=True)
+            shared = root / "assets" / "shared"
+            shared.mkdir(parents=True)
+
+            (shared / "MANIFEST.md").write_text(
+                "| file | note |\n| `hero_cover.png` | 推荐封面底图 |\n| `dual_a.jpg` | cover candidate |\n",
+                encoding="utf-8",
+            )
+            (out_en / "demo_en_script_review.md").write_text(
+                "# 分镜与双轨台词核对单 · Demo\n"
+                "- **总计**: `2` 章 · `3` 幕 · 总时长 `01:12` (`72.4s`)\n\n"
+                "## Ch01 · 01 · Hook (`30.0s`)\n"
+                "### #01 · `ch1_s1` · `spotlight_window_tour` (`18.0s` · 00:00–00:18)\n"
+                "### #02 · `ch1_s2` · `live_web_showcase` (`12.0s` · 00:18–00:30)\n\n"
+                "## Ch02 · 02 · Payoff (`42.4s`)\n"
+                "### #03 · `ch2_s1` · `spotlight_window_tour` (`42.4s` · 00:30–01:12)\n",
+                encoding="utf-8",
+            )
+            proj = {
+                "slug": "demo_en",
+                "title": "Demo Product Teardown",
+                "default_voice": "english",
+                "speed_factor": 1.0,
+                "pause_scale": 0.55,
+                "show_subtitles": False,
+                "sfx_gain_db": -16,
+                "chapters": [
+                    {
+                        "title": "01 · Hook",
+                        "scenes": [
+                            {
+                                "id": "ch1_s1",
+                                "primitive": "spotlight_window_tour",
+                                "sfx": "impact-bass-1",
+                                "clauses": [
+                                    {
+                                        "display_text": "FinchCare beats VC giants.",
+                                        "tts_text": "Finch Care beats V C giants.",
+                                        "zh_text": "FinchCare 打赢了风投巨头。",
+                                    }
+                                ],
+                                "data": {"mode": "full_bleed_evidence", "videoFile": "./assets/en/hf_ch1_s1_cold_open.mp4"},
+                            },
+                            {
+                                "id": "ch1_s2",
+                                "primitive": "live_web_showcase",
+                                "clauses": [{"text": "Watch the live pricing page.", "zh_text": "看实时定价页。"}],
+                                "data": {"mode": "full_bleed", "videoFile": "./assets/en/cap_pricing.mp4"},
+                            },
+                        ],
+                    },
+                    {
+                        "title": "02 · Payoff",
+                        "scenes": [
+                            {
+                                "id": "ch2_s1",
+                                "primitive": "spotlight_window_tour",
+                                "sfx": "whoosh-short",
+                                "clauses": [
+                                    {"text": "Would you build calm or chase hype?", "zh_text": "你会做克制产品还是追风口？"}
+                                ],
+                                "data": {"mode": "full_bleed_evidence", "imageFile": "./assets/shared/hero_cover.png"},
+                            }
+                        ],
+                    },
+                ],
+            }
+            proj_path = root / "video_project_en.json"
+            proj_path.write_text(json.dumps(proj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            ho_path = bv.write_stage2_handoff(proj_path=proj_path, out_dir=out_en)
+            self.assertTrue(ho_path.is_file())
+            md = ho_path.read_text(encoding="utf-8")
+            self.assertIn("`01:12`", md)
+            self.assertIn("`00:00`", md)
+            self.assertIn("`00:30`", md)
+            self.assertIn("./assets/en/cap_pricing.mp4", md)
+            self.assertIn("./assets/en/hf_ch1_s1_cold_open.mp4", md)
+            self.assertIn("FinchCare beats VC giants.", md)
+            self.assertIn("Finch Care beats V C giants.", md)
+            self.assertIn("./assets/shared/hero_cover.png", md)
+            self.assertIn("Would you build calm or chase hype?", md)
+
 
 if __name__ == "__main__":
     unittest.main()

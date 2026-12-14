@@ -17,44 +17,24 @@ except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
 from .config import (
-    BATCH_RENDER_SCRIPT,
-    CHROME_PATH,
-    FFMPEG,
-    NODE_BIN,
-    REMOTION_BIN,
-    RUNTIME_DIR,
-    compute_runtime_source_hash,
-    detect_remotion_headless_shell,
-    resolve_render_browser_config,
-    sha256_str,
+    BATCH_RENDER_SCRIPT, CHROME_PATH, FFMPEG, NODE_BIN, REMOTION_BIN, RUNTIME_DIR,
+    compute_runtime_source_hash, detect_remotion_headless_shell, resolve_render_browser_config, sha256_str,
 )
 from .avatar import resolve_avatar_config, stage_avatar_pack
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
 from .voice_registry import get_tts_server_status, unload_tts_server_models
-from .render_planner import (
-    execute_batch_render_tasks,
-    execute_render_tasks,
-    format_render_task_label,
-    plan_render_tasks,
-)
+from .render_planner import execute_batch_render_tasks, execute_render_tasks, format_render_task_label, plan_render_tasks
 from .scene_render_cache import (
-    _hardlink_or_copy,
-    assemble_job_bundle_dir,
-    build_chapter_render_cache_key,
-    prepare_chapter_scene_plan,
-    quantize_chapter_flex_weights,
+    _hardlink_or_copy, assemble_job_bundle_dir, build_chapter_render_cache_key,
+    prepare_chapter_scene_plan, quantize_chapter_flex_weights,
 )
-from .linter import describe_primitives, lint_project
+from .linter import audit_evidence_ratio, describe_primitives, format_evidence_telemetry, lint_project
+from .handoff import emit_handoff_if_requested
 from .chapter_builders import (
-    _ffmpeg_concat_escape,
-    build_chapters_clone_mode,
-    build_chapters_dry_preview_mode,
-    build_chapters_passthrough_mode,
-    compute_voice_waveform_frames,
-    export_review_srt,
-    export_srt,
-    generate_qa_contact_sheet,
+    _ffmpeg_concat_escape, build_chapters_clone_mode, build_chapters_dry_preview_mode,
+    build_chapters_passthrough_mode, compute_voice_waveform_frames, export_review_srt,
+    export_srt, generate_qa_contact_sheet,
 )
 from .studio_daemon import (
     launch_or_refresh_studio,
@@ -368,6 +348,8 @@ def main():
     parser.add_argument("--no-scene-cache", action="store_true", help="Disable scene-level incremental MP4 caching and render whole chapters")
     parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
     parser.add_argument("--lint-only", action="store_true")
+    parser.add_argument("--write-handoff", action="store_true", help="Generate deterministic ./stage2_handoff.md (timestamps, Guard table, captures, cover candidates)")
+    parser.add_argument("--handoff-out", type=str, default=None, help="Optional output path for --write-handoff")
     parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
     parser.add_argument("--dry-preview", action="store_true", help="Gate 1 (<2s): Silent layout & pacing preview in Remotion Studio (skips TTS, captures & MP4 render)")
     parser.add_argument("--preview", action="store_true", help="Gate 2 (~1m): Synthesize voice + align + capture web streams, then preview full video in isolated Remotion Studio without MP4 encoding")
@@ -440,8 +422,8 @@ def main():
                 )
         return
 
-    if not args.project or (not args.out_dir and not args.lint_only):
-        parser.error("the following arguments are required: --project (and --out-dir unless --lint-only)")
+    if not args.project or (not args.out_dir and not args.lint_only and not args.write_handoff):
+        parser.error("the following arguments are required: --project (and --out-dir unless --lint-only or --write-handoff)")
 
     if args.dry_preview and args.preview:
         raise ValueError("Choose either --dry-preview (silent fast layout check) or --preview (full voice+capture preview), not both.")
@@ -475,6 +457,14 @@ def main():
     )
     for w in warnings:
         print("LINT WARN:", w)
+    ev_report = audit_evidence_ratio(proj)
+    if ev_report["has_real_evidence"]:
+        print(format_evidence_telemetry(ev_report))
+    if args.write_handoff and not args.dry_preview and not args.preview and not args.export:
+        emit_handoff_if_requested(proj_path, args.out_dir, args.handoff_out)
+        if args.lint_only:
+            print("Lint passed!")
+        return
     if args.lint_only:
         print("Lint passed!")
         return
@@ -623,6 +613,8 @@ def main():
             foreground=args.foreground_studio,
             classic_studio=args.classic_studio,
         )
+        if args.write_handoff:
+            emit_handoff_if_requested(proj_path, out_dir, args.handoff_out)
         return
 
     # 3. Stage media directly into per-job prebuilt bundle/public (hardlinked, zero redundant Webpack compiles!)
