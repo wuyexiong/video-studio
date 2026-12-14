@@ -21,6 +21,7 @@ import { ReviewSubModeToggle, SPEED_OPTIONS } from '../ReviewControls';
 import type { ReviewNoteEntry } from '../timelineIndex';
 import {
   buildNleTimelineModel,
+  computeSafeLoopRange,
   formatSmpteTimecode,
   resolveTimelinePlayerSync,
   type NleMediaAsset,
@@ -40,6 +41,12 @@ function loadInitialUpperPct(): number {
     // ignore
   }
   return 46;
+}
+
+export interface TimelineStudioBridge {
+  togglePlay: () => void;
+  jumpScene: (delta: -1 | 1) => void;
+  getCurrentFrame: () => number;
 }
 
 interface TimelineStudioPageProps {
@@ -62,6 +69,9 @@ interface TimelineStudioPageProps {
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
   saveState?: 'idle' | 'saving' | 'saved';
+  anyModalOpen?: boolean;
+  bridgeRef?: React.MutableRefObject<TimelineStudioBridge | null>;
+  onOpenShortcuts?: () => void;
   onReturnToReview: (lastFrame: number) => void;
   onSwitchEdition: (editionId: string) => void;
   onToggleHud: () => void;
@@ -97,6 +107,9 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   notes,
   approvedScenes,
   saveState = 'idle',
+  anyModalOpen = false,
+  bridgeRef,
+  onOpenShortcuts,
   onReturnToReview,
   onSwitchEdition,
   onToggleHud,
@@ -230,24 +243,31 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   }, [playerKey, projectContextKey, model.totalFrames]);
 
   const seekFrame = useCallback(
-    (frame: number, shouldPlay = false) => {
+    (frame: number, shouldPlay = false, keepLoop = false) => {
       const clamped = Math.max(0, Math.min(model.totalFrames - 1, Math.round(frame)));
+      const lr = loopRangeRef.current;
+      if (!keepLoop && lr && (clamped < lr.startFrame || clamped > lr.endFrame)) {
+        loopRangeRef.current = null;
+        setLoopRange(null);
+        if (shouldPlay) onToast('已离开循环区间，自动关闭循环');
+      }
       const p = playerRef.current;
       if (p) {
         p.seekTo(clamped);
         if (shouldPlay) p.play();
       }
+      currentFrameRef.current = clamped;
       setCurrentFrame(clamped);
     },
-    [model.totalFrames]
+    [model.totalFrames, onToast]
   );
 
   const stepPlayhead = useCallback(
     (deltaFrames: number) => {
-      const cur = playerRef.current?.getCurrentFrame() ?? currentFrame;
+      const cur = playerRef.current?.getCurrentFrame() ?? currentFrameRef.current;
       seekFrame(cur + deltaFrames, false);
     },
-    [currentFrame, seekFrame]
+    [seekFrame]
   );
 
   const activeVideoClip = useMemo(
@@ -271,14 +291,27 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     [activeVideoClip?.id, isPlaying, model.videoClips, seekFrame]
   );
 
+  useEffect(() => {
+    if (!bridgeRef) return;
+    bridgeRef.current = {
+      togglePlay: () => playerRef.current?.toggle(),
+      jumpScene: jumpAdjacentScene,
+      getCurrentFrame: () => playerRef.current?.getCurrentFrame() ?? currentFrameRef.current,
+    };
+    return () => {
+      bridgeRef.current = null;
+    };
+  }, [bridgeRef, jumpAdjacentScene]);
+
   const handleLoopClip = useCallback(
     (startFrame: number, endFrame: number, label: string) => {
-      const safeEnd = Math.max(startFrame + 8, endFrame - 1);
-      setLoopRange({ startFrame, endFrame: safeEnd, label });
-      seekFrame(startFrame, true);
+      const safeLoop = computeSafeLoopRange(startFrame, endFrame, model.totalFrames, label);
+      loopRangeRef.current = safeLoop;
+      setLoopRange(safeLoop);
+      seekFrame(safeLoop.startFrame, true, true);
       onToast(`已开启片段循环：${label}`);
     },
-    [onToast, seekFrame]
+    [model.totalFrames, onToast, seekFrame]
   );
 
   const handleToggleLoopButton = useCallback(() => {
@@ -348,12 +381,19 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     }
   }, []);
 
-  // Pro NLE Keyboard Shortcuts scoped to Timeline Studio page
+  // Pro NLE Keyboard Shortcuts scoped to Timeline Studio page (blocked when global modals/drawers are open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (anyModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === '?' && onOpenShortcuts) {
+        e.preventDefault();
+        onOpenShortcuts();
+        return;
+      }
 
       const lower = e.key.toLowerCase();
       if (e.key === 'Escape') {
@@ -420,7 +460,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [jumpAdjacentScene, model.fps, onSelectRate, onToast, onToggleMute, playbackRate, stepPlayhead]);
+  }, [anyModalOpen, jumpAdjacentScene, model.fps, onOpenShortcuts, onSelectRate, onToast, onToggleMute, playbackRate, stepPlayhead]);
 
   const highlightedClipIds = useMemo(
     () => new Set<string>(highlightedAsset?.clipIds || []),

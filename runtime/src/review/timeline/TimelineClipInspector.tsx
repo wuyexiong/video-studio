@@ -924,6 +924,12 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
               </span>
               <span className="nle-kv-k">循环模式</span>
               <span className="nle-kv-v">{resolved.clip.loop ? '自动循环铺满全片' : '单次播放'}</span>
+              {resolved.clip.muteScenes.length > 0 && (
+                <>
+                  <span className="nle-kv-k">静音分幕</span>
+                  <span className="nle-kv-v">{resolved.clip.muteScenes.join(', ')}</span>
+                </>
+              )}
             </div>
           </div>
         )}

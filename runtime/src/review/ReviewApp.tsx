@@ -53,7 +53,7 @@ import { ReviewFilterBar } from './ReviewFilterBar';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
 import { useNotesAutosave } from './useNotesAutosave';
 import { IconArrowLeft, IconBrandMark, IconSliders } from './Icons';
-import { TimelineStudioPage } from './timeline/TimelineStudioPage';
+import { TimelineStudioPage, type TimelineStudioBridge } from './timeline/TimelineStudioPage';
 import { TIMELINE_STUDIO_STYLES } from './timeline/timelineStudioStyles';
 
 const COMBINED_STYLES = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}\n${TIMELINE_STUDIO_STYLES}`;
@@ -250,6 +250,7 @@ export const ReviewApp: React.FC = () => {
   );
 
   const menuNavRef = useRef<(action: string) => void>(() => {});
+  const timelineBridgeRef = useRef<TimelineStudioBridge | null>(null);
   const flushNotesRef = useRef<() => Promise<void>>(async () => {});
   const resetNotesPersistenceRef = useRef<() => void>(() => {});
   const resetEditionUi = useCallback(() => {
@@ -772,7 +773,24 @@ export const ReviewApp: React.FC = () => {
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
-  const anyModalOpen = showExportModal || showClearNotesModal || showShortcutsModal;
+  const anyModalOpen = showExportModal || showClearNotesModal || showShortcutsModal || showJobsDrawer;
+
+  const exitTimelineWithSync = useCallback(
+    (nextView: ViewMode = 'full') => {
+      const lastF = timelineBridgeRef.current?.getCurrentFrame();
+      if (typeof lastF === 'number' && nextView === 'full') {
+        const clamped = Math.max(0, Math.min(fullIndex.totalFrames - 1, Math.round(lastF)));
+        pendingSeekRef.current = { frame: clamped, play: false };
+        setCurrentFrame(clamped);
+      } else if (nextView === 'diff') {
+        setCurrentFrame(0);
+      }
+      setIsPlaying(false);
+      setViewMode(nextView);
+      setShowTimelineStudio(false);
+    },
+    [fullIndex.totalFrames]
+  );
 
   // Pro NLE Keyboard Shortcuts
   useEffect(() => {
@@ -781,8 +799,13 @@ export const ReviewApp: React.FC = () => {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '4' && !(wsMode && showHub)) {
         e.preventDefault();
-        playerRef.current?.pause();
-        setShowTimelineStudio((v) => !v);
+        if (showTimelineStudio) {
+          exitTimelineWithSync('full');
+        } else {
+          playerRef.current?.pause();
+          setIsPlaying(false);
+          setShowTimelineStudio(true);
+        }
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -854,6 +877,7 @@ export const ReviewApp: React.FC = () => {
     wsMode,
     showHub,
     showTimelineStudio,
+    exitTimelineWithSync,
     showExportModal,
     showClearNotesModal,
     anyModalOpen,
@@ -872,21 +896,34 @@ export const ReviewApp: React.FC = () => {
 
   menuNavRef.current = (action: string) => {
     if (action === 'view-full') {
-      setShowTimelineStudio(false);
-      setViewMode('full');
+      if (showTimelineStudio) exitTimelineWithSync('full');
+      else setViewMode('full');
     } else if (action === 'view-diff') {
-      setShowTimelineStudio(false);
-      setViewMode('diff');
-      setCurrentFrame(0);
+      if (showTimelineStudio) exitTimelineWithSync('diff');
+      else {
+        setViewMode('diff');
+        setCurrentFrame(0);
+      }
     } else if (action === 'view-storyboard') {
-      setShowTimelineStudio(false);
-      setViewMode('storyboard');
+      if (showTimelineStudio) exitTimelineWithSync('storyboard');
+      else setViewMode('storyboard');
     } else if (action === 'view-timeline') {
-      playerRef.current?.pause();
-      setShowTimelineStudio(true);
-    } else if (action === 'play-pause') playerRef.current?.toggle();
-    else if (action === 'prev-scene') jumpAdjacentScene(-1);
-    else if (action === 'next-scene') jumpAdjacentScene(1);
+      if (showTimelineStudio) exitTimelineWithSync('full');
+      else {
+        playerRef.current?.pause();
+        setIsPlaying(false);
+        setShowTimelineStudio(true);
+      }
+    } else if (action === 'play-pause') {
+      if (showTimelineStudio) timelineBridgeRef.current?.togglePlay();
+      else playerRef.current?.toggle();
+    } else if (action === 'prev-scene') {
+      if (showTimelineStudio) timelineBridgeRef.current?.jumpScene(-1);
+      else jumpAdjacentScene(-1);
+    } else if (action === 'next-scene') {
+      if (showTimelineStudio) timelineBridgeRef.current?.jumpScene(1);
+      else jumpAdjacentScene(1);
+    }
   };
 
   const noteCount = useMemo(() => Object.keys(notes).length, [notes]);
@@ -1287,6 +1324,7 @@ export const ReviewApp: React.FC = () => {
           initialFrame={effectiveFullFrame} previewHud={previewHud} effectiveReviewSubMode={effectiveReviewSubMode}
           hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
           playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes} saveState={saveState}
+          anyModalOpen={anyModalOpen} bridgeRef={timelineBridgeRef} onOpenShortcuts={handleOpenShortcuts}
           onReturnToReview={handleReturnFromTimeline} onSwitchEdition={handleSwitchEdition}
           onToggleHud={handleToggleHud} onSelectSubMode={handleSelectSubMode} onSelectRate={setPlaybackRate}
           onToggleMute={() => setIsMuted((v) => !v)} onOpenExport={handleOpenExport}

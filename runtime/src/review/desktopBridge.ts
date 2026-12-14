@@ -224,6 +224,7 @@ export interface RawProjectJson {
   chapter_hud_font_size?: number;
   waveform_style?: string;
   avatar?: unknown;
+  voice?: string;
   default_voice?: string;
   default_preset?: string;
   bgm?: unknown;

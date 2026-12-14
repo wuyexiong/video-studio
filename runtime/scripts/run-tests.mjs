@@ -1384,3 +1384,193 @@ test('Notes autosave controller: debounced save, immediate pre-switch flush, edi
   assert.equal(beacons[0].url, '/api/notes');
   assert.ok(beacons[0].size > 10);
 });
+
+test('NLE Batch 2 regressions: backend/renderer parity (SFX align:end, BGM/mute_scenes, Avatar, banned SFX, ruler rollover, rawProject fallback, long-video zoom & loop)', () => {
+  // 1. formatRulerTime rollover must never emit 00:60 or 00:60.0
+  assert.equal(runtime.formatRulerTime(59.995), '01:00');
+  assert.equal(runtime.formatRulerTime(59.96), '01:00');
+  assert.equal(runtime.formatRulerTime(59.94), '00:59.9');
+  assert.equal(runtime.formatRulerTime(119.99), '02:00');
+
+  // 2. Banned SFX matcher mirrors scripts/vstudio/config.py (word boundaries + distortion/crackle/harsh-noise/electric-shock)
+  assert.equal(runtime.isBannedSfxName('ecstatic-chime.mp3'), false);
+  assert.equal(runtime.isBannedSfxName('terror-boom.wav'), false);
+  assert.equal(runtime.isBannedSfxName('whoosh-short'), false);
+  assert.equal(runtime.isBannedSfxName('glitch-2'), true);
+  assert.equal(runtime.isBannedSfxName('distortion-hit.wav'), true);
+  assert.equal(runtime.isBannedSfxName('vinyl-crackle.mp3'), true);
+  assert.equal(runtime.isBannedSfxName('harsh-noise'), true);
+  assert.equal(runtime.isBannedSfxName('electric-shock.wav'), true);
+
+  // 3. align:'end' SFX anchors tail to scene/clause START (matching chapter_builders.py & audio_fx.py) and sorts chronologically
+  const chapters = [
+    {
+      fps: 30,
+      chapterIndex: 1,
+      totalChapters: 1,
+      chapterTitle: 'Ch1',
+      chapterStartOffsetSec: 0,
+      chapterDurationSec: 12,
+      globalTotalDurationSec: 12,
+      audioFile: 'preview_x/chap_01.wav',
+      showWaveform: true,
+      showSubtitles: true,
+      avatar: {
+        enabled: true,
+        packName: 'Hero',
+        sprites: { idle: 'idle.png', talk: 'talk.png' },
+        // hideOnChapterCards omitted -> matches AvatarOverlay (visible on chapter_card)
+      },
+      waveform: Array.from({ length: 360 }, () => [0.3, 0.3]),
+      scenes: [
+        {
+          id: 's1',
+          primitive: 'chapter_card',
+          start: 0,
+          end: 5.5,
+          duration: 5.5,
+          data: {},
+          clauses: [
+            { sceneId: 's1', clauseIndex: 0, displayText: 'Intro', ttsText: 'Intro', start: 0.2, end: 4.5, chars: [] },
+          ],
+        },
+        {
+          id: 's2',
+          primitive: 'live_web_showcase',
+          start: 5.5,
+          end: 12,
+          duration: 6.5,
+          data: { videoFile: './assets/demo.mp4' }, // default full-bleed without explicit mode
+          clauses: [
+            { sceneId: 's2', clauseIndex: 0, displayText: 'Body A', ttsText: 'Body A', start: 5.8, end: 7.4, chars: [] },
+            { sceneId: 's2', clauseIndex: 1, displayText: 'Body B', ttsText: 'Body B', start: 7.8, end: 10.6, chars: [] },
+          ],
+        },
+      ],
+      captions: [],
+    },
+  ];
+
+  const rawProject = {
+    slug: 'demo2',
+    fps: 30,
+    voice: 'fallback_voice',
+    bgm: { file: 'assets/bgm/bed.mp3', mute_scenes: ['s2'], gain_db: 'bad', duck_db: undefined },
+    chapters: [
+      {
+        title: 'Ch1',
+        chapter_tail_pause_ms: 950,
+        scenes: [
+          { id: 's1', primitive: 'chapter_card', sfx: false, clauses: [{ display_text: 'Intro' }] },
+          {
+            id: 's2',
+            primitive: 'live_web_showcase',
+            sfx: 'riser', // align='end' -> tail lands at s2 start (5.5s), NOT s2 end (12.0s)
+            clauses: [
+              { display_text: 'Body A' },
+              { display_text: 'Body B', sfx: 'whoosh-cinematic' }, // align='end' -> tail lands at 7.8s
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const m = runtime.buildNleTimelineModel(chapters, rawProject, {}, {}, '');
+  assert.equal(m.hasRawProject, true);
+  assert.equal(m.isPassthroughMode, false);
+  // Default full-bleed live_web_showcase
+  assert.equal(m.videoClips[1].isFullBleed, true);
+  assert.equal(m.videoClips[1].transitionKind, 'fade_only_full_bleed');
+  // Avatar visible on chapter_card when hideOnChapterCards is undefined (matches AvatarOverlay)
+  assert.equal(m.overlayClips.filter((o) => o.overlayKind === 'avatar').length, 2);
+  // Fallback voice from rawProject.voice
+  assert.equal(m.voiceClips[0].voice, 'fallback_voice');
+  // align:'end' scene riser anchored at 5.5s (not 12.0s)
+  const riser = m.sfxClips.find((s) => s.name === 'riser');
+  assert.ok(riser, 'riser SFX clip should exist');
+  assert.equal(riser.align, 'end');
+  assert.equal(riser.triggerSec, 5.5);
+  assert.ok(riser.startSec < 5.5 && riser.endSec <= 5.55, `riser should swell into 5.5s, got ${riser.startSec}..${riser.endSec}`);
+  // align:'end' clause whoosh-cinematic anchored at 7.8s (not 10.6s)
+  const clSfx = m.sfxClips.find((s) => s.name === 'whoosh-cinematic');
+  assert.ok(clSfx, 'clause whoosh-cinematic should exist');
+  assert.equal(clSfx.triggerSec, 7.8);
+  assert.ok(clSfx.startSec < 7.8 && clSfx.endSec <= 7.85);
+  // SFX clips sorted chronologically
+  for (let i = 1; i < m.sfxClips.length; i++) {
+    assert.ok(m.sfxClips[i].startFrame >= m.sfxClips[i - 1].startFrame);
+  }
+  // BGM defaults match audio_fx.py (-28 / -7 / 0.8 / 1.2), no NaN in media asset detail, mute_scenes spans resolved
+  assert.equal(m.bgmClips.length, 1);
+  assert.equal(m.bgmClips[0].gainDb, -28);
+  assert.equal(m.bgmClips[0].duckDb, -7);
+  assert.equal(m.bgmClips[0].fadeInSec, 0.8);
+  assert.equal(m.bgmClips[0].fadeOutSec, 1.2);
+  assert.deepEqual(m.bgmClips[0].muteScenes, ['s2']);
+  assert.equal(m.bgmClips[0].muteFrameSpans.length, 1);
+  assert.ok(m.bgmClips[0].muteFrameSpans[0].startFrame < m.videoClips[1].startFrame);
+  const bgmAsset = m.mediaAssets.find((a) => a.key === 'bgm:assets/bgm/bed.mp3');
+  assert.ok(bgmAsset && !bgmAsset.detail.includes('NaN'), `BGM asset detail must not contain NaN: ${bgmAsset?.detail}`);
+  // chapter_tail_pause_ms populates chapter-end pause overrideMs
+  const tailPause = m.pauseGaps.find((g) => g.afterClauseKey === 's2_c2');
+  assert.ok(tailPause && tailPause.overrideMs === 950, 'chapter_tail_pause_ms should surface on chapter-end pause');
+
+  // 4. BGM disabled -> falls back to ambient_bed; bgm:true / empty {} does not fabricate BGM
+  const mDisabledBgm = runtime.buildNleTimelineModel(
+    chapters,
+    { ...rawProject, bgm: { enabled: false, file: 'assets/bgm/bed.mp3' }, ambient_bed: true },
+    {},
+    {},
+    ''
+  );
+  assert.equal(mDisabledBgm.bgmClips.length, 1);
+  assert.equal(mDisabledBgm.bgmClips[0].kind, 'ambient_bed');
+
+  const mEmptyBgm = runtime.buildNleTimelineModel(chapters, { ...rawProject, bgm: true }, {}, {}, '');
+  assert.equal(mEmptyBgm.bgmClips.length, 0);
+
+  // 5. No rawProject (standalone review_server) & passthrough mode skip fabricated SFX/BGM
+  const mNoRaw = runtime.buildNleTimelineModel(chapters, undefined, {}, {}, '');
+  assert.equal(mNoRaw.hasRawProject, false);
+  assert.equal(mNoRaw.sfxClips.length, 0);
+  assert.equal(mNoRaw.bgmClips.length, 0);
+
+  const mPassthrough = runtime.buildNleTimelineModel(
+    chapters,
+    { ...rawProject, voice_mode: 'passthrough' },
+    {},
+    {},
+    ''
+  );
+  assert.equal(mPassthrough.isPassthroughMode, true);
+  assert.equal(mPassthrough.sfxClips.length, 0);
+  assert.equal(mPassthrough.bgmClips.length, 0);
+
+  // 6. Avatar without sprites.idle falls back to HUD (matching AvatarOverlay)
+  const chNoIdle = [{ ...chapters[0], avatar: { enabled: true, packName: 'Broken', sprites: { talk: 'talk.png' } } }];
+  const mNoIdle = runtime.buildNleTimelineModel(chNoIdle, rawProject, {}, {}, '');
+  assert.equal(mNoIdle.overlayClips.filter((o) => o.overlayKind === 'avatar').length, 0);
+  assert.equal(mNoIdle.overlayClips.filter((o) => o.overlayKind === 'hud').length, 1);
+
+  // 7. Long-video fitAll zoom math (30 min = 1800s) & 15s short & slider round-trip
+  const fit30m = runtime.computeFitPxPerSec(920, 1800);
+  assert.ok(fit30m < 1.0 && fit30m * 1800 <= 920, `30m video must fit in 920px viewport, got ${fit30m} px/s`);
+  const min30m = runtime.computeEffectiveMinPx(fit30m);
+  const slider30m = runtime.pxPerSecToSliderValue(fit30m, min30m);
+  const back30m = runtime.sliderValueToPxPerSec(slider30m, min30m);
+  assert.ok(Math.abs(back30m - fit30m) / fit30m < 0.08, `Slider round-trip drifted: ${fit30m} vs ${back30m}`);
+  const ticks30m = runtime.computeRulerTicks(fit30m, 1800, 30);
+  assert.ok(ticks30m.length >= 6 && ticks30m.some((t) => t.major && t.label === '10:00'));
+
+  const fit15s = runtime.computeFitPxPerSec(1280, 15);
+  assert.ok(fit15s > 75 && fit15s <= 120, `15s short should fill wide viewport, got ${fit15s} px/s`);
+
+  // 8. Safe loop range clamping for short tail clips
+  const tailLoop = runtime.computeSafeLoopRange(296, 300, 300, 'tail_sfx');
+  assert.equal(tailLoop.endFrame, 299);
+  assert.ok(tailLoop.startFrame < tailLoop.endFrame);
+  const lastFrameLoop = runtime.computeSafeLoopRange(299, 300, 300, 'tiny');
+  assert.equal(lastFrameLoop.endFrame, 299);
+  assert.equal(lastFrameLoop.startFrame, 297);
+});

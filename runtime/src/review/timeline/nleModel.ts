@@ -1,11 +1,11 @@
 import {
   isSceneFullBleed,
-  type AvatarRenderConfig,
   type ChapterRenderPayload,
   type CharTiming,
   type ClauseTiming,
   type StudioScene,
 } from '../../core/types';
+import { isAvatarVisibleOnScene } from '../../core/AvatarOverlay';
 import { hasDistinctPhoneticTts, hasEnglishText } from '../../core/reviewHud';
 import type { RawProjectJson } from '../desktopBridge';
 import type { ReviewNoteEntry } from '../timelineIndex';
@@ -234,6 +234,12 @@ export interface NleSfxClip {
   audioHygieneWarn: boolean;
 }
 
+export interface NleBgmMuteSpan {
+  sceneId: string;
+  startFrame: number;
+  endFrame: number;
+}
+
 export interface NleBgmClip {
   id: string;
   assetKey: string;
@@ -245,6 +251,8 @@ export interface NleBgmClip {
   fadeInSec: number;
   fadeOutSec: number;
   loop: boolean;
+  muteScenes: string[];
+  muteFrameSpans: NleBgmMuteSpan[];
   startFrame: number;
   endFrame: number;
   startSec: number;
@@ -285,6 +293,8 @@ export interface NleTimelineModel {
   fps: number;
   totalFrames: number;
   totalDurationSec: number;
+  hasRawProject: boolean;
+  isPassthroughMode: boolean;
   chapters: NleChapterMarker[];
   videoClips: NleVideoClip[];
   mediaClips: NleMediaClip[];
@@ -336,7 +346,42 @@ const CLAUSE_MOOD_GAIN_DB: Record<string, number> = {
   inspect: -0.4,
 };
 
-const BANNED_SFX_RE = /(?:glitch|static|buzz|buzzer|zap|alarm|siren|screech|white[-_ ]?noise|error)/i;
+const BANNED_SFX_EXACT = new Set<string>([
+  'error',
+  'glitch',
+  'glitch-1',
+  'glitch-2',
+  'glitch-3',
+  'static',
+  'buzz',
+  'buzzer',
+  'zap',
+  'alarm',
+  'siren',
+  'screech',
+  'white-noise',
+  'whitenoise',
+  'electric-static',
+]);
+
+const BANNED_SFX_RE =
+  /(?:^|[-_.\s])(?:glitch\d*|error\d*|static|white[-_ ]?noise|electric[-_ ]?(?:shock|static|zap|buzz|storm)|zap|buzzer?|screech|siren|alarm|distort(?:ion|ed)?|crackle|harsh[-_ ]?noise)(?:$|[-_.\s])/i;
+
+const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|ogg|flac|aac)$/i;
+
+export function isBannedSfxName(rawName: string): boolean {
+  const clean = String(rawName || '').trim();
+  if (!clean) return false;
+  const baseName = basenameOf(clean);
+  const stem = AUDIO_EXT_RE.test(baseName) ? baseName.replace(AUDIO_EXT_RE, '') : baseName;
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return (
+    BANNED_SFX_EXACT.has(norm(baseName)) ||
+    BANNED_SFX_EXACT.has(norm(stem)) ||
+    BANNED_SFX_RE.test(baseName) ||
+    BANNED_SFX_RE.test(stem)
+  );
+}
 
 function basenameOf(p: string): string {
   const clean = String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -437,10 +482,13 @@ export function formatSmpteTimecode(sec: number, fps = 30, alwaysShowHours = fal
 
 export function formatRulerTime(sec: number): string {
   const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
-  const mm = Math.floor(safe / 60);
-  const rem = safe - mm * 60;
-  const isWhole = Math.abs(rem - Math.round(rem)) < 0.01;
-  const ssStr = isWhole ? String(Math.round(rem)).padStart(2, '0') : rem.toFixed(1).padStart(4, '0');
+  const roundedTenths = Math.round(safe * 10);
+  const mm = Math.floor(roundedTenths / 600);
+  const remTenths = roundedTenths % 600;
+  const wholeSec = Math.floor(remTenths / 10);
+  const tenth = remTenths % 10;
+  const ssStr =
+    tenth === 0 ? String(wholeSec).padStart(2, '0') : `${String(wholeSec).padStart(2, '0')}.${tenth}`;
   return `${String(mm).padStart(2, '0')}:${ssStr}`;
 }
 
@@ -449,8 +497,8 @@ export function computeRulerTicks(
   totalDurationSec: number,
   fps = 30
 ): RulerTick[] {
-  const safePx = Math.max(2, pxPerSec);
-  const steps = [0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  const safePx = Math.max(0.1, pxPerSec);
+  const steps = [0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
   let majorStep = 10;
   for (const cand of steps) {
     if (cand * safePx >= 78) {
@@ -475,16 +523,6 @@ export function computeRulerTicks(
     });
   }
   return ticks;
-}
-
-function isAvatarVisible(avatar: AvatarRenderConfig | undefined, sc: StudioScene): boolean {
-  if (!avatar || avatar.enabled === false) return false;
-  if (!avatar.sprites || Object.keys(avatar.sprites).length === 0) return false;
-  if (sc.avatar === false) return false;
-  if (avatar.hideOnChapterCards !== false && sc.primitive === 'chapter_card' && sc.avatar !== true) {
-    return false;
-  }
-  return true;
 }
 
 export function buildNleTimelineModel(
@@ -518,10 +556,15 @@ export function buildNleTimelineModel(
     });
   }
 
-  const defaultVoice = String(rawProject?.default_voice || 'default');
+  const hasRawProject = Boolean(rawProject && Array.isArray(rawProject.chapters));
+  const isPassthroughMode = String(rawProject?.voice_mode || '').trim().toLowerCase() === 'passthrough';
+  const defaultVoice = String(rawProject?.default_voice || rawProject?.voice || 'default');
   const defaultPreset = String(rawProject?.default_preset || 'default');
-  const defaultSpeed = Number(rawProject?.speed_factor || 1.0);
-  const projectPauseScale = Number(rawProject?.pause_scale ?? 1.0);
+  const rawDefaultSpeed = Number(rawProject?.speed_factor);
+  const defaultSpeed = Number.isFinite(rawDefaultSpeed) && rawDefaultSpeed > 0 ? rawDefaultSpeed : 1.0;
+  const rawProjectPauseScale = Number(rawProject?.pause_scale);
+  const projectPauseScale =
+    Number.isFinite(rawProjectPauseScale) && rawProjectPauseScale > 0 ? rawProjectPauseScale : 1.0;
   const defaultSfxGainDb =
     rawProject?.sfx_gain_db !== undefined && rawProject?.sfx_gain_db !== null
       ? Number(rawProject.sfx_gain_db)
@@ -636,8 +679,11 @@ export function buildNleTimelineModel(
       );
     }
 
-    // Register avatar sprite pack once
-    if (ch.avatar && ch.avatar.enabled !== false && ch.avatar.sprites && Object.keys(ch.avatar.sprites).length > 0) {
+    // Register avatar sprite pack once (matches AvatarOverlay: requires enabled !== false and sprites.idle)
+    const chapterHasAvatar = Boolean(
+      ch.avatar && ch.avatar.enabled !== false && ch.avatar.sprites && Boolean(ch.avatar.sprites.idle)
+    );
+    if (chapterHasAvatar && ch.avatar) {
       const packName = ch.avatar.packName || 'Avatar Pack';
       const spriteCount = Object.keys(ch.avatar.sprites).length;
       if (!assetMap.has(`avatar:${packName}`)) {
@@ -653,10 +699,6 @@ export function buildNleTimelineModel(
         });
       }
     }
-
-    const chapterHasAvatar = Boolean(
-      ch.avatar && ch.avatar.enabled !== false && ch.avatar.sprites && Object.keys(ch.avatar.sprites).length > 0
-    );
 
     // If chapter has no avatar enabled, emit a chapter-level HUD/Waveform overlay clip on V3 so V3 stays informative
     if (!chapterHasAvatar && (ch.showWaveform !== false || ch.showSubtitles !== false)) {
@@ -768,7 +810,7 @@ export function buildNleTimelineModel(
         }
       }
 
-      const avatarVis = isAvatarVisible(ch.avatar, sc);
+      const avatarVis = isAvatarVisibleOnScene(ch.avatar, sc);
       const scMood = String(sc.avatarMood || 'neutral');
 
       // V1 Video / Scene clip
@@ -841,36 +883,41 @@ export function buildNleTimelineModel(
         }
       }
 
-      // Scene-level SFX (A2)
+      // Scene-level SFX (A2) — mirrors chapter_builders.py:147-156 & audio_fx.py:372-385
+      // Only synthesized in clone mode when rawProject is available; align='end' anchors SFX tail to scStartSec
       const defaultSceneSfxKind = sIdx === 0 ? 'warm_pop' : 'soft_transition';
       const rawScSfx = rawSc?.sfx;
       let sceneSfxCue: (ParsedSfxCue & { source: 'auto' | 'scene' }) | null = null;
-      if (rawScSfx === undefined || rawScSfx === null) {
-        if (sIdx === 0 || KINETIC_SFX_PRIMITIVES.has(sc.primitive)) {
-          sceneSfxCue = {
-            name: defaultSceneSfxKind,
-            gainDb: defaultSfxGainDb,
-            offsetSec: -0.045,
-            align: 'start',
-            source: 'auto',
-          };
+      if (hasRawProject && !isPassthroughMode) {
+        if (rawScSfx === undefined || rawScSfx === null) {
+          if (sIdx === 0 || KINETIC_SFX_PRIMITIVES.has(sc.primitive)) {
+            sceneSfxCue = {
+              name: defaultSceneSfxKind,
+              gainDb: defaultSfxGainDb,
+              offsetSec: -0.045,
+              align: 'start',
+              source: 'auto',
+            };
+          }
+        } else {
+          const parsed = parseSfxCue(rawScSfx, defaultSceneSfxKind, defaultSfxGainDb);
+          if (parsed) sceneSfxCue = { ...parsed, source: 'scene' };
         }
-      } else {
-        const parsed = parseSfxCue(rawScSfx, defaultSceneSfxKind, defaultSfxGainDb);
-        if (parsed) sceneSfxCue = { ...parsed, source: 'scene' };
       }
 
       if (sceneSfxCue) {
-        const anchorSec = sceneSfxCue.align === 'end' ? scEndSec : scStartSec;
-        const trigSec = Math.max(chStartSec + 0.01, anchorSec + sceneSfxCue.offsetSec);
+        const trigSec = Math.max(chStartSec + 0.01, scStartSec + sceneSfxCue.offsetSec);
         const estDur = estimateSfxDurationSec(sceneSfxCue.name);
         const startSec = sceneSfxCue.align === 'end' ? Math.max(chStartSec, trigSec - estDur) : trigSec;
-        const endSec = Math.min(chEndSec, startSec + estDur);
+        const endSec =
+          sceneSfxCue.align === 'end'
+            ? Math.min(chEndSec, Math.max(startSec + 0.2, trigSec))
+            : Math.min(chEndSec, startSec + estDur);
         const sfxStartFrame = Math.max(chStartFrame, Math.round(startSec * chFps));
         const sfxEndFrame = Math.min(chEndFrame, Math.max(sfxStartFrame + 6, Math.round(endSec * chFps)));
         const sfxId = `sfx_sc_${sc.id}`;
         const assetKey = `sfx:${sceneSfxCue.name}`;
-        const warn = BANNED_SFX_RE.test(sceneSfxCue.name);
+        const warn = isBannedSfxName(sceneSfxCue.name);
         sfxClips.push({
           id: sfxId,
           assetKey,
@@ -903,17 +950,22 @@ export function buildNleTimelineModel(
       }
 
       // Clauses -> T1 Subtitles, A1 Voice clips, Pause Gaps, Clause-level A2 SFX
-      const scPauseScale = Number(rawSc?.pause_scale ?? rawCh?.pause_scale ?? projectPauseScale ?? 1.0);
-      const scSpeed = Number(rawSc?.speed ?? defaultSpeed ?? 1.0);
+      const rawScPauseScale = Number(rawSc?.pause_scale ?? rawCh?.pause_scale ?? projectPauseScale);
+      const scPauseScale = Number.isFinite(rawScPauseScale) && rawScPauseScale > 0 ? rawScPauseScale : projectPauseScale;
+      const rawScSpeed = Number(rawSc?.speed);
+      const scSpeed = Number.isFinite(rawScSpeed) && rawScSpeed > 0 ? rawScSpeed : defaultSpeed;
       const rawClausesList = Array.isArray(rawSc?.clauses) ? rawSc.clauses : [];
 
       for (let i = 0; i < scClauses.length; i++) {
         const cl = scClauses[i];
-        const clIdx1 = (cl.clauseIndex ?? i) + 1;
+        const rawClIdx = cl.clauseIndex ?? i;
+        const clIdx1 = rawClIdx + 1;
         const clauseKey = `${sc.id}_c${clIdx1}`;
-        const rawClObj = typeof rawClausesList[i] === 'object' && rawClausesList[i] !== null
-          ? (rawClausesList[i] as Record<string, any>)
-          : null;
+        const rawClCandidate = rawClausesList[rawClIdx] ?? rawClausesList[i];
+        const rawClObj =
+          typeof rawClCandidate === 'object' && rawClCandidate !== null
+            ? (rawClCandidate as Record<string, any>)
+            : null;
 
         const clLocalStart = Math.max(0, Number(cl.start ?? scLocalStart));
         const clLocalEnd = Math.max(clLocalStart + 0.05, Number(cl.end ?? clLocalStart + 1));
@@ -986,7 +1038,13 @@ export function buildNleTimelineModel(
         // Explicit pause gap block when >= 140ms
         const gapEndFrame = Math.min(chEndFrame, Math.round(nextStartSec * chFps));
         if (gapAfterMs >= 140 && gapEndFrame > clEndFrame + 1) {
-          const overrideRaw = rawClObj?.pause_after_ms ?? rawClObj?.pause_ms ?? (isSceneEnd ? rawSc?.pause_after_ms : null);
+          const isChapterEnd = isSceneEnd && sIdx === rawScenes.length - 1;
+          const overrideRaw =
+            rawClObj?.pause_after_ms ??
+            rawClObj?.pause_ms ??
+            (isSceneEnd ? rawSc?.pause_after_ms : null) ??
+            (isChapterEnd ? rawCh?.chapter_tail_pause_ms : null);
+          const overrideNum = overrideRaw !== undefined && overrideRaw !== null ? Number(overrideRaw) : NaN;
           pauseGaps.push({
             id: `gap_${clauseKey}`,
             sceneId: sc.id,
@@ -999,7 +1057,7 @@ export function buildNleTimelineModel(
             endFrame: gapEndFrame,
             startSec: clEndSec,
             endSec: gapEndFrame / chFps,
-            overrideMs: overrideRaw !== undefined && overrideRaw !== null ? Number(overrideRaw) : null,
+            overrideMs: Number.isFinite(overrideNum) ? overrideNum : null,
             pauseScale: scPauseScale,
           });
         }
@@ -1038,20 +1096,22 @@ export function buildNleTimelineModel(
           durationSec: Number(clDurSec.toFixed(2)),
         });
 
-        // Clause-level SFX (A2)
-        if (rawClObj && rawClObj.sfx !== undefined && rawClObj.sfx !== null) {
+        // Clause-level SFX (A2) — mirrors chapter_builders.py:230-234 (align='end' anchors SFX tail to clStartSec)
+        if (hasRawProject && !isPassthroughMode && rawClObj && rawClObj.sfx !== undefined && rawClObj.sfx !== null) {
           const parsedClSfx = parseSfxCue(rawClObj.sfx, 'click-soft', defaultSfxGainDb);
           if (parsedClSfx) {
-            const anchorSec = parsedClSfx.align === 'end' ? clEndSec : clStartSec;
-            const trigSec = Math.max(chStartSec + 0.01, anchorSec + parsedClSfx.offsetSec);
+            const trigSec = Math.max(chStartSec + 0.01, clStartSec + parsedClSfx.offsetSec);
             const estDur = estimateSfxDurationSec(parsedClSfx.name);
             const sSec = parsedClSfx.align === 'end' ? Math.max(chStartSec, trigSec - estDur) : trigSec;
-            const eSec = Math.min(chEndSec, sSec + estDur);
+            const eSec =
+              parsedClSfx.align === 'end'
+                ? Math.min(chEndSec, Math.max(sSec + 0.2, trigSec))
+                : Math.min(chEndSec, sSec + estDur);
             const sf = Math.max(chStartFrame, Math.round(sSec * chFps));
             const ef = Math.min(chEndFrame, Math.max(sf + 6, Math.round(eSec * chFps)));
             const sfxId = `sfx_cl_${clauseKey}`;
             const assetKey = `sfx:${parsedClSfx.name}`;
-            const warn = BANNED_SFX_RE.test(parsedClSfx.name);
+            const warn = isBannedSfxName(parsedClSfx.name);
             sfxClips.push({
               id: sfxId,
               assetKey,
@@ -1117,78 +1177,101 @@ export function buildNleTimelineModel(
     );
   }
 
-  // A3 BGM & Ambient Bed
-  const rawBgm = rawProject?.bgm;
-  if (rawBgm && rawBgm !== false) {
-    let bgmFile = '';
-    let gainDb = -20;
-    let duckDb = -8;
-    let fadeInSec = 1.2;
-    let fadeOutSec = 2.0;
-    let loop = true;
-    if (typeof rawBgm === 'string') {
-      bgmFile = rawBgm.trim();
-    } else if (rawBgm === true) {
-      bgmFile = 'default_bgm';
-    } else if (typeof rawBgm === 'object') {
-      const bObj = rawBgm as Record<string, any>;
-      bgmFile = String(bObj.file || bObj.path || bObj.name || 'bgm').trim();
-      if (bObj.gain_db !== undefined) gainDb = Number(bObj.gain_db);
-      if (bObj.duck_db !== undefined) duckDb = Number(bObj.duck_db);
-      if (bObj.fade_in_sec !== undefined) fadeInSec = Number(bObj.fade_in_sec);
-      if (bObj.fade_out_sec !== undefined) fadeOutSec = Number(bObj.fade_out_sec);
-      if (bObj.loop !== undefined) loop = Boolean(bObj.loop);
+  // Sort SFX cues chronologically so external label spacing & navigation are deterministic
+  sfxClips.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+
+  // A3 BGM & Ambient Bed — mirrors scripts/vstudio/audio_fx.py:249-367
+  const sceneById = new Map(videoClips.map((v) => [v.sceneId, v]));
+  if (hasRawProject && !isPassthroughMode) {
+    const rawBgm = rawProject?.bgm;
+    let resolvedBgm = false;
+    if (typeof rawBgm === 'string' || (typeof rawBgm === 'object' && rawBgm !== null)) {
+      const bObj = typeof rawBgm === 'string' ? { file: rawBgm } : (rawBgm as Record<string, any>);
+      const isEnabled = bObj.enabled !== false;
+      const bgmFile = isEnabled ? String(bObj.file || bObj.path || '').trim() : '';
+      if (bgmFile) {
+        resolvedBgm = true;
+        const rawGain = bObj.gain_db !== undefined ? Number(bObj.gain_db) : -28;
+        const rawDuck = bObj.duck_db !== undefined ? Number(bObj.duck_db) : -7;
+        const rawFadeIn = bObj.fade_in_sec !== undefined ? Number(bObj.fade_in_sec) : 0.8;
+        const rawFadeOut = bObj.fade_out_sec !== undefined ? Number(bObj.fade_out_sec) : 1.2;
+        const safeGainDb = Number.isFinite(rawGain) ? rawGain : -28;
+        const safeDuckDb = Number.isFinite(rawDuck) ? rawDuck : -7;
+        const safeFadeInSec = Number.isFinite(rawFadeIn) ? rawFadeIn : 0.8;
+        const safeFadeOutSec = Number.isFinite(rawFadeOut) ? rawFadeOut : 1.2;
+        const loop = bObj.loop !== undefined ? Boolean(bObj.loop) : true;
+        const muteScenes: string[] = Array.isArray(bObj.mute_scenes)
+          ? bObj.mute_scenes.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+          : [];
+        const rawLead = bObj.mute_lead_sec !== undefined ? Number(bObj.mute_lead_sec) : 0.85;
+        const muteLeadSec = Number.isFinite(rawLead) ? Math.max(0, Math.min(3.0, rawLead)) : 0.85;
+        const muteFrameSpans: NleBgmMuteSpan[] = [];
+        for (const sid of muteScenes) {
+          const vClip = sceneById.get(sid);
+          if (!vClip) continue;
+          const mStart = Math.max(0, vClip.startFrame - Math.round(muteLeadSec * fps));
+          const mEnd = Math.min(totalFrames, vClip.endFrame);
+          if (mEnd > mStart) {
+            muteFrameSpans.push({ sceneId: sid, startFrame: mStart, endFrame: mEnd });
+          }
+        }
+        muteFrameSpans.sort((a, b) => a.startFrame - b.startFrame);
+
+        const bgmId = 'bgm_main';
+        const assetKey = `bgm:${bgmFile}`;
+        bgmClips.push({
+          id: bgmId,
+          assetKey,
+          kind: 'bgm',
+          label: basenameOf(bgmFile),
+          filePath: bgmFile,
+          gainDb: safeGainDb,
+          duckDb: safeDuckDb,
+          fadeInSec: safeFadeInSec,
+          fadeOutSec: safeFadeOutSec,
+          loop,
+          muteScenes,
+          muteFrameSpans,
+          startFrame: 0,
+          endFrame: totalFrames,
+          startSec: 0,
+          endSec: totalDurationSec,
+          durationSec: Number(totalDurationSec.toFixed(2)),
+        });
+        registerAsset(
+          assetKey,
+          'audio',
+          `BGM · ${basenameOf(bgmFile)}`,
+          bgmFile,
+          `${safeGainDb} dB · 人声闪避 ${safeDuckDb} dB${muteScenes.length ? ` · ${muteScenes.length}幕静音` : ''}`,
+          bgmId,
+          0,
+          { kind: 'bgm', id: bgmId }
+        );
+      }
     }
-    if (bgmFile) {
-      const bgmId = 'bgm_main';
-      const assetKey = `bgm:${bgmFile}`;
+    if (!resolvedBgm && rawProject?.ambient_bed) {
+      const ambId = 'bgm_ambient_bed';
       bgmClips.push({
-        id: bgmId,
-        assetKey,
-        kind: 'bgm',
-        label: basenameOf(bgmFile),
-        filePath: bgmFile,
-        gainDb: Number.isFinite(gainDb) ? gainDb : -20,
-        duckDb: Number.isFinite(duckDb) ? duckDb : -8,
-        fadeInSec: Number.isFinite(fadeInSec) ? fadeInSec : 1.2,
-        fadeOutSec: Number.isFinite(fadeOutSec) ? fadeOutSec : 2.0,
-        loop,
+        id: ambId,
+        assetKey: 'bgm:ambient_bed',
+        kind: 'ambient_bed',
+        label: 'Ambient Bed (柔和环境音床)',
+        filePath: 'procedural://ambient_bed',
+        gainDb: -32,
+        duckDb: 0,
+        fadeInSec: 0.45,
+        fadeOutSec: 0.45,
+        loop: true,
+        muteScenes: [],
+        muteFrameSpans: [],
         startFrame: 0,
         endFrame: totalFrames,
         startSec: 0,
         endSec: totalDurationSec,
         durationSec: Number(totalDurationSec.toFixed(2)),
       });
-      registerAsset(
-        assetKey,
-        'audio',
-        `BGM · ${basenameOf(bgmFile)}`,
-        bgmFile,
-        `${gainDb} dB · 人声闪避 ${duckDb} dB`,
-        bgmId,
-        0,
-        { kind: 'bgm', id: bgmId }
-      );
     }
-  } else if (rawProject?.ambient_bed) {
-    const ambId = 'bgm_ambient_bed';
-    bgmClips.push({
-      id: ambId,
-      assetKey: 'bgm:ambient_bed',
-      kind: 'ambient_bed',
-      label: 'Ambient Bed (柔和环境音床)',
-      filePath: 'procedural://ambient_bed',
-      gainDb: -32,
-      duckDb: -6,
-      fadeInSec: 1.0,
-      fadeOutSec: 1.5,
-      loop: true,
-      startFrame: 0,
-      endFrame: totalFrames,
-      startSec: 0,
-      endSec: totalDurationSec,
-      durationSec: Number(totalDurationSec.toFixed(2)),
-    });
   }
 
   // Disabled scenes in Media Pool
@@ -1206,7 +1289,6 @@ export function buildNleTimelineModel(
   }
 
   // Review Note Markers
-  const sceneById = new Map(videoClips.map((v) => [v.sceneId, v]));
   const subByKey = new Map(subtitleClips.map((s) => [s.clauseKey, s]));
   for (const entry of Object.values(notes)) {
     const sc = sceneById.get(entry.sceneId);
@@ -1240,6 +1322,8 @@ export function buildNleTimelineModel(
     fps,
     totalFrames,
     totalDurationSec,
+    hasRawProject,
+    isPassthroughMode,
     chapters,
     videoClips,
     mediaClips,
@@ -1295,7 +1379,7 @@ export function snapFrameIfNear(
   thresholdPx = 7
 ): number {
   if (!snapFrames.length) return rawFrame;
-  const maxDeltaFrames = Math.max(1, Math.round((thresholdPx / Math.max(2, pxPerSec)) * fps));
+  const maxDeltaFrames = Math.max(1, Math.round((thresholdPx / Math.max(0.1, pxPerSec)) * fps));
   // Binary search nearest snap point
   let lo = 0;
   let hi = snapFrames.length - 1;
@@ -1377,4 +1461,48 @@ export function resolveTimelinePlayerSync(input: TimelinePlayerSyncInput): Timel
     resetPlaybackState: true,
     clearTransientUi: false,
   };
+}
+
+export const NLE_ABSOLUTE_MIN_PX_PER_SEC = 0.25;
+export const NLE_MAX_PX_PER_SEC = 180;
+
+export function computeFitPxPerSec(viewportWidth: number, totalDurationSec: number): number {
+  const usable = Math.max(320, viewportWidth - 32);
+  const dur = Math.max(1, Number.isFinite(totalDurationSec) ? totalDurationSec : 1);
+  return Math.max(NLE_ABSOLUTE_MIN_PX_PER_SEC, Math.min(120, usable / dur));
+}
+
+export function computeEffectiveMinPx(fitPxPerSec: number): number {
+  return Math.max(NLE_ABSOLUTE_MIN_PX_PER_SEC, Math.min(2.5, fitPxPerSec * 0.92));
+}
+
+export function pxPerSecToSliderValue(px: number, minPx: number): number {
+  const safeMin = Math.max(0.1, minPx);
+  const lo = Math.log(safeMin);
+  const hi = Math.log(NLE_MAX_PX_PER_SEC);
+  const cur = Math.log(Math.max(safeMin, Math.min(NLE_MAX_PX_PER_SEC, px)));
+  return Math.round(((cur - lo) / Math.max(0.01, hi - lo)) * 100);
+}
+
+export function sliderValueToPxPerSec(val: number, minPx: number): number {
+  const safeMin = Math.max(0.1, minPx);
+  const lo = Math.log(safeMin);
+  const hi = Math.log(NLE_MAX_PX_PER_SEC);
+  const t = Math.max(0, Math.min(1, val / 100));
+  return Math.exp(lo + t * (hi - lo));
+}
+
+export function computeSafeLoopRange(
+  startFrame: number,
+  endFrame: number,
+  totalFrames: number,
+  label: string
+): { startFrame: number; endFrame: number; label: string } {
+  const maxFrame = Math.max(1, Math.round(totalFrames || 1) - 1);
+  let safeStart = Math.max(0, Math.min(maxFrame, Math.round(startFrame)));
+  let safeEnd = Math.min(maxFrame, Math.max(safeStart + 2, Math.round(endFrame) - 1));
+  if (safeEnd <= safeStart) {
+    safeStart = Math.max(0, safeEnd - 2);
+  }
+  return { startFrame: safeStart, endFrame: safeEnd, label };
 }

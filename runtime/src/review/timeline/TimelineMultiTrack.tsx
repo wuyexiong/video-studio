@@ -9,10 +9,15 @@ import {
   IconZoomOut,
 } from '../Icons';
 import {
+  NLE_MAX_PX_PER_SEC,
   NLE_TRACK_DEFS,
   collectSnapFrames,
+  computeEffectiveMinPx,
+  computeFitPxPerSec,
   computeRulerTicks,
   formatSmpteTimecode,
+  pxPerSecToSliderValue,
+  sliderValueToPxPerSec,
   snapFrameIfNear,
   type NleSelectionRef,
   type NleTimelineModel,
@@ -36,23 +41,6 @@ interface TimelineMultiTrackProps {
   onSelectClip: (sel: NleSelectionRef | null) => void;
   onSeekFrame: (frame: number, shouldPlay?: boolean) => void;
   onZoomApiReady?: (api: { zoomIn: () => void; zoomOut: () => void; fitAll: () => void; toggleSnap: () => void }) => void;
-}
-
-const MIN_PX_PER_SEC = 2.5;
-const MAX_PX_PER_SEC = 180;
-
-function pxPerSecToSlider(px: number, minPx: number): number {
-  const lo = Math.log(Math.max(1, minPx));
-  const hi = Math.log(MAX_PX_PER_SEC);
-  const cur = Math.log(Math.max(minPx, Math.min(MAX_PX_PER_SEC, px)));
-  return Math.round(((cur - lo) / Math.max(0.01, hi - lo)) * 100);
-}
-
-function sliderToPxPerSec(val: number, minPx: number): number {
-  const lo = Math.log(Math.max(1, minPx));
-  const hi = Math.log(MAX_PX_PER_SEC);
-  const t = Math.max(0, Math.min(1, val / 100));
-  return Math.exp(lo + t * (hi - lo));
 }
 
 export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(({
@@ -85,13 +73,13 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
 
   const snapFrames = useMemo(() => collectSnapFrames(model), [model]);
 
-  const fitPxPerSec = useMemo(() => {
-    const usable = Math.max(320, viewportWidth - 32);
-    return Math.max(MIN_PX_PER_SEC, Math.min(60, usable / Math.max(1, model.totalDurationSec)));
-  }, [model.totalDurationSec, viewportWidth]);
+  const fitPxPerSec = useMemo(
+    () => computeFitPxPerSec(viewportWidth, model.totalDurationSec),
+    [model.totalDurationSec, viewportWidth]
+  );
 
   const effectiveMinPx = useMemo(
-    () => Math.min(MIN_PX_PER_SEC, fitPxPerSec * 0.92),
+    () => computeEffectiveMinPx(fitPxPerSec),
     [fitPxPerSec]
   );
 
@@ -140,7 +128,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
 
   const zoomAnchored = useCallback(
     (nextPx: number, anchorViewportX?: number) => {
-      const clamped = Math.max(effectiveMinPx, Math.min(MAX_PX_PER_SEC, nextPx));
+      const clamped = Math.max(effectiveMinPx, Math.min(NLE_MAX_PX_PER_SEC, nextPx));
       const el = viewportRef.current;
       if (!el) {
         setPxPerSec(clamped);
@@ -150,7 +138,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
         anchorViewportX !== undefined
           ? anchorViewportX
           : Math.max(0, Math.min(el.clientWidth, frameToPx(currentFrame) - el.scrollLeft));
-      const anchorSec = (el.scrollLeft + anchorX) / Math.max(1, pxPerSec);
+      const anchorSec = (el.scrollLeft + anchorX) / Math.max(0.1, pxPerSec);
       setPxPerSec(clamped);
       window.requestAnimationFrame(() => {
         if (!viewportRef.current) return;
@@ -177,7 +165,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     if (!sc || !viewportRef.current) return;
     const padSec = Math.max(2, sc.durationSec * 0.45);
     const spanSec = Math.max(3, sc.durationSec + padSec * 2);
-    const nextPx = Math.max(effectiveMinPx, Math.min(MAX_PX_PER_SEC, (viewportWidth - 24) / spanSec));
+    const nextPx = Math.max(effectiveMinPx, Math.min(NLE_MAX_PX_PER_SEC, (viewportWidth - 24) / spanSec));
     setPxPerSec(nextPx);
     window.requestAnimationFrame(() => {
       if (!viewportRef.current) return;
@@ -251,7 +239,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       if (!el) return 0;
       const rect = el.getBoundingClientRect();
       const xInContent = Math.max(0, clientX - rect.left + el.scrollLeft);
-      const rawSec = xInContent / Math.max(1, pxPerSec);
+      const rawSec = xInContent / Math.max(0.1, pxPerSec);
       const rawFrame = Math.max(0, Math.min(model.totalFrames - 1, Math.round(rawSec * model.fps)));
       if (allowSnap && snapEnabled) {
         return snapFrameIfNear(rawFrame, snapFrames, pxPerSec, model.fps, 7);
@@ -292,7 +280,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       if (el) {
         const rect = el.getBoundingClientRect();
         const x = Math.max(0, e.clientX - rect.left + el.scrollLeft);
-        const sec = Math.max(0, Math.min(model.totalDurationSec, x / Math.max(1, pxPerSec)));
+        const sec = Math.max(0, Math.min(model.totalDurationSec, x / Math.max(0.1, pxPerSec)));
         setHoverInfo(`游标 ${formatSmpteTimecode(sec, model.fps)} · F${Math.round(sec * model.fps)}`);
       }
       if (!isScrubbing) return;
@@ -312,8 +300,8 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   }, [isScrubbing]);
 
   // Visible window for high-performance horizontal virtualization
-  const visStartSec = Math.max(0, (scrollLeft - 140) / Math.max(1, pxPerSec));
-  const visEndSec = Math.min(model.totalDurationSec + 1, (scrollLeft + viewportWidth + 140) / Math.max(1, pxPerSec));
+  const visStartSec = Math.max(0, (scrollLeft - 140) / Math.max(0.1, pxPerSec));
+  const visEndSec = Math.min(model.totalDurationSec + 1, (scrollLeft + viewportWidth + 140) / Math.max(0.1, pxPerSec));
   const visStartFrame = Math.floor(visStartSec * model.fps);
   const visEndFrame = Math.ceil(visEndSec * model.fps);
 
@@ -404,6 +392,17 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     const totalF = model.totalFrames;
     if (!energies.length || totalF <= 0) return;
 
+    const muteSpans = model.bgmClips[0]?.muteFrameSpans || [];
+    const safePx = Math.max(0.1, pxPerSec);
+    if (muteSpans.length > 0) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      for (const ms of muteSpans) {
+        const x0 = Math.max(0, (ms.startFrame / model.fps) * safePx - scrollLeft);
+        const x1 = Math.min(w, (ms.endFrame / model.fps) * safePx - scrollLeft);
+        if (x1 > x0) ctx.fillRect(x0, 2, x1 - x0, Math.max(1, h - 4));
+      }
+    }
+
     ctx.beginPath();
     ctx.strokeStyle = 'rgba(94, 234, 212, 0.82)';
     ctx.lineWidth = 1.5;
@@ -411,19 +410,25 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     const step = 4;
     for (let sx = 0; sx <= w; sx += step) {
       const contentX = scrollLeft + sx;
-      const fCenter = Math.floor((contentX / pxPerSec) * model.fps);
+      const fCenter = Math.floor((contentX / safePx) * model.fps);
       if (fCenter < 0 || fCenter >= totalF) continue;
-      // Smooth local speech energy window (~0.25s) to draw realistic ducking envelope
-      const win = Math.max(2, Math.round(model.fps * 0.25));
-      let avg = 0;
-      let cnt = 0;
-      for (let f = Math.max(0, fCenter - win); f < Math.min(totalF, fCenter + win); f += 2) {
-        avg += energies[f];
-        cnt += 1;
+      const isMutedSpan = muteSpans.some((ms) => fCenter >= ms.startFrame && fCenter <= ms.endFrame);
+      let y: number;
+      if (isMutedSpan) {
+        y = h - 3;
+      } else {
+        // Smooth local speech energy window (~0.25s) to draw realistic ducking envelope
+        const win = Math.max(2, Math.round(model.fps * 0.25));
+        let avg = 0;
+        let cnt = 0;
+        for (let f = Math.max(0, fCenter - win); f < Math.min(totalF, fCenter + win); f += 2) {
+          avg += energies[f];
+          cnt += 1;
+        }
+        const speechLevel = cnt > 0 ? avg / cnt : 0;
+        const ducked = Math.min(1, speechLevel * 2.4);
+        y = h * 0.26 + ducked * (h * 0.48);
       }
-      const speechLevel = cnt > 0 ? avg / cnt : 0;
-      const ducked = Math.min(1, speechLevel * 2.4);
-      const y = h * 0.26 + ducked * (h * 0.48);
       if (!started) {
         ctx.moveTo(sx, y);
         started = true;
@@ -432,7 +437,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       }
     }
     ctx.stroke();
-  }, [bgmHeight, model.bgmClips.length, model.fps, model.frameEnergies, model.totalFrames, pxPerSec, scrollLeft, viewportWidth]);
+  }, [bgmHeight, model.bgmClips, model.fps, model.frameEnergies, model.totalFrames, pxPerSec, scrollLeft, viewportWidth]);
 
   const toggleTrackCollapse = (id: NleTrackId) => {
     setCollapsedTracks((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -532,8 +537,8 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     return map;
   }, [frameToPx, visSfxClips]);
 
-  const sliderVal = pxPerSecToSlider(pxPerSec, effectiveMinPx);
-  const zoomPct = Math.round((pxPerSec / Math.max(1, fitPxPerSec)) * 100);
+  const sliderVal = pxPerSecToSliderValue(pxPerSec, effectiveMinPx);
+  const zoomPct = Math.round((pxPerSec / Math.max(0.1, fitPxPerSec)) * 100);
 
   return (
     <section className="nle-timeline-wrap" aria-label="多轨剪辑时间线">
@@ -601,7 +606,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
             min={0}
             max={100}
             value={sliderVal}
-            onChange={(e) => zoomAnchored(sliderToPxPerSec(Number(e.target.value), effectiveMinPx))}
+            onChange={(e) => zoomAnchored(sliderValueToPxPerSec(Number(e.target.value), effectiveMinPx))}
             aria-label="时间线缩放倍率"
           />
           <button
@@ -937,7 +942,13 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
             {/* A2: SFX Cues Track */}
             <div className="nle-lane" style={{ height: getTrackHeight('sfx') }}>
               {model.sfxClips.length === 0 ? (
-                <span className="nle-lane-empty">当前工程未配置场景或分句 SFX 音效</span>
+                <span className="nle-lane-empty">
+                  {!model.hasRawProject
+                    ? '仅预览包模式（未加载 project.json 源码，无法解析场景/分句 SFX 配置）'
+                    : model.isPassthroughMode
+                    ? '原声直通模式（Mode 2 passthrough 不叠加合成 SFX 音效）'
+                    : '当前工程未配置场景或分句 SFX 音效'}
+                </span>
               ) : (
                 visSfxClips.map((sfx) => {
                   const left = frameToPx(sfx.startFrame);
@@ -987,7 +998,13 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
             {/* A3: BGM / Ambient Bed Track + Ducking Curve */}
             <div className="nle-lane" style={{ height: bgmHeight }}>
               {model.bgmClips.length === 0 ? (
-                <span className="nle-lane-empty">未配置 BGM / 环境音 · 纯净人声与音效混音</span>
+                <span className="nle-lane-empty">
+                  {!model.hasRawProject
+                    ? '仅预览包模式（未加载 project.json 源码，无法解析 BGM / 环境音配置）'
+                    : model.isPassthroughMode
+                    ? '原声直通模式（Mode 2 passthrough 保持人工录音声轨纯净）'
+                    : '未配置 BGM / 环境音 · 纯净人声与音效混音'}
+                </span>
               ) : (
                 <>
                   <canvas

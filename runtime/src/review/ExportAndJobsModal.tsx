@@ -944,8 +944,16 @@ export const ShortcutHelpModal: React.FC<ShortcutHelpModalProps> = ({ wsMode, ha
                     <span className="vs-kbd">⌘ \</span>
                   </div>
                   <div className="vs-shortcut-row">
-                    <span>全片 / 变更 / 分镜</span>
-                    <span className="vs-kbd">⌘ 1 / 2 / 3</span>
+                    <span>全片 / 变更 / 分镜 / 多轨时间线</span>
+                    <span className="vs-kbd">⌘ 1 / 2 / 3 / 4</span>
+                  </div>
+                  <div className="vs-shortcut-row">
+                    <span>多轨：素材库 / 磁吸 / 适配全片</span>
+                    <span className="vs-kbd">B / N / ⇧Z</span>
+                  </div>
+                  <div className="vs-shortcut-row">
+                    <span>多轨：时间线缩放</span>
+                    <span className="vs-kbd">= / - / ⌘滚轮</span>
                   </div>
                 </div>
               </div>
