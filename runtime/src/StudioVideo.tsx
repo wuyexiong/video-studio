@@ -386,8 +386,10 @@ export const StudioVideo: React.FC<{
         const seqTrackName = `${diffPrefix}${sc.id} · ${sc.primitive} (${durTag})${leadCaption ? ` · ${leadCaption}` : ''}`;
         const PrimComp = resolvePrimitiveComponent(sc);
         const isFullBleedScene =
-          sc.primitive === 'live_web_showcase' &&
-          (sc.data?.mode === 'full_bleed' || sc.data?.fullBleed === true);
+          (sc.primitive === 'live_web_showcase' &&
+            (sc.data?.mode === 'full_bleed' || sc.data?.fullBleed === true)) ||
+          (sc.primitive === 'spotlight_window_tour' &&
+            (sc.data?.mode === 'full_bleed_evidence' || sc.data?.fullBleed === true));
         const headerSafeTop = computeSceneHeaderSafeTop(sc.data, headerMinTop);
         const needsAutoSafeShift =
           !isFullBleedScene && headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);

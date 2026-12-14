@@ -38,9 +38,17 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   "default_voice": "default",
   "default_preset": "chat",
   "speed_factor": 1.08,
+  "pause_scale": 1.0,
   "fps": 30,
   "show_waveform": true,
   "avatar": "default",
+  "bgm": {
+    "file": "~/Movies/videoStudio/_shared_audio/bgm/investigative.mp3",
+    "gain_db": -28,
+    "duck_db": -7,
+    "mute_scenes": ["ch4_s1"]
+  },
+  "sfx_gain_db": -16,
   "subtitle_font_size": 56,
   "chapter_hud_font_size": 40,
   "captures": [
@@ -98,6 +106,11 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   - Scene-level: `"avatar": false` hides the mascot on a single scene; `"avatarMood": "inspect"` pops in `<mood>.png` for `reaction_duration_sec` (default `2.8s`, or `"avatarMoodDurationSec": 0` / `"scene"` to hold for the full scene) before smoothly returning to lip-synced talking.
   - Clause-level: `{ "text": "最崩溃的瞬间是什么？", "avatarMood": "question" }` triggers that reaction sticker for the exact clause window.
 
+- **Pause Scaling (`"pause_scale"`), Ducking BGM (`"bgm"`), & Named SFX (`"sfx"`)**:
+  - `"pause_scale"` (`0.25..2.0`, default `1.0`; also overridable per chapter/scene): compresses or expands inter-clause dead air **independently of `speed_factor`** (e.g., keep English narration at `"speed_factor": 1.0` while setting `"pause_scale": 0.55` for snappy YouTube pacing).
+  - `"bgm"`: optional real music track (path or `{ "file", "gain_db": -28, "duck_db": -7, "mute_scenes": ["ch4_s1"], "mute_lead_sec": 0.85 }`) looped seamlessly across chapters with voice-envelope sidechain ducking and dramatic silence drops over twist scenes. Resolves project-relative paths or `~/Movies/videoStudio/_shared_audio/bgm/`.
+  - `"sfx"` (scene-level or clause-level): accepts `bool`, named cue string (`"whoosh-short"`, `"whoosh"`, `"whoosh-cinematic"`, `"impact-bass-1"`, `"impact-bass-2"`, `"riser"`, `"click-soft"`, `"click"`, `"pop"`, `"ping"`, `"glitch-1"`, `"typing"`, `"error"`, `"chime"`), or `{ "name", "gain_db", "offset_sec", "align": "start" | "end" }` (`"riser"` / `"whoosh-cinematic"` default to `"end"` alignment so their peak lands right on the reveal!). Auto-resolves from `~/Movies/videoStudio/_shared_audio/sfx/` and the bundled `media-use` 19-SFX library.
+
 ### Multi-Voice & Preset Rules (`voices/registry.json`)
 - **Voices**: Default `"default"` (aliases `"narrator"`, `"男声"`, `"我"`, mapped via `voices/registry.json` or `.vstudio.local.json`). For **English editions**, use `"default_voice": "english"` (aliases `"en_main"`, `"英文"`, resolving to the dedicated English voice slot in `voices/registry.json`) with `"default_preset": "en"` and `"speed_factor": 1.0`. Secondary voices (e.g. `"female_01"`, alias `"女声"`) can be set via `"default_voice"`, `--voice`, `chapter.voice`, `scene.voice`, or `clause.voice`.
 - **Presets**:
@@ -120,7 +133,7 @@ python3 scripts/build_video.py \
 
 | # | Primitive Name | Visual Form & Sub-Modes | Best-Fit Rhetorical Intent / Scene Role |
 | :-: | :--- | :--- | :--- |
-| ① | `chapter_card` | 琥珀竖线章节卡 (`heroUnderlineMode` 大字下划线钩子) | 章节开场 (每 45–60s)、核心暴论、终章总结 |
+| ① | `chapter_card` | 琥珀竖线章节卡 (`heroUnderlineMode` / `mode: "flash_stamp"` 2-3s 快切章标) | 章节开场、极速章标、核心暴论、终章总结 |
 | ② | `persona_quote` | 圆头像 + 身份胶囊 + 原话金句卡 | 原作者/创始人背书、名言引入 (如 Karpathy) |
 | ③ | `dot_matrix_stat` | 100/200 格比例点阵高亮 + 巨型等宽数字 | 反常识百分比、幸存率、悬殊比例冲击 |
 | ④ | `flow_3node` | SVG 路径生长 2–4 节点横向机制流 | 业务转化漏斗、三步核心链路、输入到输出 |
@@ -149,7 +162,7 @@ python3 scripts/build_video.py \
 | ㉗ | `arc_gauge_audit` | 240° 双圆弧反差表盘 / 极速核验清单 / `threshold_tripwire` 红线熔断 | 读宽写严反差 (`88% vs 15%`)、低于及格线自动退货 |
 | ㉘ | `idle_waste_vs_event_wake` | 周期轮询空转损耗条 vs 休眠零消耗事件秒醒 | Cron 轮询烧钱 vs Webhook/事件驱动按需唤醒 |
 | ㉙ | `binary_decision_tree` | 顶部设问 ➔ 正交二分法决策树与代价提示条 | 什么时候选 A 什么时候选 B 的一刀切判断标准 |
-| ㉚ | `spotlight_window_tour` | 暗色实录窗 + `blurZones[]` 降噪 + `focusSequence` 多拍推镜 / `treeItems` | 网页/App 局部细节推镜取证、目录树逐级定位 |
+| ㉚ | `spotlight_window_tour` | 暗色实录窗 / `full_bleed_evidence` 满屏推镜 / `dual_phone_compare` 双真机对照 | 网页/App 满屏实盘取证、双竖屏真机 UI 对比、目录树定位 |
 | ㉛ | `vignette_metaphor_stage` | 径向暗角羽化隐喻剧场 或 双栏矢量对照台 | 具象视觉比喻金句锚点 (如本机过载 vs 云端安稳) |
 | ㉜ | `surface_vs_background_iceberg` | 表象极简 3 步 ➔ 水下展开庞大自动机制冰山 | 表面一键傻瓜操作、底层默默跑完整套脏活 |
 | ㉝ | `git_branch_merge_graph` | 主干保护锁 · 分支分叉 · 栅栏校验合并图 | Git 分支隔离开发、PR 门禁拦截与无损合入主线 |

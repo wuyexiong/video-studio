@@ -122,6 +122,7 @@ const DeepModuleFields = {
 export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
   chapter_card: z.object({
     ...UniversalHeaderFields,
+    mode: z.enum(['default', 'flash_stamp']).optional(),
     eyebrow: z.string().optional(),
     headline: z.string().optional(),
     subheadline: z.string().optional(),
@@ -627,9 +628,20 @@ export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
 
   spotlight_window_tour: z.object({
     ...UniversalHeaderFields,
+    mode: z.enum(['default', 'full_bleed_evidence', 'dual_phone_compare']).optional(),
+    fullBleed: z.boolean().optional(),
+    objectFit: z.enum(['cover', 'contain']).optional(),
     windowTitle: z.string().optional(),
     videoFile: z.string().optional(),
     imageFile: z.string().optional(),
+    secondaryImageFile: z.string().optional(),
+    leftLabel: z.string().optional(),
+    rightLabel: z.string().optional(),
+    leftTag: z.string().optional(),
+    rightTag: z.string().optional(),
+    leftTone: ToneSchema.optional(),
+    rightTone: ToneSchema.optional(),
+    vsLabel: z.string().optional(),
     heroText: z.string().optional(),
     subText: z.string().optional(),
     blurZones: z.array(BoxPctSchema).optional(),

@@ -25,7 +25,7 @@ from .hyperframes_manager import discover_hyperframes_subdirs
 from .studio_daemon import resolve_preview_key
 
 
-MEDIA_FIELD_KEYS = ("imageFile", "videoFile", "avatarFile")
+MEDIA_FIELD_KEYS = ("imageFile", "secondaryImageFile", "videoFile", "avatarFile")
 ALLOWED_ASSET_EXTS = {
     ".png",
     ".jpg",

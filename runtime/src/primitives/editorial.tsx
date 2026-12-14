@@ -18,6 +18,133 @@ export const PrimitiveChapterCard: React.FC<{ scene: StudioScene }> = ({ scene }
   const t2 = spring({ frame: frame - getBeatFrame(scene, 1, fps, 0.35), fps, config: SPRING_SNAPPY });
   const pEnter = spring({ frame: frame - getBeatFrame(scene, Math.min(2, scene.clauses.length - 1), fps, 0.55), fps, config: SPRING_SNAPPY });
 
+  if (d.mode === 'flash_stamp') {
+    const stampPal = tonePalette(d.tone || 'amber');
+    const slam = settle(spring({ frame, fps, config: { damping: 18, stiffness: 280, mass: 0.65 } }));
+    const barW = interpolate(frame, [2, 16], [0, 100], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+      easing: Easing.out(Easing.cubic),
+    });
+    const chapterNumMatch = String(d.eyebrow || '').match(/\b(\d{1,2})\b/);
+    const watermarkNum = chapterNumMatch ? chapterNumMatch[1].padStart(2, '0') : '';
+    return (
+      <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center', padding: '0 140px' }}>
+        {watermarkNum && (
+          <div
+            style={{
+              position: 'absolute',
+              fontFamily: TOKENS.fontMono,
+              fontSize: 340,
+              fontWeight: 900,
+              color: stampPal.fg,
+              opacity: 0.065 * slam,
+              letterSpacing: '-0.06em',
+              userSelect: 'none',
+              transform: `scale(${interpolate(slam, [0, 1], [1.14, 1]).toFixed(4)})`,
+            }}
+          >
+            {watermarkNum}
+          </div>
+        )}
+        <div
+          style={{
+            position: 'relative',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 18,
+            maxWidth: 1380,
+            opacity: slam,
+            transform: `scale(${interpolate(slam, [0, 1], [0.92, 1]).toFixed(4)}) translateY(-10px)`,
+          }}
+        >
+          {d.eyebrow && (
+            <div
+              style={{
+                padding: '7px 22px',
+                borderRadius: 999,
+                background: stampPal.bg,
+                border: `1.5px solid ${stampPal.border}`,
+                fontFamily: TOKENS.fontMono,
+                fontSize: 20,
+                fontWeight: 800,
+                color: stampPal.fg,
+                letterSpacing: '0.08em',
+              }}
+            >
+              {d.eyebrow}
+            </div>
+          )}
+          <div
+            style={{
+              fontSize: 82,
+              fontWeight: 900,
+              color: TOKENS.ink,
+              lineHeight: 1.12,
+              letterSpacing: '-0.025em',
+              textAlign: 'center',
+            }}
+          >
+            {d.headline || scene.clauses[0]?.displayText || ''}
+          </div>
+          <div
+            style={{
+              width: 320,
+              height: 6,
+              borderRadius: 999,
+              background: 'rgba(255,255,255,0.08)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${barW.toFixed(2)}%`,
+                height: '100%',
+                background: stampPal.fg,
+                borderRadius: 999,
+              }}
+            />
+          </div>
+          {d.subheadline && (
+            <div
+              style={{
+                fontSize: 32,
+                fontWeight: 700,
+                color: TOKENS.inkSecondary,
+                textAlign: 'center',
+                marginTop: 4,
+              }}
+            >
+              {d.subheadline}
+            </div>
+          )}
+          {pills.length > 0 && (
+            <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', justifyContent: 'center', marginTop: 6 }}>
+              {pills.map((p, i) => (
+                <span
+                  key={i}
+                  style={{
+                    padding: '7px 18px',
+                    borderRadius: 999,
+                    background: TOKENS.card,
+                    border: `1px solid ${i === 0 ? stampPal.border : TOKENS.border}`,
+                    color: i === 0 ? stampPal.fg : TOKENS.ink,
+                    fontFamily: TOKENS.fontMono,
+                    fontSize: 19,
+                    fontWeight: 700,
+                  }}
+                >
+                  {p}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
   if (d.heroUnderlineMode) {
     const heroPal = tonePalette(d.tone || 'amber');
     const targetPct = Number(d.underlineWidthPct ?? 76);

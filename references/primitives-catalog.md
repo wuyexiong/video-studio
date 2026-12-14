@@ -6,11 +6,12 @@
 
 Never place the same `primitive` back-to-back! Alternate across these 40 primitives:
 
-### ① `chapter_card` — 全屏琥珀竖线呼吸转场 / 核心结论卡（支持 `heroUnderlineMode` 开场大字下划线模式）
-Best for: Chapter openings (every 45–60s), thesis statements, final summary takeaways (`85%` whitespace), or hero keyword cold opens (`heroUnderlineMode: true`, optional `underlineWidthPct`: default `76`).
+### ① `chapter_card` — 全屏琥珀竖线呼吸转场 / 核心结论卡（支持 `heroUnderlineMode` 与 `mode: "flash_stamp"` 极速章节印章）
+Best for: Chapter openings, thesis statements, final summary takeaways (`85%` whitespace), hero keyword cold opens (`heroUnderlineMode: true`), or crisp `1.5–3.5s` YouTube documentary chapter wipes (`"mode": "flash_stamp"` with giant subtle chapter watermark + kinetic amber slash bar).
 ```json
 "primitive": "chapter_card",
 "data": {
+  "mode": "default",
   "eyebrow": "CHAPTER 02 · ARCHITECTURE",
   "headline": "砍掉桌面玩具",
   "subheadline": "专注审批止痛药",
@@ -18,6 +19,7 @@ Best for: Chapter openings (every 45–60s), thesis statements, final summary ta
   "pills": ["工期 14 天", "毛利 92.3%"]
 }
 ```
+When `"mode": "flash_stamp"`: renders a punchy centered documentary chapter stamp with a faint giant chapter number watermark and animated horizontal accent bar — ideal for 1-clause `2–3s` chapter cuts.
 When `heroUnderlineMode: true`: renders giant centered monospace `headline` (e.g. `"grill-me"`) with a centered symmetric 10px amber underline bar growing smoothly from `0%` to `underlineWidthPct` (`76%` default), `subheadline` on clause 2, and `pills` on clause 3.
 
 ### ② `persona_quote` — 人物圆头像 + 身份胶囊 + 原话金句卡
@@ -528,26 +530,31 @@ Best for: "When to use A vs. When to use B" decision frameworks (Monolith vs Mic
 }
 ```
 
-### ㉚ `spotlight_window_tour` — 暗色实录窗 + `blurZones[]` 毛玻璃降噪 + 围绕 `focusBox` 中心推镜 + 可选侧边取证卡
-Best for: Real app/website screenshots or `.mp4` clips where distracting sidebars/tables are blurred, `#FE8A00` frames and zooms precisely into the `focusBox` center, and an optional non-overlapping right-side `callout` card presents forensic metrics.
+### ㉚ `spotlight_window_tour` — 暗色实录窗 / `full_bleed_evidence` 满屏推镜 / `dual_phone_compare` 双真机对照
+Best for: Real app/website screenshots or `.mp4` clips where distracting sidebars/tables are blurred, `#FE8A00` frames and zooms precisely into `focusBox` / `focusSequence`, with optional non-overlapping `callout` card.
+- **`mode: "default"`**: macOS dark framed window + side callout card.
+- **`mode: "full_bleed_evidence"`** (or `fullBleed: true`, optional `objectFit: "cover" | "contain"`): Edge-to-edge `1920×1080` documentary canvas with subtle radial vignette, frosted `blurZones[]`, smooth Ken Burns zoom across `focusSequence[]`, smart edge-safe pill tags, and floating translucent right-side `callout` card.
+- **`mode: "dual_phone_compare"`**: Side-by-side matte obsidian portrait smartphone bezels (`imageFile` left vs `secondaryImageFile` right) with `leftLabel`/`rightLabel`, `leftTag`/`rightTag`, `leftTone`/`rightTone`, `vsLabel`, and `clauseFocus` (`-1` overview / `0` left / `1` right) spotlighting.
 ```json
 "primitive": "spotlight_window_tour",
 "data": {
-  "windowTitle": "dashboard.stripe.com/billing",
+  "mode": "full_bleed_evidence",
   "imageFile": "./assets/billing_screen.png",
   "blurZones": [
-    { "xPct": 0, "yPct": 0, "wPct": 22, "hPct": 100 },
-    { "xPct": 25, "yPct": 58, "wPct": 75, "hPct": 42 }
+    { "xPct": 0, "yPct": 0, "wPct": 18, "hPct": 100 },
+    { "xPct": 82, "yPct": 0, "wPct": 18, "hPct": 100 }
   ],
-  "focusBox": { "xPct": 26, "yPct": 18, "wPct": 52, "hPct": 36 },
-  "zoomScale": 1.16,
+  "focusSequence": [
+    { "xPct": 18, "yPct": 4, "wPct": 64, "hPct": 44, "zoomScale": 1.12, "tag": "Headline", "stepClause": 0 },
+    { "xPct": 18, "yPct": 50, "wPct": 64, "hPct": 46, "zoomScale": 1.16, "tag": "Cliff Drop", "stepClause": 2 }
+  ],
   "footnote": "Stripe Billing · Live Dashboard",
   "callout": {
     "tone": "emerald",
-    "badge": "✓ 留存引擎",
-    "title": "自动重试挽回失败扣款",
+    "badge": "RETENTION",
+    "title": "Smart Dunning Recovery",
     "bigMetric": "114.2%",
-    "note": "净收入留存率 (NDR) · 零代码税务合规"
+    "note": "Net dollar retention"
   }
 }
 ```

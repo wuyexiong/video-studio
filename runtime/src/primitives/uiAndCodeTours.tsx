@@ -1,20 +1,12 @@
 import React from 'react';
-import { AbsoluteFill, Easing, Img, OffthreadVideo, Video, getRemotionEnvironment, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Easing, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, tonePalette } from '../theme/tokens';
 import { isStudioVectorIconKey, StudioVectorIcon } from '../core/icons';
 import { FocusTarget, formatRollingMetric, getSmoothClauseValue, getBeatFrame, getActiveClauseIdx, resolveFocusedTarget, safeStaticSrc } from '../core/motion';
+import { PreviewSafeVideo } from '../core/PreviewSafeVideo';
 import type { StudioScene } from '../core/types';
 import { FocusHudBlurHandoffMode, SkillEditorLintCleanupMode } from './extendedModes';
-
-const PreviewSafeVideo: React.FC<{ src: string; objectFit: 'contain' | 'cover'; background?: string }> = ({
-  src,
-  objectFit,
-  background,
-}) => {
-  const isRendering = typeof getRemotionEnvironment === 'function' ? Boolean(getRemotionEnvironment()?.isRendering) : true;
-  const style: React.CSSProperties = { width: '100%', height: '100%', objectFit, ...(background ? { background } : {}) };
-  return isRendering ? <OffthreadVideo src={src} muted style={style} /> : <Video src={src} muted style={style} />;
-};
+import { SpotlightDualPhoneCompare, SpotlightFullBleedEvidence } from './spotlightExtendedModes';
 
 // 6. focus_hud_demo — Warm Matte Editorial (#323232) Backdrop Blur + Universal Interactive Action Card
 export const PrimitiveFocusHudDemo: React.FC<{ scene: StudioScene }> = ({ scene }) => {
@@ -1366,6 +1358,18 @@ export const PrimitiveSpotlightWindowTour: React.FC<{ scene: StudioScene }> = ({
   const nudgeY = scaledTop < 2.5 ? 2.5 - scaledTop : scaledBottom > 97.5 ? 97.5 - scaledBottom : 0;
 
   const pills: string[] = Array.isArray(d.pills) ? d.pills : [];
+
+  if (d.mode === 'full_bleed_evidence' || d.fullBleed === true) {
+    return (
+      <SpotlightFullBleedEvidence
+        {...{ scene, enterP, focusP, sideP, activeClause, focusBox, focusSeqLen: focusSeq.length, inlineTag, blurZones, curScale, originX, originY, nudgeX, nudgeY }}
+      />
+    );
+  }
+  if (d.mode === 'dual_phone_compare') {
+    return <SpotlightDualPhoneCompare scene={scene} enterP={enterP} activeClause={activeClause} />;
+  }
+
   const winWidth = callout ? 1080 : 1280;
   const winHeight = callout ? 590 : 640;
 

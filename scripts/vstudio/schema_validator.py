@@ -48,7 +48,7 @@ _DEEP_MODULE_KEYS = {
 }
 
 PRIMITIVE_SPECIFIC_KEYS: dict[str, set[str]] = {
-    "chapter_card": {"eyebrow", "headline", "subheadline", "tone", "pills", "heroUnderlineMode", "underlineWidthPct"},
+    "chapter_card": {"mode", "eyebrow", "headline", "subheadline", "tone", "pills", "heroUnderlineMode", "underlineWidthPct"},
     "persona_quote": {"name", "avatarMonogram", "avatarFile", "role", "badges", "quote", "source"},
     "dot_matrix_stat": {
         "gridCaption",
@@ -258,9 +258,20 @@ PRIMITIVE_SPECIFIC_KEYS: dict[str, set[str]] = {
         "footerWarning",
     },
     "spotlight_window_tour": {
+        "mode",
+        "fullBleed",
+        "objectFit",
         "windowTitle",
         "videoFile",
         "imageFile",
+        "secondaryImageFile",
+        "leftLabel",
+        "rightLabel",
+        "leftTag",
+        "rightTag",
+        "leftTone",
+        "rightTone",
+        "vsLabel",
         "heroText",
         "subText",
         "blurZones",
@@ -376,8 +387,10 @@ PRIMITIVE_ALLOWED_KEYS: dict[str, set[str]] = {
 }
 
 PRIMITIVE_ALLOWED_MODES: dict[str, set[str]] = {
+    "chapter_card": {"default", "flash_stamp"},
     "focus_hud_demo": {"default", "blur_handoff", "blur_strikethrough"},
     "live_web_showcase": {"default", "full_bleed"},
+    "spotlight_window_tour": {"default", "full_bleed_evidence", "dual_phone_compare"},
     "skill_editor_spotlight": {"default", "lint_cleanup"},
     "traffic_gate_box": {"default", "github_pr_checks", "checks_gate", "deep_module"},
     "pipeline_timeline_flow": {"default", "dual_track_race"},

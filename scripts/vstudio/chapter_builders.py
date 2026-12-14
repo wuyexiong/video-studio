@@ -12,7 +12,22 @@ from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields
 from .voice_registry import load_voice_registry
 from .text_norm import count_units, extract_clause_review_text, normalize_project_clauses, normalize_tts_text
 from .audio_guards import ensure_comma_pauses
-from .tts_synth import KINETIC_SFX_PRIMITIVES, PODCAST_MASTER_AF, _LazyTTSRuntime, _plan_scene_clause_groups, compute_semantic_pause_ms, make_warm_sfx, synth_and_align_clause, synth_and_align_group
+from .audio_fx import (
+    bgm_cache_fingerprint,
+    build_chapter_fx_hash_payload,
+    mix_chapter_audio_fx,
+    parse_sfx_cue,
+    resolve_pause_scale,
+)
+from .tts_synth import (
+    KINETIC_SFX_PRIMITIVES,
+    PODCAST_MASTER_AF,
+    _LazyTTSRuntime,
+    _plan_scene_clause_groups,
+    compute_semantic_pause_ms,
+    synth_and_align_clause,
+    synth_and_align_group,
+)
 
 
 _CLAUSE_MOOD_GAIN = {
@@ -41,6 +56,44 @@ def _resolve_clause_pause_override(cl: dict) -> int | None:
         return None
 
 
+def _compute_clause_gap_ms(
+    cl: dict,
+    tts_txt: str,
+    c_idx: int,
+    clauses_in: list[dict],
+    s_idx: int,
+    scenes_in: list[dict],
+    sc: dict,
+    ch: dict,
+    multi_chapter: bool,
+    speed: float,
+    p_scale: float,
+) -> int:
+    """Resolve explicit per-clause pause or compute semantic pause with pause_scale."""
+    cl_pause = _resolve_clause_pause_override(cl)
+    if cl_pause is not None:
+        return cl_pause
+    next_tts: str | None = None
+    if c_idx + 1 < len(clauses_in):
+        nxt = clauses_in[c_idx + 1]
+        next_tts = nxt.get("tts_text") or nxt["display_text"]
+    elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
+        nxt = scenes_in[s_idx + 1]["clauses"][0]
+        next_tts = nxt.get("tts_text") or nxt["display_text"]
+    is_sc_end = c_idx == len(clauses_in) - 1
+    return compute_semantic_pause_ms(
+        tts_txt=tts_txt,
+        next_tts_txt=next_tts,
+        is_scene_end=is_sc_end,
+        is_chapter_end=is_sc_end and (s_idx == len(scenes_in) - 1),
+        scene_pause_override=sc.get("pause_after_ms"),
+        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
+        multi_chapter=multi_chapter,
+        speed_factor=speed,
+        pause_scale=p_scale,
+    )
+
+
 def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: int = 30) -> np.ndarray:
     """Pad mono PCM float32 array to exact video-frame sample boundaries (and >= min_frames floor)."""
     samples_per_frame = max(1, sr // max(1, fps))
@@ -61,6 +114,7 @@ def build_chapters_clone_mode(
     fps: int = 30,
     voice_override: str | None = None,
     on_chapter_done=None,
+    proj_dir: Path | None = None,
 ) -> list[dict]:
     normalize_project_clauses(proj)
     reg = load_voice_registry()
@@ -74,27 +128,37 @@ def build_chapters_clone_mode(
     enable_group_tts = bool(proj.get("coherent_group_tts", True))
     enable_ambient_bed = bool(proj.get("ambient_bed", False))
     auto_mood_presets = bool(proj.get("auto_mood_presets", False))
+    bgm_cfg = proj.get("bgm")
+    bgm_fp = bgm_cache_fingerprint(bgm_cfg, proj_dir)
+    default_sfx_gain_db = float(proj["sfx_gain_db"]) if proj.get("sfx_gain_db") is not None else None
 
     for ch_idx, ch in enumerate(chapters_in):
         chunks = [np.zeros(int(0.10 * sr), dtype=np.float32)]
         cur = 0.10
         scenes_payload = []
         captions_payload = []
-        sfx_list = []
+        sfx_list: list[tuple[float, str, float | None, str]] = []
 
         scenes_in = [sc for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
         if not scenes_in:
             continue
         for s_idx, sc in enumerate(scenes_in):
             sc_start = cur
-            # Surgical Micro-SFX Law (~1.5-2.5/min max, zero per-clause pop spam!):
-            # Only trigger at chapter gateway or high-kinetic structural primitives / explicit sc["sfx"]
-            if sc.get("sfx") is True or (sc.get("sfx") is not False and (s_idx == 0 or sc.get("primitive") in KINETIC_SFX_PRIMITIVES)):
-                sfx_list.append((max(0.01, sc_start - 0.045), "warm_pop" if s_idx == 0 else "soft_transition"))
+            raw_sc_sfx = sc.get("sfx")
+            default_kind = "warm_pop" if s_idx == 0 else "soft_transition"
+            if raw_sc_sfx is None:
+                if s_idx == 0 or sc.get("primitive") in KINETIC_SFX_PRIMITIVES:
+                    sfx_list.append((max(0.01, sc_start - 0.045), default_kind, default_sfx_gain_db, "start"))
+            else:
+                parsed_sc_sfx = parse_sfx_cue(raw_sc_sfx, default_kind, default_sfx_gain_db)
+                if parsed_sc_sfx is not None:
+                    sk, sg, soff, salign = parsed_sc_sfx
+                    sfx_list.append((max(0.01, sc_start + soff), sk, sg, salign))
 
             sc_voice = voice_override or sc.get("voice") or ch.get("voice") or default_voice
             preset = sc.get("preset") or proj.get("default_preset")
             speed = float(sc.get("speed") or speed_default)
+            p_scale = resolve_pause_scale(proj, ch, sc)
             clauses_in = sc.get("clauses", [])
             clauses_out = []
 
@@ -163,36 +227,18 @@ def build_chapters_clone_mode(
                 cl_rev = extract_clause_review_text(cl)
                 if cl_rev:
                     c_obj["reviewText"] = cl_rev
+                if isinstance(cl, dict) and cl.get("sfx") is not None:
+                    parsed_cl_sfx = parse_sfx_cue(cl.get("sfx"), "click-soft", default_sfx_gain_db)
+                    if parsed_cl_sfx is not None:
+                        csk, csg, csoff, csalign = parsed_cl_sfx
+                        sfx_list.append((max(0.01, c_start + csoff), csk, csg, csalign))
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
 
                 cur += c_dur
-                # Determine next spoken clause text (for contrast-pivot pause expansion)
-                next_tts: str | None = None
-                if c_idx + 1 < len(clauses_in):
-                    next_cl = clauses_in[c_idx + 1]
-                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
-                elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
-                    next_cl = scenes_in[s_idx + 1]["clauses"][0]
-                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
-
-                is_sc_end = c_idx == len(clauses_in) - 1
-                is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
-                cl_pause = _resolve_clause_pause_override(cl)
-                if cl_pause is not None:
-                    gap_ms = cl_pause
-                else:
-                    gap_ms = compute_semantic_pause_ms(
-                        tts_txt=tts_txt,
-                        next_tts_txt=next_tts,
-                        is_scene_end=is_sc_end,
-                        is_chapter_end=is_ch_end,
-                        scene_pause_override=sc.get("pause_after_ms"),
-                        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
-                        multi_chapter=len(chapters_in) > 1,
-                        speed_factor=speed,
-                    )
-
+                gap_ms = _compute_clause_gap_ms(
+                    cl, tts_txt, c_idx, clauses_in, s_idx, scenes_in, sc, ch, len(chapters_in) > 1, speed, p_scale
+                )
                 chunks.append(np.zeros(int((gap_ms / 1000.0) * sr), dtype=np.float32))
                 cur += gap_ms / 1000.0
 
@@ -214,39 +260,15 @@ def build_chapters_clone_mode(
             fps=fps,
         )
 
-        ch_hash_payload = {
-            "v": "v10_comma_pause_lra55",
-            "fps": fps,
-            "speed_default": speed_default,
-            "ambient_bed": enable_ambient_bed,
-            "group_tts": enable_group_tts,
-            "chapter_tail_pause_ms": ch.get("chapter_tail_pause_ms"),
-            "scenes": [
-                {
-                    "id": s_out["id"],
-                    "primitive": s_in.get("primitive"),
-                    "sfx": s_in.get("sfx"),
-                    "preset": s_in.get("preset") or proj.get("default_preset") or "chat",
-                    "speed": float(s_in.get("speed") or speed_default),
-                    "pause_after_ms": s_in.get("pause_after_ms"),
-                    "clauses": [
-                        (
-                            c.get("voice", default_voice),
-                            reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("gpt_weights", ""),
-                            reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("sovits_weights", ""),
-                            tuple(reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("aux_ref_audio_paths", [])),
-                            c.get("preset", "chat"),
-                            c["ttsText"],
-                            c["start"],
-                            c["end"],
-                            _resolve_clause_pause_override(cl_raw),
-                        )
-                        for c, cl_raw in zip(s_out["clauses"], s_in.get("clauses", []))
-                    ],
-                }
-                for s_out, s_in in zip(scenes_payload, scenes_in)
-            ],
-        }
+        ch_start_sec_est = round(total_samples_acc / float(sr), 3)
+        ch_hash_payload = build_chapter_fx_hash_payload(
+            proj=proj, ch=ch, scenes_in=scenes_in, scenes_payload=scenes_payload,
+            reg=reg, default_voice=default_voice, fps=fps, speed_default=speed_default,
+            enable_ambient_bed=enable_ambient_bed, enable_group_tts=enable_group_tts,
+            bgm_fp=bgm_fp, ch_start_sec_est=ch_start_sec_est,
+            default_sfx_gain_db=default_sfx_gain_db, proj_dir=proj_dir,
+            resolve_clause_pause_fn=_resolve_clause_pause_override,
+        )
         ch_hash = sha256_str(json.dumps(ch_hash_payload, ensure_ascii=False, sort_keys=True))
         ch_wav = cache_dir / f"chap_{ch_idx + 1:02d}_{ch_hash}.wav"
         if not ch_wav.exists():
@@ -265,22 +287,13 @@ def build_chapters_clone_mode(
                 tmp_norm.unlink(missing_ok=True)
 
             norm_v = _pad_audio_to_video_frames(norm_v, sr=sr, fps=fps)
-            n_len = len(norm_v)
-            mix = norm_v.copy()
-            if enable_ambient_bed:
-                t_ax = np.arange(n_len, dtype=np.float32) / sr
-                bed = 0.002 * np.sin(2 * np.pi * 110.0 * t_ax)
-                fn = min(int(0.45 * sr), n_len // 4)
-                bed[:fn] *= np.linspace(0, 1, fn)
-                bed[-fn:] *= np.linspace(1, 0, fn)
-                mix = mix + bed
-            for st, sk in sfx_list:
-                sfx = make_warm_sfx(sk, sr=sr)
-                i0 = int(st * sr)
-                i1 = min(n_len, i0 + len(sfx))
-                if i1 > i0:
-                    mix[i0:i1] += sfx[: i1 - i0]
-            sf.write(str(ch_wav), np.clip(mix, -0.92, 0.92), sr, subtype="PCM_16")
+            mix = mix_chapter_audio_fx(
+                norm_v=norm_v, sfx_list=sfx_list, bgm_cfg=bgm_cfg,
+                enable_ambient_bed=enable_ambient_bed, chapter_start_sec=ch_start_sec_est,
+                scenes_payload=scenes_payload, sr=sr, proj_dir=proj_dir,
+                is_first_chapter=(ch_idx == 0), is_last_chapter=(ch_idx == len(chapters_in) - 1),
+            )
+            sf.write(str(ch_wav), mix, sr, subtype="PCM_16")
 
         real_info = sf.info(str(ch_wav))
         ch_start_offset = round(total_samples_acc / float(real_info.samplerate), 3)
@@ -741,6 +754,7 @@ def build_chapters_dry_preview_mode(
             sc_voice = sc.get("voice") or ch.get("voice") or default_voice
             preset = sc.get("preset") or proj.get("default_preset", "mix")
             speed = float(sc.get("speed") or speed_default)
+            p_scale = resolve_pause_scale(proj, ch, sc)
             est_cpm = max(180.0, 345.0 * (speed / 1.08))
             clauses_in = sc.get("clauses", [])
             clauses_out = []
@@ -783,31 +797,9 @@ def build_chapters_dry_preview_mode(
                 clauses_out.append(c_obj)
                 captions_payload.append(c_obj)
                 cur += c_dur
-
-                next_tts: str | None = None
-                if c_idx + 1 < len(clauses_in):
-                    next_cl = clauses_in[c_idx + 1]
-                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
-                elif s_idx + 1 < len(scenes_in) and scenes_in[s_idx + 1].get("clauses"):
-                    next_cl = scenes_in[s_idx + 1]["clauses"][0]
-                    next_tts = next_cl.get("tts_text") or next_cl["display_text"]
-
-                is_sc_end = c_idx == len(clauses_in) - 1
-                is_ch_end = is_sc_end and (s_idx == len(scenes_in) - 1)
-                cl_pause = _resolve_clause_pause_override(cl)
-                if cl_pause is not None:
-                    gap_ms = cl_pause
-                else:
-                    gap_ms = compute_semantic_pause_ms(
-                        tts_txt=tts_txt,
-                        next_tts_txt=next_tts,
-                        is_scene_end=is_sc_end,
-                        is_chapter_end=is_ch_end,
-                        scene_pause_override=sc.get("pause_after_ms"),
-                        chapter_tail_override=ch.get("chapter_tail_pause_ms"),
-                        multi_chapter=len(chapters_in) > 1,
-                        speed_factor=speed,
-                    )
+                gap_ms = _compute_clause_gap_ms(
+                    cl, tts_txt, c_idx, clauses_in, s_idx, scenes_in, sc, ch, len(chapters_in) > 1, speed, p_scale
+                )
                 cur += gap_ms / 1000.0
 
             sc_end = round(max(sc_start + 0.5, cur), 3)

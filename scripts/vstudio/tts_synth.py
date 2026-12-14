@@ -121,24 +121,29 @@ def compute_semantic_pause_ms(
     chapter_tail_override: int | None = None,
     multi_chapter: bool = True,
     speed_factor: float = 1.0,
+    pause_scale: float = 1.0,
 ) -> int:
     """
-    Speed-Aware 3-Tier Semantic Breath & Suspense Pause Engine:
-    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV and scales
-      silences inversely with speed_factor (>1.0) to prevent dead-air voids on brisk cuts.
+    Speed- & Pause-Scale-Aware 3-Tier Semantic Breath & Suspense Pause Engine:
+    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV.
+    - `pause_scale` (0.25..2.0, default 1.0) compresses or expands inter-clause dead air
+      independently of `speed_factor` (e.g., keep English narration at 1.0x for clarity/study
+      while setting pause_scale=0.55 for snappy YouTube pacing).
     """
     s = tts_txt.strip()
     jitter = (int(sha256_str(s)[:4], 16) % 31) - 15  # deterministic +-15ms human micro-variance
     spd = max(0.85, float(speed_factor or 1.0))
-    scale = (1.0 / (spd ** 1.15)) if spd > 1.01 else 1.0
+    speed_scale = (1.0 / (spd ** 1.15)) if spd > 1.01 else 1.0
+    p_scale = max(0.25, min(2.0, float(pause_scale if pause_scale is not None else 1.0)))
+    scale = speed_scale * p_scale
 
-    def _s(base_ms: int, floor_ms: int) -> int:
-        return max(int(round(floor_ms * scale)), int(round((base_ms + jitter) * scale)))
+    def _s(base_ms: int, floor_ms: int, hard_min_ms: int = 45) -> int:
+        return max(hard_min_ms, max(int(round(floor_ms * scale)), int(round((base_ms + jitter) * scale))))
 
     if is_chapter_end:
         if chapter_tail_override is not None:
-            return max(260, int(round(int(chapter_tail_override) * scale)))
-        return _s(540 if multi_chapter else 360, 320)
+            return max(180, int(round(int(chapter_tail_override) * scale)))
+        return _s(540 if multi_chapter else 360, 320, hard_min_ms=160)
 
     is_question = bool(
         re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s)
@@ -146,30 +151,32 @@ def compute_semantic_pause_ms(
     next_is_contrast = bool(
         next_tts_txt
         and re.match(
-            r"^\s*(但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來])",
+            r"^\s*(?:但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來]"
+            r"|(?:But|Yet|However|Except|Still|Instead|Even\s+wilder|The\s+catch|Here'?s\s+the\s+(?:catch|twist))\b)",
             next_tts_txt,
+            flags=re.IGNORECASE,
         )
     )
     ends_full_stop = s.endswith(("。", "！", "；", ".", "!", ";"))
 
     if is_scene_end:
         if scene_pause_override is not None:
-            return max(220, int(round(int(scene_pause_override) * scale)))
+            return max(120, int(round(int(scene_pause_override) * speed_scale)))
         if is_question:
-            return _s(585, 520)
+            return _s(585, 520, hard_min_ms=180)
         if next_is_contrast:
-            return _s(500, 420)
-        return _s(415, 340)
+            return _s(500, 420, hard_min_ms=160)
+        return _s(415, 340, hard_min_ms=140)
 
     # Intra-scene boundary between clauses
     if is_question:
-        return _s(555, 520)
+        return _s(555, 520, hard_min_ms=160)
     if ends_full_stop:
-        return _s(385, 320)
+        return _s(385, 320, hard_min_ms=100)
     if next_is_contrast:
-        return _s(285, 240)
+        return _s(285, 240, hard_min_ms=85)
     # Continuation comma / short breath
-    return max(int(round(105 * scale)), int(round((145 + (jitter // 2)) * scale)))
+    return max(45, max(int(round(105 * scale)), int(round((145 + (jitter // 2)) * scale))))
 
 
 def _bilingual_preset_guard(preset: str | None, text: str, vcfg: dict | None = None) -> str | None:
@@ -769,19 +776,7 @@ def synth_and_align_group(
         return None
 
 
-def make_warm_sfx(kind: str, sr: int = 48000) -> np.ndarray:
-    if kind == "warm_pop":
-        dur = 0.055
-        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
-        freq = np.linspace(310, 140, len(t))
-        env = np.exp(-t * 62.0) * np.sin(np.pi * np.minimum(1.0, t / 0.006) * 0.5)
-        return (np.sin(2 * np.pi * np.cumsum(freq) / sr) * env * 0.080).astype(np.float32)
-    else:
-        dur = 0.13
-        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
-        noise = np.random.default_rng(42).normal(0, 1, len(t))
-        sos = signal.butter(3, [220, 1100], btype="bandpass", fs=sr, output="sos")
-        return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.7) * 0.050).astype(np.float32)
+from .audio_fx import make_warm_sfx, render_ducked_bgm_track, resolve_bgm_file, resolve_sfx_file  # noqa: F401
 
 
 class _LazyTTSRuntime:

@@ -277,7 +277,7 @@ def stage_scene_media_files(
         d = sc.get("data")
         if not isinstance(d, dict):
             continue
-        for field in ("videoFile", "avatarFile", "imageFile"):
+        for field in ("videoFile", "avatarFile", "imageFile", "secondaryImageFile"):
             raw_ref = d.get(field)
             if not raw_ref or not isinstance(raw_ref, str):
                 continue
@@ -562,6 +562,7 @@ def main():
                 fps=fps,
                 voice_override=args.voice,
                 on_chapter_done=capture_scheduler.on_chapter_ready,
+                proj_dir=proj_dir,
             )
 
         scene_dur_map = {

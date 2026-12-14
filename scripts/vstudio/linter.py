@@ -152,6 +152,7 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
     IGNORE_KEYS = {
         "videoFile",
         "imageFile",
+        "secondaryImageFile",
         "avatarFile",
         "placeholderLabel",
         "filePath",

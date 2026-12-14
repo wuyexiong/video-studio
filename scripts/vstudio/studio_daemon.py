@@ -327,7 +327,7 @@ def stage_preview_bundle(
         staged_scenes = json.loads(json.dumps(ch["scenes"]))
         for sc in staged_scenes:
             d = sc.get("data", {})
-            for field in ("videoFile", "avatarFile", "imageFile"):
+            for field in ("videoFile", "avatarFile", "imageFile", "secondaryImageFile"):
                 raw_ref = d.get(field)
                 if not raw_ref:
                     continue

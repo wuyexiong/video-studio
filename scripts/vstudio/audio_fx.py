@@ -1,0 +1,442 @@
+"""Curated SFX library resolution, continuous voice-ducked BGM mixing, and pause_scale helpers."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+import numpy as np
+from scipy import signal
+
+from .config import FFMPEG
+
+
+_SFX_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
+
+
+def resolve_pause_scale(proj: dict, ch: dict | None = None, sc: dict | None = None) -> float:
+    raw = None
+    if isinstance(sc, dict) and sc.get("pause_scale") is not None:
+        raw = sc.get("pause_scale")
+    elif isinstance(ch, dict) and ch.get("pause_scale") is not None:
+        raw = ch.get("pause_scale")
+    elif isinstance(proj, dict) and proj.get("pause_scale") is not None:
+        raw = proj.get("pause_scale")
+    if raw is None or isinstance(raw, bool):
+        return 1.0
+    try:
+        return max(0.25, min(2.0, float(raw)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def parse_sfx_cue(
+    raw_sfx,
+    default_kind: str,
+    default_gain_db: float | None = None,
+) -> tuple[str, float | None, float, str] | None:
+    """Parse bool | str | dict SFX spec into (kind, gain_db, offset_sec, align)."""
+    if raw_sfx is False or raw_sfx is None:
+        return None
+    if raw_sfx is True:
+        return (default_kind, default_gain_db, -0.045, "start")
+    if isinstance(raw_sfx, str):
+        name = raw_sfx.strip()
+        if not name or name.lower() in ("none", "off", "false", "mute", "silent"):
+            return None
+        align = "end" if name.lower() in ("riser", "whoosh-cinematic") else "start"
+        offset = 0.0 if align == "end" else -0.045
+        return (name, default_gain_db, offset, align)
+    if isinstance(raw_sfx, dict):
+        name = str(raw_sfx.get("name") or raw_sfx.get("file") or default_kind).strip()
+        if not name or name.lower() in ("none", "off", "false", "mute", "silent"):
+            return None
+        gain_raw = raw_sfx.get("gain_db", default_gain_db)
+        gain_db = float(gain_raw) if gain_raw is not None else default_gain_db
+        align = str(raw_sfx.get("align") or ("end" if name.lower() in ("riser", "whoosh-cinematic") else "start")).lower()
+        offset = float(raw_sfx.get("offset_sec", 0.0 if align == "end" else -0.045))
+        return (name, gain_db, offset, align)
+    return None
+
+
+def _sfx_library_dirs() -> list[Path]:
+    home = Path.home()
+    skill_root = Path(__file__).resolve().parents[2]
+    env_dir = (os.environ.get("VSTUDIO_SFX_DIR") or "").strip()
+    dirs: list[Path] = []
+    if env_dir:
+        dirs.append(Path(env_dir).expanduser())
+    dirs.extend([
+        home / "Movies" / "videoStudio" / "_shared_audio" / "sfx",
+        skill_root / "assets" / "sfx",
+        home / ".gemini" / "antigravity-cli" / "skills" / "media-use" / "audio" / "assets" / "sfx",
+        home / ".gemini" / "config" / "skills" / "media-use" / "audio" / "assets" / "sfx",
+    ])
+    return [d for d in dirs if d.is_dir()]
+
+
+def _bgm_library_dirs() -> list[Path]:
+    home = Path.home()
+    skill_root = Path(__file__).resolve().parents[2]
+    env_dir = (os.environ.get("VSTUDIO_BGM_DIR") or "").strip()
+    dirs: list[Path] = []
+    if env_dir:
+        dirs.append(Path(env_dir).expanduser())
+    dirs.extend([
+        home / "Movies" / "videoStudio" / "_shared_audio" / "bgm",
+        skill_root / "assets" / "bgm",
+    ])
+    return [d for d in dirs if d.is_dir()]
+
+
+def _decode_audio_mono_f32(
+    path: Path,
+    sr: int = 48000,
+    start_sec: float | None = None,
+    duration_sec: float | None = None,
+    loop: bool = False,
+) -> np.ndarray:
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
+    if loop:
+        cmd.extend(["-stream_loop", "-1"])
+    if start_sec is not None and start_sec > 0.0:
+        cmd.extend(["-ss", f"{start_sec:.3f}"])
+    cmd.extend(["-i", str(path)])
+    if duration_sec is not None and duration_sec > 0.0:
+        cmd.extend(["-t", f"{duration_sec:.3f}"])
+    cmd.extend(["-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1"])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    if not proc.stdout:
+        return np.zeros(0, dtype=np.float32)
+    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+def resolve_sfx_file(name_or_path: str, proj_dir: Path | None = None) -> Path | None:
+    raw = str(name_or_path or "").strip()
+    if not raw or raw in ("warm_pop", "soft_transition"):
+        return None
+    cand_p = Path(raw).expanduser()
+    if cand_p.is_absolute() and cand_p.is_file():
+        return cand_p.resolve()
+    if proj_dir is not None:
+        rel_p = (proj_dir / raw).resolve()
+        if rel_p.is_file() and rel_p.is_relative_to(proj_dir.resolve()):
+            return rel_p
+    slug = re.sub(r"[^a-z0-9._-]+", "-", raw.lower()).strip("-")
+    stem = Path(slug).stem if Path(slug).suffix in (".mp3", ".wav", ".m4a", ".ogg", ".flac") else slug
+    search_dirs: list[Path] = []
+    if proj_dir is not None:
+        for sub in (proj_dir / "assets" / "sfx", proj_dir / "assets" / "shared" / "sfx"):
+            if sub.is_dir():
+                search_dirs.append(sub)
+    search_dirs.extend(_sfx_library_dirs())
+    for d in search_dirs:
+        for ext in ("", ".mp3", ".wav", ".m4a", ".ogg"):
+            p = d / (slug if ext == "" else f"{stem}{ext}")
+            if p.is_file():
+                return p.resolve()
+    return None
+
+
+def resolve_bgm_file(raw_ref: str, proj_dir: Path | None = None) -> Path | None:
+    raw = str(raw_ref or "").strip()
+    if not raw:
+        return None
+    cand_p = Path(raw).expanduser()
+    if cand_p.is_absolute() and cand_p.is_file():
+        return cand_p.resolve()
+    if proj_dir is not None:
+        rel_p = (proj_dir / raw).resolve()
+        if rel_p.is_file() and rel_p.is_relative_to(proj_dir.resolve()):
+            return rel_p
+    search_dirs: list[Path] = []
+    if proj_dir is not None:
+        for sub in (proj_dir / "assets" / "bgm", proj_dir / "assets" / "shared" / "bgm"):
+            if sub.is_dir():
+                search_dirs.append(sub)
+    search_dirs.extend(_bgm_library_dirs())
+    for d in search_dirs:
+        p = d / raw
+        if p.is_file():
+            return p.resolve()
+        for ext in (".mp3", ".wav", ".m4a", ".ogg"):
+            p2 = d / f"{Path(raw).stem}{ext}"
+            if p2.is_file():
+                return p2.resolve()
+    return None
+
+
+def bgm_cache_fingerprint(bgm_cfg, proj_dir: Path | None) -> dict | None:
+    if not bgm_cfg:
+        return None
+    cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (dict(bgm_cfg) if isinstance(bgm_cfg, dict) else None)
+    if not cfg or cfg.get("enabled") is False:
+        return None
+    resolved = resolve_bgm_file(str(cfg.get("file") or ""), proj_dir=proj_dir)
+    if resolved and resolved.is_file():
+        st = resolved.stat()
+        cfg["_resolved"] = f"{resolved}|{st.st_size}|{st.st_mtime_ns}"
+    else:
+        cfg["_resolved"] = None
+    return cfg
+
+
+def make_warm_sfx(
+    kind: str,
+    sr: int = 48000,
+    proj_dir: Path | None = None,
+    gain_db: float | None = None,
+) -> np.ndarray:
+    sfx_path = resolve_sfx_file(kind, proj_dir=proj_dir)
+    if sfx_path is not None:
+        cache_key = (str(sfx_path), sr)
+        base = _SFX_PCM_CACHE.get(cache_key)
+        if base is None:
+            try:
+                raw_pcm = _decode_audio_mono_f32(sfx_path, sr=sr)
+                peak = float(np.max(np.abs(raw_pcm))) if len(raw_pcm) else 0.0
+                if peak > 1e-6:
+                    raw_pcm = (raw_pcm / peak).astype(np.float32)
+                fade = min(int(0.008 * sr), len(raw_pcm) // 4)
+                if fade > 1:
+                    raw_pcm[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                    raw_pcm[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+                base = raw_pcm
+                _SFX_PCM_CACHE[cache_key] = base
+            except Exception as exc:
+                print(f"[SFX Warn] Failed decoding {sfx_path.name} ({exc}); falling back to synthetic cue.")
+                base = None
+        if base is not None and len(base) > 0:
+            db = -16.0 if gain_db is None else float(gain_db)
+            lin = float(10.0 ** (max(-42.0, min(0.0, db)) / 20.0))
+            return (base * lin).astype(np.float32)
+
+    if kind == "warm_pop":
+        dur = 0.055
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        freq = np.linspace(310, 140, len(t))
+        env = np.exp(-t * 62.0) * np.sin(np.pi * np.minimum(1.0, t / 0.006) * 0.5)
+        return (np.sin(2 * np.pi * np.cumsum(freq) / sr) * env * 0.080).astype(np.float32)
+    dur = 0.13
+    t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+    noise = np.random.default_rng(42).normal(0, 1, len(t))
+    sos = signal.butter(3, [220, 1100], btype="bandpass", fs=sr, output="sos")
+    return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.7) * 0.050).astype(np.float32)
+
+
+def render_ducked_bgm_track(
+    voice_mono: np.ndarray,
+    bgm_cfg: dict | str | None,
+    chapter_start_sec: float,
+    scenes_payload: list[dict],
+    sr: int = 48000,
+    proj_dir: Path | None = None,
+    is_first_chapter: bool = False,
+    is_last_chapter: bool = False,
+) -> np.ndarray | None:
+    """Decode continuous looped BGM slice aligned to chapter_start_sec with voice ducking & twist drops."""
+    if not bgm_cfg:
+        return None
+    cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (bgm_cfg if isinstance(bgm_cfg, dict) else None)
+    if not cfg or cfg.get("enabled") is False:
+        return None
+    bgm_file = resolve_bgm_file(str(cfg.get("file") or ""), proj_dir=proj_dir)
+    if bgm_file is None:
+        print(f"[BGM Warn] BGM file not found ({cfg.get('file')!r}); continuing without music bed.")
+        return None
+
+    n_len = len(voice_mono)
+    if n_len <= 0:
+        return None
+    dur_sec = (n_len / float(sr)) + 0.15
+    try:
+        bgm = _decode_audio_mono_f32(bgm_file, sr=sr, start_sec=max(0.0, float(chapter_start_sec)), duration_sec=dur_sec, loop=True)
+    except Exception as exc:
+        print(f"[BGM Warn] Failed decoding BGM {bgm_file.name} ({exc}); continuing without music bed.")
+        return None
+    if len(bgm) == 0:
+        return None
+    if len(bgm) < n_len:
+        bgm = np.tile(bgm, int(np.ceil(n_len / float(len(bgm)))))
+    bgm = bgm[:n_len].astype(np.float32)
+
+    rms = float(np.sqrt(np.mean(bgm * bgm))) + 1e-8
+    base_gain_db = float(cfg.get("gain_db", -28.0))
+    target_rms = float(10.0 ** (max(-48.0, min(-12.0, base_gain_db)) / 20.0))
+    bgm = np.clip(bgm * (target_rms / rms), -0.35, 0.35).astype(np.float32)
+
+    duck_db = float(cfg.get("duck_db", -7.0))
+    if duck_db < -0.1:
+        hop = max(1, int(0.020 * sr))
+        n_blocks = int(np.ceil(n_len / float(hop)))
+        padded_v = np.pad(voice_mono, (0, n_blocks * hop - n_len))
+        block_rms = np.sqrt(np.mean(padded_v.reshape(n_blocks, hop) ** 2, axis=1))
+        active = np.clip((block_rms - 0.014) / 0.030, 0.0, 1.0)
+        atk = 1.0 - np.exp(-0.020 / 0.060)
+        rel = 1.0 - np.exp(-0.020 / 0.320)
+        env = np.zeros(n_blocks, dtype=np.float32)
+        cur_e = 0.0
+        for i in range(n_blocks):
+            a = float(active[i])
+            cur_e = cur_e + (atk if a > cur_e else rel) * (a - cur_e)
+            env[i] = cur_e
+        duck_lin = float(10.0 ** (max(-24.0, min(0.0, duck_db)) / 20.0))
+        gain_blocks = 1.0 - env * (1.0 - duck_lin)
+        gain_samples = np.interp(
+            np.arange(n_len, dtype=np.float32),
+            np.arange(n_blocks, dtype=np.float32) * hop,
+            gain_blocks,
+        ).astype(np.float32)
+        bgm *= gain_samples
+
+    mute_scenes = {str(x) for x in (cfg.get("mute_scenes") or []) if x}
+    if mute_scenes and scenes_payload:
+        lead_s = max(0.0, min(3.0, float(cfg.get("mute_lead_sec", 0.85))))
+        ramp_s = max(0.08, min(1.0, float(cfg.get("mute_ramp_sec", 0.35))))
+        ramp_n = max(1, int(ramp_s * sr))
+        mask = np.ones(n_len, dtype=np.float32)
+        for sc_p in scenes_payload:
+            if str(sc_p.get("id") or "") not in mute_scenes:
+                continue
+            s0 = max(0, int(max(0.0, float(sc_p.get("start", 0.0)) - lead_s) * sr))
+            s1 = min(n_len, int(float(sc_p.get("end", 0.0)) * sr))
+            if s1 <= s0:
+                continue
+            r_in0 = max(0, s0 - ramp_n)
+            if s0 > r_in0:
+                mask[r_in0:s0] = np.minimum(mask[r_in0:s0], np.linspace(1.0, 0.0, s0 - r_in0, dtype=np.float32))
+            mask[s0:s1] = 0.0
+            r_out1 = min(n_len, s1 + ramp_n)
+            if r_out1 > s1:
+                mask[s1:r_out1] = np.minimum(mask[s1:r_out1], np.linspace(0.0, 1.0, r_out1 - s1, dtype=np.float32))
+        bgm *= mask
+
+    fade_in_s = float(cfg.get("fade_in_sec", 0.8)) if is_first_chapter else 0.04
+    fade_out_s = float(cfg.get("fade_out_sec", 1.2)) if is_last_chapter else 0.04
+    fi_n = min(n_len // 4, max(1, int(fade_in_s * sr)))
+    fo_n = min(n_len // 4, max(1, int(fade_out_s * sr)))
+    bgm[:fi_n] *= np.linspace(0.0, 1.0, fi_n, dtype=np.float32)
+    bgm[-fo_n:] *= np.linspace(1.0, 0.0, fo_n, dtype=np.float32)
+    return bgm
+
+
+def mix_chapter_audio_fx(
+    norm_v: np.ndarray,
+    sfx_list: list[tuple[float, str, float | None, str]],
+    bgm_cfg: dict | str | None,
+    enable_ambient_bed: bool,
+    chapter_start_sec: float,
+    scenes_payload: list[dict],
+    sr: int,
+    proj_dir: Path | None,
+    is_first_chapter: bool,
+    is_last_chapter: bool,
+) -> np.ndarray:
+    """Layer ducked BGM (or optional legacy ambient bed) and aligned SFX cues onto mastered narration."""
+    n_len = len(norm_v)
+    mix = norm_v.copy()
+    bgm_track = render_ducked_bgm_track(
+        voice_mono=norm_v,
+        bgm_cfg=bgm_cfg,
+        chapter_start_sec=chapter_start_sec,
+        scenes_payload=scenes_payload,
+        sr=sr,
+        proj_dir=proj_dir,
+        is_first_chapter=is_first_chapter,
+        is_last_chapter=is_last_chapter,
+    )
+    if bgm_track is not None:
+        mix = mix + bgm_track
+    elif enable_ambient_bed:
+        t_ax = np.arange(n_len, dtype=np.float32) / sr
+        bed = 0.002 * np.sin(2 * np.pi * 110.0 * t_ax)
+        fn = min(int(0.45 * sr), n_len // 4)
+        bed[:fn] *= np.linspace(0, 1, fn)
+        bed[-fn:] *= np.linspace(1, 0, fn)
+        mix = mix + bed
+    for st, sk, sg, salign in sfx_list:
+        sfx = make_warm_sfx(sk, sr=sr, proj_dir=proj_dir, gain_db=sg)
+        if len(sfx) == 0:
+            continue
+        if salign == "end":
+            i1_target = int(st * sr)
+            i0_raw = i1_target - len(sfx)
+            src_off = max(0, -i0_raw)
+            i0 = max(0, i0_raw)
+            i1 = min(n_len, i0 + (len(sfx) - src_off))
+            if i1 > i0:
+                mix[i0:i1] += sfx[src_off : src_off + (i1 - i0)]
+        else:
+            i0 = max(0, int(st * sr))
+            i1 = min(n_len, i0 + len(sfx))
+            if i1 > i0:
+                mix[i0:i1] += sfx[: i1 - i0]
+    return np.clip(mix, -0.92, 0.92).astype(np.float32)
+
+
+def build_chapter_fx_hash_payload(
+    *,
+    proj: dict,
+    ch: dict,
+    scenes_in: list[dict],
+    scenes_payload: list[dict],
+    reg: dict,
+    default_voice: str,
+    fps: int,
+    speed_default: float,
+    enable_ambient_bed: bool,
+    enable_group_tts: bool,
+    bgm_fp: str | None,
+    ch_start_sec_est: float,
+    default_sfx_gain_db: float | None,
+    proj_dir: Path | None,
+    resolve_clause_pause_fn,
+) -> dict:
+    """Build deterministic cache-key payload covering voice weights, pause_scale, BGM offset, and SFX cues."""
+    def _sfx_ref(raw_sfx) -> str | None:
+        if not isinstance(raw_sfx, (str, dict)):
+            return None
+        name = raw_sfx.get("name", "") if isinstance(raw_sfx, dict) else raw_sfx
+        return str(resolve_sfx_file(str(name or ""), proj_dir))
+
+    return {
+        "v": "v11_pause_scale_bgm_sfx",
+        "fps": fps,
+        "speed_default": speed_default,
+        "pause_scale": resolve_pause_scale(proj, ch),
+        "ambient_bed": enable_ambient_bed,
+        "bgm": bgm_fp,
+        "bgm_offset_sec": ch_start_sec_est if bgm_fp else 0.0,
+        "sfx_gain_db": default_sfx_gain_db,
+        "group_tts": enable_group_tts,
+        "chapter_tail_pause_ms": ch.get("chapter_tail_pause_ms"),
+        "scenes": [
+            {
+                "id": s_out["id"],
+                "primitive": s_in.get("primitive"),
+                "sfx": s_in.get("sfx"),
+                "sfx_resolved": _sfx_ref(s_in.get("sfx")),
+                "preset": s_in.get("preset") or proj.get("default_preset") or "chat",
+                "speed": float(s_in.get("speed") or speed_default),
+                "pause_scale": resolve_pause_scale(proj, ch, s_in),
+                "pause_after_ms": s_in.get("pause_after_ms"),
+                "clauses": [
+                    (
+                        c.get("voice", default_voice),
+                        reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("gpt_weights", ""),
+                        reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("sovits_weights", ""),
+                        tuple(reg.get("voices", {}).get(c.get("voice", default_voice), {}).get("aux_ref_audio_paths", [])),
+                        c.get("preset", "chat"),
+                        c["ttsText"],
+                        c["start"],
+                        c["end"],
+                        resolve_clause_pause_fn(cl_raw),
+                        cl_raw.get("sfx") if isinstance(cl_raw, dict) else None,
+                    )
+                    for c, cl_raw in zip(s_out["clauses"], s_in.get("clauses", []))
+                ],
+            }
+            for s_out, s_in in zip(scenes_payload, scenes_in)
+        ],
+    }

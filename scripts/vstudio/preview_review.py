@@ -48,7 +48,7 @@ def compute_scene_content_hash(raw_sc: dict, proj_dir: Path) -> str:
     resolved_proj = proj_dir.resolve()
     raw_data = json.loads(json.dumps(raw_sc.get("data") or {}))
     if isinstance(raw_data, dict):
-        for field in ("videoFile", "avatarFile", "imageFile"):
+        for field in ("videoFile", "avatarFile", "imageFile", "secondaryImageFile"):
             ref = raw_data.get(field)
             if isinstance(ref, str) and ref and not re.match(r"^(?:https?:|data:|blob:)", ref, flags=re.IGNORECASE):
                 cand = (resolved_proj / ref).resolve()
@@ -229,6 +229,7 @@ def _extract_scene_data_strings(data_obj: object, limit: int = 5) -> list[str]:
         "icon",
         "videoFile",
         "imageFile",
+        "secondaryImageFile",
         "avatarFile",
         "placeholderLabel",
     }
