@@ -12,6 +12,7 @@ import {
   IconFolder,
   IconGrid,
   IconKeyboard,
+  IconLayers,
   IconPlay,
 } from './Icons';
 import { ReviewSubModeToggle } from './ReviewControls';
@@ -35,6 +36,7 @@ interface ReviewTopbarProps {
   flaggedSceneCount: number;
   runningJobsCount: number;
   onOpenHub: () => void;
+  onOpenTimelineStudio: () => void;
   onSwitchEdition: (editionId: string) => void;
   onSelectViewMode: (mode: 'full' | 'diff' | 'storyboard') => void;
   onToggleHud: () => void;
@@ -64,6 +66,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   flaggedSceneCount,
   runningJobsCount,
   onOpenHub,
+  onOpenTimelineStudio,
   onSwitchEdition,
   onSelectViewMode,
   onToggleHud,
@@ -133,6 +136,16 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             分镜
           </button>
         </div>
+
+        <button
+          type="button"
+          className="rv-btn ghost"
+          onClick={onOpenTimelineStudio}
+          title="跳转至独立的多轨剪辑时间线视图，查看视频、音频、字幕、音效与完整片段参数 (⌘4)"
+        >
+          <IconLayers size={12} />
+          时间线
+        </button>
 
         <span className="rv-topbar-sep" aria-hidden="true" />
 

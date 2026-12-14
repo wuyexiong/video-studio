@@ -55,6 +55,8 @@ export type ReviewSubtitleMode = 'off' | 'orig' | 'bilingual' | 'zh';
 export interface ClauseTiming {
   sceneId: string;
   clauseIndex: number;
+  voice?: string;
+  preset?: string;
   displayText: string;
   ttsText: string;
   reviewText?: string;

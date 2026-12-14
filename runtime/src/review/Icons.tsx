@@ -298,3 +298,93 @@ export const IconMaximize: React.FC<IconProps> = (p) => (
     <path d="M2.5 6V3.5C2.5 2.9 2.9 2.5 3.5 2.5H6M10 2.5H12.5C13.1 2.5 13.5 2.9 13.5 3.5V6M13.5 10V12.5C13.5 13.1 13.1 13.5 12.5 13.5H10M6 13.5H3.5C2.9 13.5 2.5 13.1 2.5 12.5V10" />
   </BaseIcon>
 );
+
+export const IconChevronRight: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M6.5 4.5L10 8L6.5 11.5" />
+  </BaseIcon>
+);
+
+export const IconLayers: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <polygon points="8,2.2 14,5.4 8,8.6 2,5.4" />
+    <path d="M2 8.4L8 11.6L14 8.4" />
+    <path d="M2 11.2L8 14.2L14 11.2" />
+  </BaseIcon>
+);
+
+export const IconImage: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <rect x="2" y="3" width="12" height="10" rx="1.6" />
+    <circle cx="5.5" cy="6.2" r="1.1" />
+    <path d="M2.5 11.2L6 8L8.8 10.6L10.8 8.8L13.5 11.5" />
+  </BaseIcon>
+);
+
+export const IconMusic: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M6.5 11.8V4.2L13 3V10.6" />
+    <circle cx="4.8" cy="12" r="1.7" />
+    <circle cx="11.3" cy="10.8" r="1.7" />
+  </BaseIcon>
+);
+
+export const IconSparkles: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M8 2.2L9.3 6.2L13.3 7.5L9.3 8.8L8 12.8L6.7 8.8L2.7 7.5L6.7 6.2L8 2.2Z" />
+  </BaseIcon>
+);
+
+export const IconType: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M3 4V3H13V4M8 3V13M5.8 13H10.2" />
+  </BaseIcon>
+);
+
+export const IconSidebar: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.6" />
+    <path d="M6 2.5V13.5" />
+  </BaseIcon>
+);
+
+export const IconZoomIn: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <circle cx="7.2" cy="7.2" r="4.5" />
+    <path d="M10.6 10.6L13.8 13.8M7.2 5.2V9.2M5.2 7.2H9.2" />
+  </BaseIcon>
+);
+
+export const IconZoomOut: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <circle cx="7.2" cy="7.2" r="4.5" />
+    <path d="M10.6 10.6L13.8 13.8M5.2 7.2H9.2" />
+  </BaseIcon>
+);
+
+export const IconMagnet: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M4 3V8.2C4 10.4 5.8 12.2 8 12.2C10.2 12.2 12 10.4 12 8.2V3" />
+    <path d="M4 5.5H6.5M9.5 5.5H12" />
+  </BaseIcon>
+);
+
+export const IconSearch: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <circle cx="7.2" cy="7.2" r="4.5" />
+    <path d="M10.6 10.6L13.8 13.8" />
+  </BaseIcon>
+);
+
+export const IconUser: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <circle cx="8" cy="5.5" r="2.5" />
+    <path d="M3.2 13.2C3.8 10.8 5.7 9.6 8 9.6C10.3 9.6 12.2 10.8 12.8 13.2" />
+  </BaseIcon>
+);
+
+export const IconMessageSquare: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M3 3.2H13C13.6 3.2 14 3.6 14 4.2V10.5C14 11.1 13.6 11.5 13 11.5H6.5L3.2 13.8V11.5H3C2.4 11.5 2 11.1 2 10.5V4.2C2 3.6 2.4 3.2 3 3.2Z" />
+  </BaseIcon>
+);

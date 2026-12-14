@@ -52,8 +52,10 @@ import { ReviewTransportBar } from './ReviewTransportBar';
 import { ReviewFilterBar } from './ReviewFilterBar';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
 import { IconArrowLeft, IconBrandMark, IconSliders } from './Icons';
+import { TimelineStudioPage } from './timeline/TimelineStudioPage';
+import { TIMELINE_STUDIO_STYLES } from './timeline/timelineStudioStyles';
 
-const COMBINED_STYLES = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}`;
+const COMBINED_STYLES = `${APP_STYLES}\n${DESKTOP_EXTRA_STYLES}\n${TIMELINE_STUDIO_STYLES}`;
 const SPLIT_LS_KEY = 'vstudio_review_split_left_pct';
 
 function loadInitialSplitPct(): number {
@@ -107,7 +109,8 @@ export const ReviewApp: React.FC = () => {
   const [unapprovedOnly, setUnapprovedOnly] = useState<boolean>(false);
   const [markedOnly, setMarkedOnly] = useState<boolean>(false);
 
-  // Modals
+  // Modals & dedicated sub-pages
+  const [showTimelineStudio, setShowTimelineStudio] = useState<boolean>(false);
   const [showClearNotesModal, setShowClearNotesModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
 
@@ -487,7 +490,7 @@ export const ReviewApp: React.FC = () => {
       player.removeEventListener('play', onPlay);
       player.removeEventListener('pause', onPause);
     };
-  }, [viewMode, bundle?.bundleVersion]);
+  }, [viewMode, bundle?.bundleVersion, showTimelineStudio]);
 
   const seekFullAndPlay = useCallback(
     (frame: number, shouldPlay = true, syncLoopTarget = true) => {
@@ -832,8 +835,14 @@ export const ReviewApp: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '4' && !(wsMode && showHub)) {
+        e.preventDefault();
+        playerRef.current?.pause();
+        setShowTimelineStudio((v) => !v);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (wsMode && showHub) return;
+      if ((wsMode && showHub) || showTimelineStudio) return;
 
       if (e.key === '?' && !showExportModal && !showClearNotesModal) {
         e.preventDefault();
@@ -900,6 +909,7 @@ export const ReviewApp: React.FC = () => {
   }, [
     wsMode,
     showHub,
+    showTimelineStudio,
     showExportModal,
     showClearNotesModal,
     anyModalOpen,
@@ -917,12 +927,20 @@ export const ReviewApp: React.FC = () => {
   ]);
 
   menuNavRef.current = (action: string) => {
-    if (action === 'view-full') setViewMode('full');
-    else if (action === 'view-diff') {
+    if (action === 'view-full') {
+      setShowTimelineStudio(false);
+      setViewMode('full');
+    } else if (action === 'view-diff') {
+      setShowTimelineStudio(false);
       setViewMode('diff');
       setCurrentFrame(0);
-    } else if (action === 'view-storyboard') setViewMode('storyboard');
-    else if (action === 'play-pause') playerRef.current?.toggle();
+    } else if (action === 'view-storyboard') {
+      setShowTimelineStudio(false);
+      setViewMode('storyboard');
+    } else if (action === 'view-timeline') {
+      playerRef.current?.pause();
+      setShowTimelineStudio(true);
+    } else if (action === 'play-pause') playerRef.current?.toggle();
     else if (action === 'prev-scene') jumpAdjacentScene(-1);
     else if (action === 'next-scene') jumpAdjacentScene(1);
   };
@@ -1169,7 +1187,24 @@ export const ReviewApp: React.FC = () => {
     return pairs;
   }, [activeScene, chapters]);
 
-  const handleOpenHub = useCallback(() => setShowHub(true), [setShowHub]);
+  const handleOpenHub = useCallback(() => {
+    setShowTimelineStudio(false);
+    setShowHub(true);
+  }, [setShowHub]);
+  const handleOpenTimelineStudio = useCallback(() => {
+    playerRef.current?.pause();
+    setShowTimelineStudio(true);
+  }, []);
+  const handleReturnFromTimeline = useCallback(
+    (lastFrame: number) => {
+      const clamped = Math.max(0, Math.min(fullIndex.totalFrames - 1, Math.round(lastFrame || 0)));
+      pendingSeekRef.current = { frame: clamped, play: false };
+      setCurrentFrame(clamped);
+      setViewMode('full');
+      setShowTimelineStudio(false);
+    },
+    [fullIndex.totalFrames]
+  );
   const handleSelectViewMode = useCallback((mode: ViewMode) => {
     setViewMode(mode);
     if (mode === 'diff') setCurrentFrame(0);
@@ -1295,6 +1330,22 @@ export const ReviewApp: React.FC = () => {
   return (
     <div className={isMacDesktop ? 'vs-macos-inset' : ''}>
       <style>{COMBINED_STYLES}</style>
+      {showTimelineStudio ? (
+        <TimelineStudioPage
+          wsMode={wsMode} projectTitle={bundle.projectTitle || ''} slug={bundle.slug || ''}
+          chapters={chapters} rawProject={editorState?.source} masterAudioFile={bundle.masterAudioFile}
+          playerInputProps={playerInputProps} activeProject={activeProject} activeEdition={activeEdition}
+          initialFrame={effectiveFullFrame} previewHud={previewHud} effectiveReviewSubMode={effectiveReviewSubMode}
+          hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
+          playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes}
+          onReturnToReview={handleReturnFromTimeline} onSwitchEdition={handleSwitchEdition}
+          onToggleHud={handleToggleHud} onSelectSubMode={handleSelectSubMode} onSelectRate={setPlaybackRate}
+          onToggleMute={() => setIsMuted((v) => !v)} onOpenExport={handleOpenExport}
+          onToggleSceneApproval={toggleSceneApproval} onToggleNoteTag={toggleTagOnItem}
+          onUpdateNoteText={updateNoteText} onDeleteNote={deleteSingleNote}
+          onCopyToClipboard={copyToClipboard} onToast={showToast}
+        />
+      ) : (
       <div className="rv-shell">
         <ReviewTopbar
           wsMode={wsMode}
@@ -1314,6 +1365,7 @@ export const ReviewApp: React.FC = () => {
           flaggedSceneCount={flaggedSceneCount}
           runningJobsCount={runningJobsCount}
           onOpenHub={handleOpenHub}
+          onOpenTimelineStudio={handleOpenTimelineStudio}
           onSwitchEdition={handleSwitchEdition}
           onSelectViewMode={handleSelectViewMode}
           onToggleHud={handleToggleHud}
@@ -1536,6 +1588,7 @@ export const ReviewApp: React.FC = () => {
           </aside>
         </div>
       </div>
+      )}
 
       {wsMode && showExportModal && activeEdition && (
         <ExportModal

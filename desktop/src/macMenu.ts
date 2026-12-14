@@ -68,6 +68,7 @@ export function installMacAppMenu(callbacks: MacMenuCallbacks): void {
         { label: '全片审阅', accelerator: 'CmdOrCtrl+1', click: send('view-full') },
         { label: '变更对比 (Diff)', accelerator: 'CmdOrCtrl+2', click: send('view-diff') },
         { label: '分镜总览墙', accelerator: 'CmdOrCtrl+3', click: send('view-storyboard') },
+        { label: '多轨时间线视图 (NLE)', accelerator: 'CmdOrCtrl+4', click: send('view-timeline') },
         { type: 'separator' },
         { label: '高级微剪面板（默认隐藏）', accelerator: 'CmdOrCtrl+\\', click: send('toggle-edit-tab') },
         { label: '后台构建任务抽屉', accelerator: 'CmdOrCtrl+J', click: send('toggle-jobs') },

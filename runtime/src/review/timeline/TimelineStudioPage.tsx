@@ -1,0 +1,707 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Player, type CallbackListener, type PlayerRef } from '@remotion/player';
+import type { ChapterRenderPayload, ReviewSubtitleMode } from '../../core/types';
+import { StudioFullVideo, type StudioPreviewProps } from '../../Root';
+import type { EditionSummary, ProjectSummary, RawProjectJson } from '../desktopBridge';
+import {
+  IconArrowLeft,
+  IconDownload,
+  IconLayers,
+  IconMaximize,
+  IconPause,
+  IconPlay,
+  IconRepeat,
+  IconSidebar,
+  IconSkipBack,
+  IconSkipForward,
+  IconVolume,
+  IconVolumeMute,
+} from '../Icons';
+import { ReviewSubModeToggle, SPEED_OPTIONS } from '../ReviewControls';
+import type { ReviewNoteEntry } from '../timelineIndex';
+import {
+  buildNleTimelineModel,
+  formatSmpteTimecode,
+  type NleMediaAsset,
+  type NleSelectionRef,
+} from './nleModel';
+import { TimelineMediaPool } from './TimelineMediaPool';
+import { TimelineClipInspector } from './TimelineClipInspector';
+import { TimelineMultiTrack, type NleLoopRange } from './TimelineMultiTrack';
+
+const UPPER_PCT_LS_KEY = 'vstudio_nle_upper_pct';
+
+function loadInitialUpperPct(): number {
+  try {
+    const raw = Number(localStorage.getItem(UPPER_PCT_LS_KEY));
+    if (Number.isFinite(raw) && raw >= 32 && raw <= 62) return raw;
+  } catch {
+    // ignore
+  }
+  return 46;
+}
+
+interface TimelineStudioPageProps {
+  wsMode: boolean;
+  projectTitle: string;
+  slug: string;
+  chapters: ChapterRenderPayload[];
+  rawProject: RawProjectJson | null | undefined;
+  masterAudioFile?: string;
+  playerInputProps: StudioPreviewProps;
+  activeProject: ProjectSummary | null;
+  activeEdition: EditionSummary | null;
+  initialFrame: number;
+  previewHud: boolean;
+  effectiveReviewSubMode: ReviewSubtitleMode;
+  hasReviewText: boolean;
+  exportSubtitlesEnabled: boolean;
+  playbackRate: number;
+  isMuted: boolean;
+  notes: Record<string, ReviewNoteEntry>;
+  approvedScenes: Record<string, boolean>;
+  onReturnToReview: (lastFrame: number) => void;
+  onSwitchEdition: (editionId: string) => void;
+  onToggleHud: () => void;
+  onSelectSubMode: (mode: ReviewSubtitleMode) => void;
+  onSelectRate: (rate: number) => void;
+  onToggleMute: () => void;
+  onOpenExport: () => void;
+  onToggleSceneApproval: (sceneId: string) => void;
+  onToggleNoteTag: (key: string, base: Omit<ReviewNoteEntry, 'tags' | 'note'>, tag: string) => void;
+  onUpdateNoteText: (key: string, base: Omit<ReviewNoteEntry, 'tags' | 'note'>, text: string) => void;
+  onDeleteNote: (key: string) => void;
+  onCopyToClipboard: (text: string, toastLabel?: string) => void;
+  onToast: (msg: string) => void;
+}
+
+export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
+  wsMode,
+  projectTitle,
+  slug,
+  chapters,
+  rawProject,
+  masterAudioFile,
+  playerInputProps,
+  activeProject,
+  activeEdition,
+  initialFrame,
+  previewHud,
+  effectiveReviewSubMode,
+  hasReviewText,
+  exportSubtitlesEnabled,
+  playbackRate,
+  isMuted,
+  notes,
+  approvedScenes,
+  onReturnToReview,
+  onSwitchEdition,
+  onToggleHud,
+  onSelectSubMode,
+  onSelectRate,
+  onToggleMute,
+  onOpenExport,
+  onToggleSceneApproval,
+  onToggleNoteTag,
+  onUpdateNoteText,
+  onDeleteNote,
+  onCopyToClipboard,
+  onToast,
+}) => {
+  const model = useMemo(
+    () => buildNleTimelineModel(chapters, rawProject, notes, approvedScenes, masterAudioFile || ''),
+    [chapters, rawProject, notes, approvedScenes, masterAudioFile]
+  );
+
+  const [currentFrame, setCurrentFrame] = useState<number>(() =>
+    Math.max(0, Math.min(model.totalFrames - 1, Math.round(initialFrame || 0)))
+  );
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [showMediaPool, setShowMediaPool] = useState<boolean>(true);
+  const [upperPct, setUpperPct] = useState<number>(loadInitialUpperPct);
+  const [isDraggingUpper, setIsDraggingUpper] = useState<boolean>(false);
+  const [selection, setSelection] = useState<NleSelectionRef | null>(null);
+  const [highlightedAsset, setHighlightedAsset] = useState<NleMediaAsset | null>(null);
+  const [loopRange, setLoopRange] = useState<NleLoopRange | null>(null);
+  const [noteInputOpen, setNoteInputOpen] = useState<boolean>(false);
+
+  const playerRef = useRef<PlayerRef | null>(null);
+  const monitorFrameRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const loopRangeRef = useRef<NleLoopRange | null>(null);
+  const lastFrameCommitRef = useRef<number>(0);
+  const zoomApiRef = useRef<{
+    zoomIn: () => void;
+    zoomOut: () => void;
+    fitAll: () => void;
+    toggleSnap: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    loopRangeRef.current = loopRange;
+  }, [loopRange]);
+
+  // Clamp currentFrame if edition changes
+  useEffect(() => {
+    setCurrentFrame((f) => Math.max(0, Math.min(model.totalFrames - 1, f)));
+    setSelection(null);
+    setHighlightedAsset(null);
+    setLoopRange(null);
+  }, [model.totalFrames, activeEdition?.editionId]);
+
+  // Sync mute state to Remotion Player
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (isMuted) p.mute();
+      else p.unmute();
+    } catch {
+      // ignore
+    }
+  }, [isMuted, activeEdition?.editionId]);
+
+  // Seek to initialFrame once Player mounts
+  const didInitSeekRef = useRef<boolean>(false);
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player) return;
+
+    if (!didInitSeekRef.current && initialFrame > 0) {
+      didInitSeekRef.current = true;
+      const clamped = Math.max(0, Math.min(model.totalFrames - 1, Math.round(initialFrame)));
+      player.seekTo(clamped);
+      setCurrentFrame(clamped);
+    }
+
+    const onFrameUpdate: CallbackListener<'frameupdate'> = (e) => {
+      const f = e.detail.frame;
+      const playingNow = player.isPlaying();
+      const lr = loopRangeRef.current;
+      if (lr && playingNow && f >= lr.endFrame) {
+        player.seekTo(lr.startFrame);
+        lastFrameCommitRef.current = performance.now();
+        setCurrentFrame(lr.startFrame);
+        return;
+      }
+      if (playingNow) {
+        const now = performance.now();
+        if (now - lastFrameCommitRef.current < 48) return;
+        lastFrameCommitRef.current = now;
+      }
+      setCurrentFrame(f);
+    };
+    const onPlay: CallbackListener<'play'> = () => setIsPlaying(true);
+    const onPause: CallbackListener<'pause'> = () => {
+      setIsPlaying(false);
+      setCurrentFrame(player.getCurrentFrame());
+    };
+
+    player.addEventListener('frameupdate', onFrameUpdate);
+    player.addEventListener('play', onPlay);
+    player.addEventListener('pause', onPause);
+    return () => {
+      player.removeEventListener('frameupdate', onFrameUpdate);
+      player.removeEventListener('play', onPlay);
+      player.removeEventListener('pause', onPause);
+    };
+  }, [initialFrame, model.totalFrames, activeEdition?.editionId]);
+
+  const seekFrame = useCallback(
+    (frame: number, shouldPlay = false) => {
+      const clamped = Math.max(0, Math.min(model.totalFrames - 1, Math.round(frame)));
+      const p = playerRef.current;
+      if (p) {
+        p.seekTo(clamped);
+        if (shouldPlay) p.play();
+      }
+      setCurrentFrame(clamped);
+    },
+    [model.totalFrames]
+  );
+
+  const stepPlayhead = useCallback(
+    (deltaFrames: number) => {
+      const cur = playerRef.current?.getCurrentFrame() ?? currentFrame;
+      seekFrame(cur + deltaFrames, false);
+    },
+    [currentFrame, seekFrame]
+  );
+
+  const activeVideoClip = useMemo(
+    () =>
+      model.videoClips.find((v) => currentFrame >= v.startFrame && currentFrame < v.endFrame) ||
+      model.videoClips[0],
+    [currentFrame, model.videoClips]
+  );
+
+  const jumpAdjacentScene = useCallback(
+    (delta: -1 | 1) => {
+      if (!model.videoClips.length) return;
+      const curIdx = model.videoClips.findIndex((v) => v.id === activeVideoClip?.id);
+      const nextIdx = Math.max(0, Math.min(model.videoClips.length - 1, (curIdx < 0 ? 0 : curIdx) + delta));
+      const target = model.videoClips[nextIdx];
+      if (target) {
+        setSelection({ kind: 'video', id: target.id });
+        seekFrame(target.startFrame, isPlaying);
+      }
+    },
+    [activeVideoClip?.id, isPlaying, model.videoClips, seekFrame]
+  );
+
+  const handleLoopClip = useCallback(
+    (startFrame: number, endFrame: number, label: string) => {
+      const safeEnd = Math.max(startFrame + 8, endFrame - 1);
+      setLoopRange({ startFrame, endFrame: safeEnd, label });
+      seekFrame(startFrame, true);
+      onToast(`已开启片段循环：${label}`);
+    },
+    [onToast, seekFrame]
+  );
+
+  const handleToggleLoopButton = useCallback(() => {
+    if (loopRange) {
+      setLoopRange(null);
+      onToast('已关闭区间循环');
+      return;
+    }
+    if (activeVideoClip) {
+      handleLoopClip(activeVideoClip.startFrame, activeVideoClip.endFrame, activeVideoClip.sceneId);
+    }
+  }, [activeVideoClip, handleLoopClip, loopRange, onToast]);
+
+  const handleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen();
+        return;
+      }
+      if (playerRef.current?.requestFullscreen) {
+        playerRef.current.requestFullscreen();
+        return;
+      }
+      void monitorFrameRef.current?.requestFullscreen?.();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Horizontal splitter drag between Upper Stage and Lower Multi-Track
+  const handleStartUpperDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setIsDraggingUpper(true);
+      let latest = upperPct;
+      const onMove = (ev: PointerEvent) => {
+        const box = bodyRef.current?.getBoundingClientRect();
+        if (!box || box.height <= 0) return;
+        const pct = ((ev.clientY - box.top) / box.height) * 100;
+        latest = Math.max(32, Math.min(62, Number(pct.toFixed(1))));
+        setUpperPct(latest);
+      };
+      const onUp = () => {
+        setIsDraggingUpper(false);
+        try {
+          localStorage.setItem(UPPER_PCT_LS_KEY, String(latest));
+        } catch {
+          // ignore
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [upperPct]
+  );
+
+  const handleResetUpperPct = useCallback(() => {
+    setUpperPct(46);
+    try {
+      localStorage.setItem(UPPER_PCT_LS_KEY, '46');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Pro NLE Keyboard Shortcuts scoped to Timeline Studio page
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const lower = e.key.toLowerCase();
+      if (e.key === 'Escape') {
+        setSelection(null);
+        setHighlightedAsset(null);
+        setNoteInputOpen(false);
+      } else if (lower === 'b') {
+        e.preventDefault();
+        setShowMediaPool((v) => !v);
+      } else if (lower === 'n') {
+        e.preventDefault();
+        zoomApiRef.current?.toggleSnap();
+      } else if (e.shiftKey && lower === 'z') {
+        e.preventDefault();
+        zoomApiRef.current?.fitAll();
+      } else if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        zoomApiRef.current?.zoomIn();
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        zoomApiRef.current?.zoomOut();
+      } else if (e.shiftKey && lower === 'm') {
+        e.preventDefault();
+        playerRef.current?.pause();
+        setNoteInputOpen(true);
+        window.setTimeout(() => {
+          const el = document.getElementById('nle_note_textarea') as HTMLTextAreaElement | null;
+          if (el) el.focus();
+        }, 30);
+      } else if (!e.shiftKey && lower === 'm') {
+        e.preventDefault();
+        onToggleMute();
+      } else if (!e.shiftKey && lower === 'k') {
+        e.preventDefault();
+        playerRef.current?.pause();
+      } else if (!e.shiftKey && lower === 'l') {
+        e.preventDefault();
+        const p = playerRef.current;
+        if (!p) return;
+        if (!p.isPlaying()) {
+          p.play();
+        } else {
+          const curIdx = SPEED_OPTIONS.indexOf(playbackRate);
+          const nextRate = SPEED_OPTIONS[Math.min(SPEED_OPTIONS.length - 1, Math.max(1, curIdx + 1))];
+          onSelectRate(nextRate);
+          onToast(`倍速 ${nextRate.toFixed(2)}x`);
+        }
+      } else if (!e.shiftKey && lower === 'j') {
+        e.preventDefault();
+        stepPlayhead(-model.fps * 2);
+      } else if (e.key === '[') {
+        e.preventDefault();
+        jumpAdjacentScene(-1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        jumpAdjacentScene(1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepPlayhead(-(e.shiftKey ? 1 : Math.round(model.fps * 0.5)));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepPlayhead(e.shiftKey ? 1 : Math.round(model.fps * 0.5));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [jumpAdjacentScene, model.fps, onSelectRate, onToast, onToggleMute, playbackRate, stepPlayhead]);
+
+  const highlightedClipIds = useMemo(
+    () => new Set<string>(highlightedAsset?.clipIds || []),
+    [highlightedAsset]
+  );
+
+  // Live 8-bar VU energy meter sampled around current playhead frame
+  const vuBars = useMemo(() => {
+    const out: number[] = [];
+    const baseE = model.frameEnergies[Math.min(model.totalFrames - 1, Math.max(0, currentFrame))] || 0;
+    const weights = [0.65, 0.88, 1.0, 0.94, 0.82, 0.72, 0.56, 0.42];
+    for (let i = 0; i < weights.length; i++) {
+      const f = Math.max(0, Math.min(model.totalFrames - 1, currentFrame + (i - 3)));
+      const e = (model.frameEnergies[f] || 0) * 0.5 + baseE * 0.5;
+      out.push(Math.max(0.12, Math.min(1, e * weights[i] * 1.25)));
+    }
+    return out;
+  }, [currentFrame, model.frameEnergies, model.totalFrames]);
+
+  const globalSec = currentFrame / model.fps;
+
+  return (
+    <div className="nle-shell">
+      {/* Top NLE Header Bar */}
+      <header className="nle-topbar">
+        <div className="nle-topbar-left">
+          <button
+            type="button"
+            className="rv-mini"
+            onClick={() => onReturnToReview(playerRef.current?.getCurrentFrame() ?? currentFrame)}
+            title="返回导演审片台并保持当前播放位置"
+            style={{ flexShrink: 0 }}
+          >
+            <IconArrowLeft size={12} />
+            返回审片台
+          </button>
+
+          <span className="nle-page-badge">
+            <IconLayers size={11} />
+            多轨时间线
+          </span>
+
+          <span className="rv-title-compact" title={projectTitle || slug}>
+            {projectTitle || slug}
+          </span>
+
+          {wsMode && activeProject && activeProject.editions.length > 1 && (
+            <div className="vs-edition-pills" title="快速切换工程双语版本">
+              {activeProject.editions.map((ed) => (
+                <button
+                  key={ed.editionId}
+                  type="button"
+                  className={`vs-ed-pill ${activeEdition?.editionId === ed.editionId ? 'active' : ''}`}
+                  onClick={() => onSwitchEdition(ed.editionId)}
+                >
+                  {ed.editionId.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="nle-topbar-center">
+          <div className="nle-tc-readout" title="SMPTE 时间码（分:秒:帧）">
+            <span className="nle-tc-cur">{formatSmpteTimecode(globalSec, model.fps, true)}</span>
+            <span className="nle-tc-sep">/</span>
+            <span className="nle-tc-total">{formatSmpteTimecode(model.totalDurationSec, model.fps, true)}</span>
+          </div>
+          <span className="nle-spec-pill">1920×1080 · {model.fps}fps</span>
+        </div>
+
+        <div className="nle-topbar-right">
+          <button
+            type="button"
+            className={`rv-btn ${showMediaPool ? 'active' : 'ghost'}`}
+            onClick={() => setShowMediaPool((v) => !v)}
+            title="显示 / 收起左侧素材库与大纲 (B)"
+          >
+            <IconSidebar size={12} />
+            <span className="rv-hide-compact">素材库</span>
+          </button>
+          <button
+            type="button"
+            className={`rv-btn ${previewHud ? 'active' : 'ghost'}`}
+            onClick={onToggleHud}
+            title="切换视频画面定位角标"
+          >
+            HUD:{previewHud ? '开' : '关'}
+          </button>
+          <ReviewSubModeToggle
+            mode={effectiveReviewSubMode}
+            hasReviewText={hasReviewText}
+            exportSubtitlesEnabled={exportSubtitlesEnabled}
+            onSelect={onSelectSubMode}
+          />
+          {wsMode && (
+            <button
+              type="button"
+              className="rv-btn amber"
+              onClick={onOpenExport}
+              title="导出成片 MP4 / SRT (⌘E)"
+            >
+              <IconDownload size={13} />
+              导出
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Split Body */}
+      <div className="nle-body" ref={bodyRef}>
+        {/* Upper 3-Pane NLE Stage: Media Pool | Program Monitor | Clip Inspector */}
+        <div className="nle-upper" style={{ height: `${upperPct}%` }}>
+          {showMediaPool && (
+            <TimelineMediaPool
+              model={model}
+              highlightedAssetKey={highlightedAsset?.key || null}
+              activeSceneId={activeVideoClip?.sceneId}
+              onHighlightAsset={setHighlightedAsset}
+              onSelectClip={(sel, jumpFrame) => {
+                setSelection(sel);
+                if (typeof jumpFrame === 'number') seekFrame(jumpFrame, false);
+              }}
+              onSeekFrame={(f) => seekFrame(f, false)}
+              onCollapse={() => setShowMediaPool(false)}
+            />
+          )}
+
+          {/* Center Program Monitor */}
+          <section className="nle-monitor-pane" aria-label="实时监看窗口">
+            <div className="nle-monitor-stage">
+              <div className="nle-monitor-frame" ref={monitorFrameRef}>
+                <Player
+                  key={`nle_${activeEdition?.editionId || slug}_${model.totalFrames}`}
+                  ref={playerRef}
+                  component={StudioFullVideo}
+                  inputProps={playerInputProps}
+                  durationInFrames={model.totalFrames}
+                  fps={model.fps}
+                  compositionWidth={1920}
+                  compositionHeight={1080}
+                  playbackRate={playbackRate}
+                  initiallyMuted={isMuted}
+                  controls={false}
+                  clickToPlay
+                  spaceKeyToPlayOrPause
+                  acknowledgeRemotionLicense
+                  style={{ width: '100%', height: '100%' }}
+                />
+              </div>
+            </div>
+
+            {/* Compact NLE Transport Bar */}
+            <div className="nle-transport">
+              <div className="nle-transport-group">
+                <div className="rv-step-group" title="剪辑走带控制（Space/K 播停 · Shift+←/→ 逐帧 · [/] 切幕）">
+                  <button
+                    type="button"
+                    className="rv-step-btn"
+                    onClick={() => jumpAdjacentScene(-1)}
+                    title="上一幕 ([)"
+                  >
+                    <IconSkipBack size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rv-step-btn rv-step-sec"
+                    onClick={() => stepPlayhead(-1)}
+                    title="后退 1 帧 (Shift+←)"
+                  >
+                    -1f
+                  </button>
+                  <button
+                    type="button"
+                    className="rv-step-btn play-toggle"
+                    onClick={() => playerRef.current?.toggle()}
+                    title="播放 / 暂停 (Space / K)"
+                    aria-label={isPlaying ? '暂停' : '播放'}
+                  >
+                    {isPlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="rv-step-btn rv-step-sec"
+                    onClick={() => stepPlayhead(1)}
+                    title="前进 1 帧 (Shift+→)"
+                  >
+                    +1f
+                  </button>
+                  <button
+                    type="button"
+                    className="rv-step-btn"
+                    onClick={() => jumpAdjacentScene(1)}
+                    title="下一幕 (])"
+                  >
+                    <IconSkipForward size={12} />
+                  </button>
+                </div>
+
+                <div className="nle-vu-wrap" title="实时人声音量电平表">
+                  <span className="nle-vu-label">VU</span>
+                  <div className="nle-vu-bars">
+                    {vuBars.map((lvl, idx) => (
+                      <span
+                        key={idx}
+                        className={`nle-vu-bar ${lvl > 0.88 ? 'peak' : lvl > 0.72 ? 'hot' : ''}`}
+                        style={{ height: `${Math.round(lvl * 100)}%` }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="nle-transport-group">
+                <div className="rv-speed-group" role="group" aria-label="播放倍速">
+                  {SPEED_OPTIONS.map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      className={`rv-speed-pill ${playbackRate === sp ? 'active' : ''}`}
+                      onClick={() => onSelectRate(sp)}
+                    >
+                      {sp.toFixed(2)}x
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className={`rv-btn ${loopRange ? 'loop-active' : 'ghost'}`}
+                  onClick={handleToggleLoopButton}
+                  title={loopRange ? `正在循环：${loopRange.label}（点击关闭）` : '开启当前幕循环'}
+                >
+                  <IconRepeat size={11} />
+                  <span className="nle-loop-lbl">{loopRange ? '循环中' : '循环'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`rv-btn ghost icon-only ${isMuted ? 'active' : ''}`}
+                  onClick={onToggleMute}
+                  title={isMuted ? '取消静音 (M)' : '静音预览 (M)'}
+                >
+                  {isMuted ? <IconVolumeMute size={13} /> : <IconVolume size={13} />}
+                </button>
+
+                <button
+                  type="button"
+                  className="rv-btn ghost icon-only"
+                  onClick={handleFullscreen}
+                  title="全屏预览画布"
+                >
+                  <IconMaximize size={12} />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Right Pane: Clip & Track Inspector */}
+          <TimelineClipInspector
+            model={model}
+            selection={selection}
+            currentFrame={currentFrame}
+            notes={notes}
+            approvedScenes={approvedScenes}
+            noteInputOpen={noteInputOpen}
+            onToggleNoteInput={() => setNoteInputOpen((v) => !v)}
+            onSeekFrame={seekFrame}
+            onLoopClip={handleLoopClip}
+            onToggleSceneApproval={onToggleSceneApproval}
+            onToggleNoteTag={onToggleNoteTag}
+            onUpdateNoteText={onUpdateNoteText}
+            onDeleteNote={onDeleteNote}
+            onCopyToClipboard={onCopyToClipboard}
+            onSelectClip={setSelection}
+          />
+        </div>
+
+        {/* Draggable Horizontal Splitter */}
+        <div
+          className={`nle-h-splitter ${isDraggingUpper ? 'dragging' : ''}`}
+          onPointerDown={handleStartUpperDrag}
+          onDoubleClick={handleResetUpperPct}
+          title="拖拽调整监看区与多轨时间线高度比例（双击恢复默认）"
+          role="separator"
+          aria-orientation="horizontal"
+        />
+
+        {/* Lower Full-Width Multi-Track Timeline */}
+        <TimelineMultiTrack
+          model={model}
+          currentFrame={currentFrame}
+          isPlaying={isPlaying}
+          selection={selection}
+          highlightedClipIds={highlightedClipIds}
+          loopRange={loopRange}
+          onSelectClip={setSelection}
+          onSeekFrame={seekFrame}
+          onZoomApiReady={(api) => {
+            zoomApiRef.current = api;
+          }}
+        />
+      </div>
+    </div>
+  );
+};

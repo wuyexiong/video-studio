@@ -103,6 +103,7 @@ const entryCode = `
   export * from './src/core/AvatarOverlay';
   export * from './src/theme/tokens';
   export * from './src/review/timelineIndex';
+  export * from './src/review/timeline/nleModel';
 `;
 
 const buildResult = await esbuild.build({
@@ -1026,4 +1027,170 @@ test('Isolated macOS headless browser resolver prevents com.google.Chrome Launch
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('NLE multi-track timeline model builds all 8 tracks, SFX cues, pauses, BGM, media assets, and snap points', () => {
+  const chapters = [
+    {
+      fps: 30,
+      chapterIndex: 1,
+      totalChapters: 1,
+      chapterTitle: '开场拆解',
+      chapterStartOffsetSec: 0,
+      chapterDurationSec: 10,
+      globalTotalDurationSec: 10,
+      audioFile: 'preview_demo/chap_01.wav',
+      showWaveform: true,
+      waveformStyle: 'silk_prism',
+      showSubtitles: true,
+      waveform: Array.from({ length: 300 }, (_, i) => [Math.abs(Math.sin(i / 10)), 0.4]),
+      scenes: [
+        {
+          id: 'ch1_s1',
+          primitive: 'live_web_showcase',
+          start: 0,
+          end: 5.5,
+          duration: 5.5,
+          diffStatus: 'modified',
+          data: {
+            videoFile: './assets/demo.mp4',
+            mode: 'full_bleed',
+            focusSequence: [{ x: 0.5, y: 0.5, scale: 1.4 }],
+            blurZones: [{ x: 0, y: 0, w: 0.1, h: 0.1 }],
+          },
+          clauses: [
+            {
+              sceneId: 'ch1_s1',
+              clauseIndex: 0,
+              voice: 'hahaxiong_en',
+              preset: 'en',
+              displayText: 'Hello world.',
+              ttsText: 'Hello world.',
+              reviewText: '你好世界。',
+              start: 0.2,
+              end: 2.1,
+              chars: [
+                { text: 'Hello', start: 0.2, end: 1.0 },
+                { text: 'world.', start: 1.0, end: 2.1 },
+              ],
+            },
+            {
+              sceneId: 'ch1_s1',
+              clauseIndex: 1,
+              voice: 'hahaxiong_en',
+              preset: 'hook',
+              displayText: 'Second sentence!',
+              ttsText: 'Second sentence!',
+              start: 2.6,
+              end: 4.8,
+              chars: [],
+            },
+          ],
+        },
+        {
+          id: 'ch1_s2',
+          primitive: 'focus_hud_demo',
+          start: 5.5,
+          end: 10,
+          duration: 4.5,
+          data: { imageFile: './assets/screen.png' },
+          clauses: [
+            {
+              sceneId: 'ch1_s2',
+              clauseIndex: 0,
+              displayText: 'Closing shot.',
+              ttsText: 'Closing shot.',
+              start: 5.7,
+              end: 9.2,
+              chars: [],
+            },
+          ],
+        },
+      ],
+      captions: [],
+    },
+  ];
+
+  const rawProject = {
+    slug: 'demo',
+    fps: 30,
+    speed_factor: 1.05,
+    pause_scale: 0.8,
+    default_voice: 'hahaxiong',
+    default_preset: 'chat',
+    bgm: { file: 'assets/bgm/soft_bed.mp3', gain_db: -22, duck_db: -10 },
+    chapters: [
+      {
+        title: '开场拆解',
+        scenes: [
+          {
+            id: 'ch1_s1',
+            primitive: 'live_web_showcase',
+            sfx: 'impact-bass-1',
+            clauses: [
+              { display_text: 'Hello world.' },
+              { display_text: 'Second sentence!', sfx: 'whoosh-short' },
+            ],
+          },
+          {
+            id: 'ch1_s2',
+            primitive: 'focus_hud_demo',
+            clauses: [{ display_text: 'Closing shot.' }],
+          },
+          {
+            id: 'ch1_s3_old',
+            primitive: 'ranked_bars',
+            disabled: true,
+            clauses: [{ display_text: 'Disabled scene' }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const notes = {
+    ch1_s1_c2: {
+      key: 'ch1_s1_c2',
+      type: 'clause',
+      chapterIndex: 1,
+      sceneId: 'ch1_s1',
+      clauseIdx: 2,
+      ts: '00:02',
+      text: 'Second sentence!',
+      tags: ['节奏'],
+      note: '停顿略长',
+    },
+  };
+
+  const model = runtime.buildNleTimelineModel(chapters, rawProject, notes, { ch1_s2: true }, 'preview_demo/master.wav');
+  assert.equal(model.fps, 30);
+  assert.equal(model.totalFrames, 300);
+  assert.equal(model.chapters.length, 1);
+  assert.equal(model.videoClips.length, 2);
+  assert.equal(model.videoClips[0].transitionKind, 'fade_only_full_bleed');
+  assert.equal(model.videoClips[0].approvalStatus, 'flagged');
+  assert.equal(model.videoClips[1].approvalStatus, 'approved');
+  assert.equal(model.mediaClips.length, 2);
+  assert.equal(model.mediaClips[0].focusKeyframeCount, 1);
+  assert.equal(model.mediaClips[0].blurZoneCount, 1);
+  assert.equal(model.overlayClips.length, 1); // HUD fallback when avatar disabled
+  assert.equal(model.subtitleClips.length, 3);
+  assert.equal(model.subtitleClips[0].chars.length, 2);
+  assert.ok(model.pauseGaps.length >= 2);
+  assert.equal(model.voiceClips.length, 3);
+  assert.equal(model.voiceClips[0].voice, 'hahaxiong_en');
+  assert.equal(model.sfxClips.length, 3); // scene explicit + clause explicit + kinetic auto on ch1_s2
+  assert.equal(model.bgmClips.length, 1);
+  assert.equal(model.bgmClips[0].gainDb, -22);
+  assert.equal(model.disabledScenes.length, 1);
+  assert.equal(model.noteMarkers.length, 1);
+  assert.equal(model.frameEnergies.length, 300);
+
+  assert.equal(runtime.formatSmpteTimecode(65.5, 30, true), '00:01:05:15');
+  assert.equal(runtime.formatSmpteTimecode(5, 30, false), '00:05:00');
+  const ticks = runtime.computeRulerTicks(20, 10, 30);
+  assert.ok(ticks.length > 5 && ticks.some((t) => t.major && t.label === '00:00'));
+
+  const snaps = runtime.collectSnapFrames(model);
+  assert.equal(runtime.snapFrameIfNear(164, snaps, 30, 30, 7), 165);
 });

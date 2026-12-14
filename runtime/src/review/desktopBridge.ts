@@ -213,17 +213,29 @@ export interface DirtyTtsItem {
 export interface RawProjectJson {
   slug?: string;
   title?: string;
+  archetype?: string;
+  voice_mode?: string;
   fps?: number;
   speed_factor?: number;
+  pause_scale?: number;
   show_subtitles?: boolean;
   show_waveform?: boolean;
   subtitle_font_size?: number;
+  chapter_hud_font_size?: number;
   waveform_style?: string;
   avatar?: unknown;
   default_voice?: string;
   default_preset?: string;
+  bgm?: unknown;
+  ambient_bed?: boolean;
+  sfx_gain_db?: number;
+  coherent_group_tts?: boolean;
+  auto_mood_presets?: boolean;
   chapters: Array<{
     title?: string;
+    voice?: string;
+    pause_scale?: number;
+    chapter_tail_pause_ms?: number;
     scenes: Array<{
       id: string;
       primitive: string;
@@ -232,7 +244,11 @@ export interface RawProjectJson {
       avatarMood?: string;
       avatarMoodDurationSec?: number;
       pause_after_ms?: number;
-      sfx?: boolean;
+      pause_scale?: number;
+      voice?: string;
+      preset?: string;
+      speed?: number;
+      sfx?: boolean | string | Record<string, any>;
       data?: Record<string, any>;
       clauses: Array<string | Record<string, any>>;
     }>;
