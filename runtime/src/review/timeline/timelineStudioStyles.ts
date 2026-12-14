@@ -839,7 +839,7 @@ export const TIMELINE_STUDIO_STYLES = `
 .nle-lane {
   position: relative;
   border-bottom: 1px solid #16161C;
-  overflow: hidden;
+  overflow: clip;
   background: #07070A;
 }
 .nle-lane:nth-child(even) {
@@ -1044,7 +1044,6 @@ export const TIMELINE_STUDIO_STYLES = `
 .nle-wave-canvas-sticky {
   position: sticky;
   left: 0;
-  top: 0;
   display: block;
   pointer-events: none;
   z-index: 2;
@@ -1100,6 +1099,7 @@ export const TIMELINE_STUDIO_STYLES = `
   background: linear-gradient(180deg, rgba(13, 148, 136, 0.34), rgba(15, 118, 110, 0.22));
   border-color: rgba(45, 212, 191, 0.62);
   border-top: 2px solid #2DD4BF;
+  overflow: clip;
   z-index: 3;
 }
 

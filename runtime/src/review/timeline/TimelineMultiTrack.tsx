@@ -27,6 +27,7 @@ export interface NleLoopRange {
 
 interface TimelineMultiTrackProps {
   model: NleTimelineModel;
+  resetKey?: string;
   currentFrame: number;
   isPlaying: boolean;
   selection: NleSelectionRef | null;
@@ -56,6 +57,7 @@ function sliderToPxPerSec(val: number, minPx: number): number {
 
 export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(({
   model,
+  resetKey,
   currentFrame,
   isPlaying,
   selection,
@@ -115,17 +117,21 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     setDidInitZoom(true);
   }, [didInitZoom, fitPxPerSec, model.totalDurationSec, viewportWidth]);
 
-  // Reset init zoom when totalDuration changes dramatically (switching project/edition)
+  // Reset init zoom when switching project/edition or when totalDuration changes dramatically
   const prevDurRef = useRef<number>(model.totalDurationSec);
+  const prevResetKeyRef = useRef<string | undefined>(resetKey);
   useEffect(() => {
-    if (Math.abs(prevDurRef.current - model.totalDurationSec) > 0.5) {
+    const contextChanged = resetKey !== prevResetKeyRef.current;
+    const durChanged = Math.abs(prevDurRef.current - model.totalDurationSec) > 0.5;
+    if (contextChanged || durChanged) {
+      prevResetKeyRef.current = resetKey;
       prevDurRef.current = model.totalDurationSec;
       const target = model.totalDurationSec <= 45 ? fitPxPerSec : Math.max(fitPxPerSec, Math.min(28, fitPxPerSec * 3.2));
       setPxPerSec(target);
       if (viewportRef.current) viewportRef.current.scrollLeft = 0;
       setScrollLeft(0);
     }
-  }, [fitPxPerSec, model.totalDurationSec]);
+  }, [fitPxPerSec, model.totalDurationSec, resetKey]);
 
   const totalContentWidth = Math.max(viewportWidth, Math.ceil(model.totalDurationSec * pxPerSec) + 48);
 
@@ -205,21 +211,30 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     }
   }, [currentFrame, followPlayhead, frameToPx, isPlaying, isScrubbing]);
 
-  // Ctrl/Cmd + Wheel zoom & horizontal scroll sync
-  const handleViewportWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
+  // Non-passive native wheel listener so Ctrl/Cmd+Wheel & macOS trackpad pinch prevent browser/Electron page zoom
+  const wheelZoomRef = useRef({ pxPerSec, zoomAnchored });
+  wheelZoomRef.current = { pxPerSec, zoomAnchored };
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const rect = e.currentTarget.getBoundingClientRect();
-        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-        zoomAnchored(pxPerSec * factor, e.clientX - rect.left);
+        if (e.deltaY === 0) return;
+        const rect = el.getBoundingClientRect();
+        const { pxPerSec: curPx, zoomAnchored: zoom } = wheelZoomRef.current;
+        const clampedDelta = Math.max(-48, Math.min(48, e.deltaY));
+        const factor = Math.exp(-clampedDelta * 0.0045);
+        zoom(curPx * factor, e.clientX - rect.left);
       } else if (e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         e.preventDefault();
-        e.currentTarget.scrollLeft += e.deltaY;
+        el.scrollLeft += e.deltaY;
       }
-    },
-    [pxPerSec, zoomAnchored]
-  );
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handleViewportScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const target = e.currentTarget;
@@ -246,15 +261,25 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     [model.fps, model.totalFrames, pxPerSec, snapEnabled, snapFrames]
   );
 
-  // Pointer-capture scrubbing on ruler or empty track background
+  // Pointer-capture scrubbing attached to inner content (leaves native scrollbars on viewport untouched)
   const handleStartScrub = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
-      // Ignore if clicking directly on a clip block (clip handles its own click)
+      // Ignore if clicking directly on a clip block, note pin, or external SFX label
       const target = e.target as HTMLElement;
-      if (target.closest('.nle-clip') || target.closest('.nle-note-pin')) return;
+      if (
+        target.closest('.nle-clip') ||
+        target.closest('.nle-note-pin') ||
+        target.closest('.nle-sfx-ext-lbl')
+      ) {
+        return;
+      }
       e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic or already-ended pointer captures
+      }
       setIsScrubbing(true);
       onSeekFrame(clientXToFrame(e.clientX, !e.altKey), false);
     },
@@ -635,17 +660,19 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
         <div
           className="nle-lanes-viewport"
           ref={viewportRef}
-          onWheel={handleViewportWheel}
           onScroll={handleViewportScroll}
-          onPointerDown={handleStartScrub}
-          onPointerMove={handleMoveScrub}
-          onPointerUp={handleEndScrub}
-          onPointerCancel={handleEndScrub}
-          onPointerLeave={() => {
-            if (!isScrubbing) setHoverInfo('');
-          }}
         >
-          <div className="nle-lanes-content" style={{ width: totalContentWidth }}>
+          <div
+            className="nle-lanes-content"
+            style={{ width: totalContentWidth }}
+            onPointerDown={handleStartScrub}
+            onPointerMove={handleMoveScrub}
+            onPointerUp={handleEndScrub}
+            onPointerCancel={handleEndScrub}
+            onPointerLeave={() => {
+              if (!isScrubbing) setHoverInfo('');
+            }}
+          >
             {/* Sticky Timecode Ruler */}
             <div className="nle-ruler-sticky" title="点击或拖动标尺定位播放头">
               {loopRange && (

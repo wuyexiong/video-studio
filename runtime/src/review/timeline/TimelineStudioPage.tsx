@@ -22,6 +22,7 @@ import type { ReviewNoteEntry } from '../timelineIndex';
 import {
   buildNleTimelineModel,
   formatSmpteTimecode,
+  resolveTimelinePlayerSync,
   type NleMediaAsset,
   type NleSelectionRef,
 } from './nleModel';
@@ -60,6 +61,7 @@ interface TimelineStudioPageProps {
   isMuted: boolean;
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
+  saveState?: 'idle' | 'saving' | 'saved';
   onReturnToReview: (lastFrame: number) => void;
   onSwitchEdition: (editionId: string) => void;
   onToggleHud: () => void;
@@ -94,6 +96,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   isMuted,
   notes,
   approvedScenes,
+  saveState = 'idle',
   onReturnToReview,
   onSwitchEdition,
   onToggleHud,
@@ -130,6 +133,10 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const loopRangeRef = useRef<NleLoopRange | null>(null);
   const lastFrameCommitRef = useRef<number>(0);
+  const currentFrameRef = useRef<number>(currentFrame);
+  currentFrameRef.current = currentFrame;
+  const initialFrameRef = useRef<number>(initialFrame);
+  const prevContextKeyRef = useRef<string | null>(null);
   const zoomApiRef = useRef<{
     zoomIn: () => void;
     zoomOut: () => void;
@@ -137,19 +144,14 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     toggleSnap: () => void;
   } | null>(null);
 
+  const projectContextKey = `${slug}::${activeEdition?.editionId || ''}::${playerInputProps.mode || ''}`;
+  const playerKey = `nle_${projectContextKey}_${model.totalFrames}`;
+
   useEffect(() => {
     loopRangeRef.current = loopRange;
   }, [loopRange]);
 
-  // Clamp currentFrame if edition changes
-  useEffect(() => {
-    setCurrentFrame((f) => Math.max(0, Math.min(model.totalFrames - 1, f)));
-    setSelection(null);
-    setHighlightedAsset(null);
-    setLoopRange(null);
-  }, [model.totalFrames, activeEdition?.editionId]);
-
-  // Sync mute state to Remotion Player
+  // Sync mute state whenever mute flag or Player instance changes
   useEffect(() => {
     const p = playerRef.current;
     if (!p) return;
@@ -159,20 +161,40 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     } catch {
       // ignore
     }
-  }, [isMuted, activeEdition?.editionId]);
+  }, [isMuted, playerKey]);
 
-  // Seek to initialFrame once Player mounts
-  const didInitSeekRef = useRef<boolean>(false);
+  // Synchronize Player frame, playback state, and listeners across initial mount, edition/project switch, and hot-reload
   useEffect(() => {
     const player = playerRef.current;
+    const isInitialMount = prevContextKeyRef.current === null;
+    const contextChanged = !isInitialMount && prevContextKeyRef.current !== projectContextKey;
+    prevContextKeyRef.current = projectContextKey;
+
+    const sync = resolveTimelinePlayerSync({
+      isInitialMount,
+      contextChanged,
+      initialFrame: initialFrameRef.current,
+      previousFrame: currentFrameRef.current,
+      totalFrames: model.totalFrames,
+    });
+
+    if (sync.resetPlaybackState) {
+      setIsPlaying(false);
+    }
+    if (sync.clearTransientUi) {
+      setSelection(null);
+      setHighlightedAsset(null);
+      setLoopRange(null);
+      setNoteInputOpen(false);
+    } else {
+      setLoopRange((lr) => (lr && lr.endFrame < model.totalFrames ? lr : null));
+    }
+
+    currentFrameRef.current = sync.targetFrame;
+    setCurrentFrame(sync.targetFrame);
     if (!player) return;
 
-    if (!didInitSeekRef.current && initialFrame > 0) {
-      didInitSeekRef.current = true;
-      const clamped = Math.max(0, Math.min(model.totalFrames - 1, Math.round(initialFrame)));
-      player.seekTo(clamped);
-      setCurrentFrame(clamped);
-    }
+    player.seekTo(sync.targetFrame);
 
     const onFrameUpdate: CallbackListener<'frameupdate'> = (e) => {
       const f = e.detail.frame;
@@ -205,7 +227,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
       player.removeEventListener('play', onPlay);
       player.removeEventListener('pause', onPause);
     };
-  }, [initialFrame, model.totalFrames, activeEdition?.editionId]);
+  }, [playerKey, projectContextKey, model.totalFrames]);
 
   const seekFrame = useCallback(
     (frame: number, shouldPlay = false) => {
@@ -532,7 +554,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
             <div className="nle-monitor-stage">
               <div className="nle-monitor-frame" ref={monitorFrameRef}>
                 <Player
-                  key={`nle_${activeEdition?.editionId || slug}_${model.totalFrames}`}
+                  key={playerKey}
                   ref={playerRef}
                   component={StudioFullVideo}
                   inputProps={playerInputProps}
@@ -664,6 +686,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
             currentFrame={currentFrame}
             notes={notes}
             approvedScenes={approvedScenes}
+            saveState={saveState}
             noteInputOpen={noteInputOpen}
             onToggleNoteInput={() => setNoteInputOpen((v) => !v)}
             onSeekFrame={seekFrame}
@@ -690,6 +713,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
         {/* Lower Full-Width Multi-Track Timeline */}
         <TimelineMultiTrack
           model={model}
+          resetKey={projectContextKey}
           currentFrame={currentFrame}
           isPlaying={isPlaying}
           selection={selection}

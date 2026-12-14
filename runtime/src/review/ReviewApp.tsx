@@ -51,6 +51,7 @@ import { ReviewBasket } from './ReviewBasket';
 import { ReviewTransportBar } from './ReviewTransportBar';
 import { ReviewFilterBar } from './ReviewFilterBar';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
+import { useNotesAutosave } from './useNotesAutosave';
 import { IconArrowLeft, IconBrandMark, IconSliders } from './Icons';
 import { TimelineStudioPage } from './timeline/TimelineStudioPage';
 import { TIMELINE_STUDIO_STYLES } from './timeline/timelineStudioStyles';
@@ -131,7 +132,6 @@ export const ReviewApp: React.FC = () => {
   const bundleVersionRef = useRef<string>('');
   const toastTimerRef = useRef<number | null>(null);
   const lastAutoScrollKeyRef = useRef<string>('');
-  const notesInitializedRef = useRef<boolean>(false);
   const loopRangeRef = useRef<LoopRange | null>(null);
   const loopModeRef = useRef<LoopMode>('off');
   const lastFrameCommitRef = useRef<number>(0);
@@ -250,11 +250,14 @@ export const ReviewApp: React.FC = () => {
   );
 
   const menuNavRef = useRef<(action: string) => void>(() => {});
+  const flushNotesRef = useRef<() => Promise<void>>(async () => {});
+  const resetNotesPersistenceRef = useRef<() => void>(() => {});
   const resetEditionUi = useCallback(() => {
-    notesInitializedRef.current = false;
+    resetNotesPersistenceRef.current();
     setNotes({});
     setApprovedScenes({});
     setOpenBoxes({});
+    setSaveState('idle');
     setCurrentFrame(0);
     setViewMode('full');
     setLoopMode('off');
@@ -296,58 +299,12 @@ export const ReviewApp: React.FC = () => {
   } = useDesktopWorkspace({
     bundleVersionRef,
     onFetchBundle: fetchBundle,
+    onBeforeContextSwitch: () => flushNotesRef.current(),
     onResetEditionUi: resetEditionUi,
     onSetLoadErr: setLoadErr,
     onToast: showToast,
     onMenuNavigate: (action) => menuNavRef.current(action),
   });
-
-  // Restore notes & approvals from server / localStorage
-  useEffect(() => {
-    if (!bundle?.slug || notesInitializedRef.current) return;
-    notesInitializedRef.current = true;
-    const lsNotesKey = `vstudio_player_notes_${bundle.slug}`;
-    const lsAppKey = `vstudio_player_approved_${bundle.slug}`;
-    (async () => {
-      try {
-        const res = await fetch('/api/notes', { cache: 'no-store' });
-        if (res.ok) {
-          const payload = await res.json();
-          const hasSrvNotes = payload?.notes && Object.keys(payload.notes).length > 0;
-          const hasSrvApp = payload?.approved && Object.keys(payload.approved).length > 0;
-          if (hasSrvNotes) setNotes(payload.notes);
-          if (hasSrvApp) setApprovedScenes(payload.approved);
-          if (hasSrvNotes || hasSrvApp) return;
-        }
-      } catch {
-        // fallback to localStorage
-      }
-      try {
-        const rawN = localStorage.getItem(lsNotesKey);
-        if (rawN) {
-          const parsed = JSON.parse(rawN);
-          if (parsed && typeof parsed === 'object') setNotes(parsed);
-        }
-        const rawA = localStorage.getItem(lsAppKey);
-        if (rawA) {
-          const parsedA = JSON.parse(rawA);
-          if (parsedA && typeof parsedA === 'object') setApprovedScenes(parsedA);
-        }
-      } catch {
-        // ignore
-      }
-    })();
-  }, [bundle?.slug]);
-
-  useEffect(() => {
-    if (!bundle?.slug || !notesInitializedRef.current) return;
-    try {
-      localStorage.setItem(`vstudio_player_notes_${bundle.slug}`, JSON.stringify(notes));
-      localStorage.setItem(`vstudio_player_approved_${bundle.slug}`, JSON.stringify(approvedScenes));
-    } catch {
-      // ignore
-    }
-  }, [bundle?.slug, notes, approvedScenes]);
 
   // Live hot-reload polling (/api/version every 1.5s, paused when window hidden)
   useEffect(() => {
@@ -647,35 +604,20 @@ export const ReviewApp: React.FC = () => {
     [bundle?.slug, bundle?.projectTitle, notes]
   );
 
-  const persistToServer = useCallback(
-    async (
-      nextNotes: Record<string, ReviewNoteEntry>,
-      nextApproved: Record<string, boolean>,
-      nextMarkdown: string,
-      silent = false
-    ) => {
-      if (!silent) setSaveState('saving');
-      try {
-        const res = await fetch('/api/notes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notes: nextNotes, approved: nextApproved, markdown: nextMarkdown }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (!silent) {
-          setSaveState('saved');
-          showToast(`已保存至 ${data.fileName || 'review_notes.md'}`);
-        }
-      } catch {
-        if (!silent) {
-          setSaveState('idle');
-          showToast('保存失败，可直接点「复制全文」粘贴给 Agent');
-        }
-      }
-    },
-    [showToast]
-  );
+  const { persistToServer, markNotesDirty, flushDirtyNotes, cancelAutosave, resetPersistence } = useNotesAutosave({
+    slug: bundle?.slug,
+    editionId: bundle?.editionId,
+    bundleVersion: bundle?.bundleVersion,
+    notes,
+    approvedScenes,
+    notesMarkdown,
+    setNotes,
+    setApprovedScenes,
+    setSaveState,
+    onToast: showToast,
+  });
+  flushNotesRef.current = flushDirtyNotes;
+  resetNotesPersistenceRef.current = resetPersistence;
 
   // Note & approval mutations
   const upsertNote = useCallback(
@@ -699,9 +641,9 @@ export const ReviewApp: React.FC = () => {
         delete copy[base.sceneId];
         return copy;
       });
-      setSaveState('idle');
+      markNotesDirty();
     },
-    []
+    [markNotesDirty]
   );
 
   const toggleSceneApproval = useCallback(
@@ -747,12 +689,15 @@ export const ReviewApp: React.FC = () => {
 
   const deleteSingleNote = useCallback(
     (key: string) => {
+      cancelAutosave();
       setNotes((prev) => {
         if (!prev[key]) return prev;
         const next = { ...prev };
         delete next[key];
         const nextMd = formatReviewNotesMarkdown(bundle?.slug || 'project', bundle?.projectTitle || '', next);
-        void persistToServer(next, approvedScenes, nextMd, true);
+        void persistToServer(next, approvedScenes, nextMd, true).then((ok) => {
+          if (ok) setSaveState('saved');
+        });
         return next;
       });
       setOpenBoxes((prev) => {
@@ -761,10 +706,9 @@ export const ReviewApp: React.FC = () => {
         delete next[key];
         return next;
       });
-      setSaveState('idle');
       showToast('已移除该条批注');
     },
-    [approvedScenes, bundle?.projectTitle, bundle?.slug, persistToServer, showToast]
+    [approvedScenes, bundle?.projectTitle, bundle?.slug, cancelAutosave, persistToServer, showToast]
   );
 
   const markCurrentPlayheadClause = useCallback(() => {
@@ -1072,16 +1016,18 @@ export const ReviewApp: React.FC = () => {
   }, []);
 
   const saveNotesToWorkspace = useCallback(async () => {
+    cancelAutosave();
     await persistToServer(notes, approvedScenes, notesMarkdown, false);
-  }, [persistToServer, notes, approvedScenes, notesMarkdown]);
+  }, [cancelAutosave, persistToServer, notes, approvedScenes, notesMarkdown]);
 
   const clearNotes = useCallback(async () => {
+    cancelAutosave();
     setNotes({});
     setOpenBoxes({});
-    setSaveState('idle');
     await persistToServer({}, approvedScenes, '', true);
+    setSaveState('saved');
     showToast('已清空修改清单（验收打勾保留）');
-  }, [approvedScenes, persistToServer, showToast]);
+  }, [approvedScenes, cancelAutosave, persistToServer, showToast]);
 
   const handleJumpToNote = useCallback(
     (entry: ReviewNoteEntry) => {
@@ -1113,12 +1059,13 @@ export const ReviewApp: React.FC = () => {
       showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
       return;
     }
+    cancelAutosave();
     await persistToServer(notes, approvedScenes, notesMarkdown, true);
     setSaveState('saved');
     const notesPath = bundle?.reviewNotesPath || `${activeEdition.outDir}/${activeEdition.slug}_review_notes.md`;
     const agentPrompt = `请读取审片修改意见单 ${notesPath} ，按其中标注逐条修改工程 ${activeEdition.projectFile} 并重新运行 --preview 刷新预览。`;
     copyToClipboard(agentPrompt, '已落盘并复制 Agent 修改指令，直接粘贴即可');
-  }, [activeEdition, approvedScenes, bundle?.reviewNotesPath, copyToClipboard, notes, notesMarkdown, persistToServer, showToast]);
+  }, [activeEdition, approvedScenes, bundle?.reviewNotesPath, cancelAutosave, copyToClipboard, notes, notesMarkdown, persistToServer, showToast]);
 
   const handleCopyMarkdown = useCallback(() => {
     if (!notesMarkdown) {
@@ -1193,12 +1140,14 @@ export const ReviewApp: React.FC = () => {
   }, [setShowHub]);
   const handleOpenTimelineStudio = useCallback(() => {
     playerRef.current?.pause();
+    setIsPlaying(false);
     setShowTimelineStudio(true);
   }, []);
   const handleReturnFromTimeline = useCallback(
     (lastFrame: number) => {
       const clamped = Math.max(0, Math.min(fullIndex.totalFrames - 1, Math.round(lastFrame || 0)));
       pendingSeekRef.current = { frame: clamped, play: false };
+      setIsPlaying(false);
       setCurrentFrame(clamped);
       setViewMode('full');
       setShowTimelineStudio(false);
@@ -1337,7 +1286,7 @@ export const ReviewApp: React.FC = () => {
           playerInputProps={playerInputProps} activeProject={activeProject} activeEdition={activeEdition}
           initialFrame={effectiveFullFrame} previewHud={previewHud} effectiveReviewSubMode={effectiveReviewSubMode}
           hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
-          playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes}
+          playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes} saveState={saveState}
           onReturnToReview={handleReturnFromTimeline} onSwitchEdition={handleSwitchEdition}
           onToggleHud={handleToggleHud} onSelectSubMode={handleSelectSubMode} onSelectRate={setPlaybackRate}
           onToggleMute={() => setIsMuted((v) => !v)} onOpenExport={handleOpenExport}

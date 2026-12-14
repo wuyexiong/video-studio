@@ -16,6 +16,7 @@ export type InspectorTab = 'review' | 'edit';
 interface UseDesktopWorkspaceParams {
   bundleVersionRef: React.MutableRefObject<string>;
   onFetchBundle: (isReload?: boolean, silentToast?: boolean) => Promise<void>;
+  onBeforeContextSwitch?: () => Promise<void>;
   onResetEditionUi: () => void;
   onSetLoadErr: (err: string) => void;
   onToast: (msg: string) => void;
@@ -25,6 +26,7 @@ interface UseDesktopWorkspaceParams {
 export function useDesktopWorkspace({
   bundleVersionRef,
   onFetchBundle,
+  onBeforeContextSwitch,
   onResetEditionUi,
   onSetLoadErr,
   onToast,
@@ -179,6 +181,7 @@ export function useDesktopWorkspace({
 
   const handleOpenProject = useCallback(
     async (targetPath: string, editionId?: string) => {
+      if (onBeforeContextSwitch) await onBeforeContextSwitch().catch(() => {});
       const res = await workspaceApi.openProject(targetPath, editionId, true);
       if (res.ok) {
         onResetEditionUi();
@@ -191,13 +194,14 @@ export function useDesktopWorkspace({
         onToast(`已打开 ${res.activeEdition.title} (${res.activeEdition.editionId.toUpperCase()})`);
       }
     },
-    [fetchEditorSource, onFetchBundle, onResetEditionUi, onToast]
+    [fetchEditorSource, onBeforeContextSwitch, onFetchBundle, onResetEditionUi, onToast]
   );
 
   const handleSwitchEdition = useCallback(
     async (editionId: string) => {
       if (!activeEdition || editionId === activeEdition.editionId) return;
       try {
+        if (onBeforeContextSwitch) await onBeforeContextSwitch().catch(() => {});
         const res = await workspaceApi.switchEdition(editionId);
         if (res.ok) {
           onResetEditionUi();
@@ -210,7 +214,7 @@ export function useDesktopWorkspace({
         onToast(`切换版本失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [activeEdition, fetchEditorSource, onFetchBundle, onResetEditionUi, onToast]
+    [activeEdition, fetchEditorSource, onBeforeContextSwitch, onFetchBundle, onResetEditionUi, onToast]
   );
 
   const handleApplyPatchSuccess = useCallback(

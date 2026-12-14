@@ -103,7 +103,9 @@ const entryCode = `
   export * from './src/core/AvatarOverlay';
   export * from './src/theme/tokens';
   export * from './src/review/timelineIndex';
+  export * from './src/review/useNotesAutosave';
   export * from './src/review/timeline/nleModel';
+  export * from './src/review/timeline/timelineStudioStyles';
 `;
 
 const buildResult = await esbuild.build({
@@ -1215,4 +1217,170 @@ test('NLE multi-track timeline model builds all 8 tracks, SFX cues, pauses, BGM,
 
   const snaps = runtime.collectSnapFrames(model);
   assert.equal(runtime.snapFrameIfNear(164, snaps, 30, 30, 7), 165);
+});
+
+test('NLE Batch 1 regressions: sticky waveform overflow:clip, safe rawData formatting, and Player sync on edition switch/hot-reload', () => {
+  // 1. Sticky waveform / BGM guard: .nle-lane and .nle-clip-bgm must use overflow: clip (not overflow: hidden)
+  const laneRuleMatch = runtime.TIMELINE_STUDIO_STYLES.match(/\.nle-lane\s*\{[^}]*\}/);
+  assert.ok(laneRuleMatch, '.nle-lane CSS rule should exist');
+  assert.ok(/overflow:\s*clip\s*;/.test(laneRuleMatch[0]), '.nle-lane must use overflow: clip for sticky waveform canvases');
+  assert.ok(!/overflow:\s*hidden\s*;/.test(laneRuleMatch[0]), '.nle-lane must not use overflow: hidden');
+
+  const bgmRuleMatch = runtime.TIMELINE_STUDIO_STYLES.match(/\.nle-clip-bgm\s*\{[^}]*\}/);
+  assert.ok(bgmRuleMatch, '.nle-clip-bgm CSS rule should exist');
+  assert.ok(/overflow:\s*clip\s*;/.test(bgmRuleMatch[0]), '.nle-clip-bgm must use overflow: clip for sticky label');
+
+  // 2. Inspector rawData safe formatting must never throw on undefined, symbol, function, or circular objects
+  assert.equal(runtime.formatInspectorRawValue(undefined), 'undefined');
+  assert.equal(runtime.formatInspectorRawValue(null), 'null');
+  assert.equal(runtime.formatInspectorRawValue(42), '42');
+  assert.equal(runtime.formatInspectorRawValue(false), 'false');
+  assert.equal(runtime.formatInspectorRawValue('hello'), 'hello');
+  assert.equal(runtime.formatInspectorRawValue(() => {}), '() => {}');
+  const circular = { a: 1 };
+  circular.self = circular;
+  assert.equal(runtime.formatInspectorRawValue(circular), '[Unserializable]');
+  assert.equal(runtime.formatInspectorRawJson(circular), '[Unserializable]');
+  assert.equal(runtime.formatInspectorRawJson(undefined), 'undefined');
+  const longObj = { text: 'x'.repeat(200) };
+  const formattedLong = runtime.formatInspectorRawValue(longObj, 40);
+  assert.equal(formattedLong.length, 41);
+  assert.ok(formattedLong.endsWith('…'));
+
+  // 3. Timeline Player sync state transitions
+  assert.deepEqual(
+    runtime.resolveTimelinePlayerSync({
+      isInitialMount: true,
+      contextChanged: false,
+      initialFrame: 420,
+      previousFrame: 0,
+      totalFrames: 900,
+    }),
+    { targetFrame: 420, resetPlaybackState: true, clearTransientUi: false }
+  );
+
+  // Edition / project switch resets to frame 0, paused, and clears selection/loop/notes UI
+  assert.deepEqual(
+    runtime.resolveTimelinePlayerSync({
+      isInitialMount: false,
+      contextChanged: true,
+      initialFrame: 420,
+      previousFrame: 500,
+      totalFrames: 1000,
+    }),
+    { targetFrame: 0, resetPlaybackState: true, clearTransientUi: true }
+  );
+
+  // Hot-reload on same project/edition preserves and clamps currentFrame while resetting playback state
+  assert.deepEqual(
+    runtime.resolveTimelinePlayerSync({
+      isInitialMount: false,
+      contextChanged: false,
+      initialFrame: 420,
+      previousFrame: 850,
+      totalFrames: 600,
+    }),
+    { targetFrame: 599, resetPlaybackState: true, clearTransientUi: false }
+  );
+
+  // Sticky waveform canvas rule should not carry redundant top: 0
+  const waveCanvasRule = runtime.TIMELINE_STUDIO_STYLES.match(/\.nle-wave-canvas-sticky\s*\{[^}]*\}/);
+  assert.ok(waveCanvasRule && /position:\s*sticky/.test(waveCanvasRule[0]) && !/top:\s*0/.test(waveCanvasRule[0]));
+});
+
+test('Notes autosave controller: debounced save, immediate pre-switch flush, edit-during-inflight re-flush, retry, cancel & beacon', async () => {
+  const states = [];
+  const persisted = [];
+  let shouldFailNext = false;
+  let resolveSlow = null;
+
+  const ctrl = runtime.createNotesAutosaveController({
+    persist: async (snap) => {
+      if (resolveSlow) {
+        await new Promise((r) => {
+          const prev = resolveSlow;
+          resolveSlow = null;
+          prev(r);
+        });
+      }
+      if (shouldFailNext) {
+        shouldFailNext = false;
+        return false;
+      }
+      persisted.push({ slug: snap.slug, md: snap.notesMarkdown });
+      return true;
+    },
+    onStateChange: (s) => states.push(s),
+  });
+
+  // 1. Debounced auto-save fires automatically
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v1' } }, approvedScenes: {}, notesMarkdown: 'md_v1' });
+  ctrl.markDirty();
+  ctrl.scheduleDebounced(20);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].md, 'md_v1');
+  assert.equal(ctrl.isDirty(), false);
+  assert.equal(states[states.length - 1], 'saved');
+
+  // 2. Immediate pre-switch flush cancels debounce and persists synchronously before caller proceeds
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v2' } }, approvedScenes: {}, notesMarkdown: 'md_v2' });
+  ctrl.markDirty();
+  ctrl.scheduleDebounced(5000); // long timer
+  const ok2 = await ctrl.flush();
+  assert.equal(ok2, true);
+  assert.equal(persisted.length, 2);
+  assert.equal(persisted[1].md, 'md_v2');
+  assert.equal(ctrl.isDirty(), false);
+
+  // 3. Edit occurring while POST is in-flight triggers a follow-up flush with latest snapshot
+  let releaseFirst;
+  resolveSlow = (done) => {
+    releaseFirst = done;
+  };
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v3a' } }, approvedScenes: {}, notesMarkdown: 'md_v3a' });
+  ctrl.markDirty();
+  const flushP = ctrl.flush();
+  await new Promise((r) => setTimeout(r, 10));
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v3b' } }, approvedScenes: {}, notesMarkdown: 'md_v3b' });
+  ctrl.markDirty();
+  releaseFirst();
+  await flushP;
+  assert.equal(persisted.length, 4);
+  assert.equal(persisted[2].md, 'md_v3a');
+  assert.equal(persisted[3].md, 'md_v3b');
+  assert.equal(ctrl.isDirty(), false);
+
+  // 4. Failed persist keeps dirty=true so next flush retries
+  shouldFailNext = true;
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v4' } }, approvedScenes: {}, notesMarkdown: 'md_v4' });
+  ctrl.markDirty();
+  assert.equal(await ctrl.flush(), false);
+  assert.equal(ctrl.isDirty(), true);
+  assert.equal(await ctrl.flush(), true);
+  assert.equal(ctrl.isDirty(), false);
+  assert.equal(persisted[persisted.length - 1].md, 'md_v4');
+
+  // 5. Cancel aborts pending debounce so edition switch never writes old data
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v5' } }, approvedScenes: {}, notesMarkdown: 'md_v5' });
+  ctrl.markDirty();
+  ctrl.scheduleDebounced(15);
+  ctrl.cancel();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(ctrl.isDirty(), false);
+  assert.equal(persisted[persisted.length - 1].md, 'md_v4');
+
+  // 6. Beacon fallback sends JSON payload on window close and clears dirty flag
+  const beacons = [];
+  ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v6' } }, approvedScenes: {}, notesMarkdown: 'md_v6' });
+  ctrl.markDirty();
+  const sent = ctrl.flushBeacon((url, blob) => {
+    beacons.push({ url, size: blob.size });
+    return true;
+  });
+  assert.equal(sent, true);
+  assert.equal(ctrl.isDirty(), false);
+  assert.equal(beacons.length, 1);
+  assert.equal(beacons[0].url, '/api/notes');
+  assert.ok(beacons[0].size > 10);
 });

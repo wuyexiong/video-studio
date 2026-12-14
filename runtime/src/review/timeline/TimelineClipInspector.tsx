@@ -11,6 +11,8 @@ import {
 } from '../Icons';
 import { formatTimecode, type ReviewNoteEntry } from '../timelineIndex';
 import {
+  formatInspectorRawJson,
+  formatInspectorRawValue,
   formatSmpteTimecode,
   type NleClipKind,
   type NleSelectionRef,
@@ -25,6 +27,7 @@ interface TimelineClipInspectorProps {
   currentFrame: number;
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
+  saveState?: 'idle' | 'saving' | 'saved';
   noteInputOpen: boolean;
   onToggleNoteInput: () => void;
   onSeekFrame: (frame: number, shouldPlay?: boolean) => void;
@@ -68,6 +71,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
   currentFrame,
   notes,
   approvedScenes,
+  saveState = 'idle',
   noteInputOpen,
   onToggleNoteInput,
   onSeekFrame,
@@ -267,17 +271,24 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
             <IconMessageSquare size={11} />
             审片备注 · {noteTarget.label}
           </span>
-          {activeNote && (
-            <button
-              type="button"
-              className="rv-mini"
-              onClick={() => onDeleteNote(noteTarget.key)}
-              title="删除此条审片备注"
-              style={{ color: '#FF8084' }}
-            >
-              <IconTrash size={10} />
-            </button>
-          )}
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            {activeNote && saveState !== 'idle' && (
+              <span style={{ fontSize: 10, color: saveState === 'saved' ? '#62C073' : '#909090' }}>
+                {saveState === 'saving' ? '保存中…' : '已自动落盘'}
+              </span>
+            )}
+            {activeNote && (
+              <button
+                type="button"
+                className="rv-mini"
+                onClick={() => onDeleteNote(noteTarget.key)}
+                title="删除此条审片备注"
+                style={{ color: '#FF8084' }}
+              >
+                <IconTrash size={10} />
+              </button>
+            )}
+          </span>
         </div>
         <div className="nle-note-tags">
           {QUICK_NOTE_TAGS.map((tag) => {
@@ -605,7 +616,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
                     className="rv-mini"
                     onClick={() =>
                       onCopyToClipboard(
-                        JSON.stringify(resolved.clip!.rawData, null, 2),
+                        formatInspectorRawJson(resolved.clip!.rawData),
                         `已复制 ${resolved.clip!.sceneId} 参数 JSON`
                       )
                     }
@@ -631,18 +642,14 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
                     wordBreak: 'break-word',
                   }}
                 >
-                  {JSON.stringify(resolved.clip.rawData, null, 2)}
+                  {formatInspectorRawJson(resolved.clip.rawData)}
                 </pre>
               ) : (
                 <div className="nle-kv-grid">
                   {Object.entries(resolved.clip.rawData).map(([k, v]) => (
                     <React.Fragment key={k}>
                       <span className="nle-kv-k">{k}</span>
-                      <span className="nle-kv-v">
-                        {typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
-                          ? String(v)
-                          : JSON.stringify(v).slice(0, 140)}
-                      </span>
+                      <span className="nle-kv-v">{formatInspectorRawValue(v)}</span>
                     </React.Fragment>
                   ))}
                   {Object.keys(resolved.clip.rawData).length === 0 && (

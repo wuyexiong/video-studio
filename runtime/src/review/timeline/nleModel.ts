@@ -1316,3 +1316,65 @@ export function snapFrameIfNear(
   }
   return bestDist <= maxDeltaFrames ? best : rawFrame;
 }
+
+export function formatInspectorRawValue(v: unknown, maxLen = 140): string {
+  if (v === undefined) return 'undefined';
+  if (v === null) return 'null';
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+    return String(v);
+  }
+  try {
+    const serialized = JSON.stringify(v);
+    if (serialized === undefined) return String(v);
+    return serialized.length > maxLen ? `${serialized.slice(0, maxLen)}…` : serialized;
+  } catch {
+    return '[Unserializable]';
+  }
+}
+
+export function formatInspectorRawJson(obj: unknown): string {
+  try {
+    const serialized = JSON.stringify(obj, null, 2);
+    return serialized ?? 'undefined';
+  } catch {
+    return '[Unserializable]';
+  }
+}
+
+export interface TimelinePlayerSyncInput {
+  isInitialMount: boolean;
+  contextChanged: boolean;
+  initialFrame: number;
+  previousFrame: number;
+  totalFrames: number;
+}
+
+export interface TimelinePlayerSyncResult {
+  targetFrame: number;
+  resetPlaybackState: boolean;
+  clearTransientUi: boolean;
+}
+
+export function resolveTimelinePlayerSync(input: TimelinePlayerSyncInput): TimelinePlayerSyncResult {
+  const maxFrame = Math.max(0, Math.round(input.totalFrames || 1) - 1);
+  const clamp = (f: number) => Math.max(0, Math.min(maxFrame, Math.round(Number.isFinite(f) ? f : 0)));
+  if (input.isInitialMount) {
+    return {
+      targetFrame: clamp(input.initialFrame),
+      resetPlaybackState: true,
+      clearTransientUi: false,
+    };
+  }
+  if (input.contextChanged) {
+    return {
+      targetFrame: 0,
+      resetPlaybackState: true,
+      clearTransientUi: true,
+    };
+  }
+  return {
+    targetFrame: clamp(input.previousFrame),
+    resetPlaybackState: true,
+    clearTransientUi: false,
+  };
+}
