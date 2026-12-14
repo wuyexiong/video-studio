@@ -98,9 +98,10 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
 
 ### PNGTuber Companion IP Avatar (`"avatar"`)
 - **Zero External Software**: Rendered natively inside Remotion from local transparent PNGs + precomputed 30fps `waveform` (`idle`, `blink`, `talk`, `talk_blink` + any dynamically discovered `<mood>.png` reaction stickers inside the pack folder).
-- **Top-Level Activation**:
-  - `"avatar": "default"` (or `true`): loads the user's global `default_avatar` directory from `.vstudio.local.json` / `$VSTUDIO_DEFAULT_AVATAR` (default `200px`, frameless `"sticker"` style, warm `"amber"` non-green glow, bottom-left; automatically narrows subtitle `maxWidth` to prevent collision).
-  - `"avatar": { "pack": "default", "size_px": 200, "shape": "sticker", "glow_mode": "amber", "motion": "editorial", "reaction_duration_sec": 2.8, "hide_on_chapter_cards": false }` for fine overrides (`glow_mode`: `"amber" | "white" | "mood" | "none"` — strictly zero green).
+- **Chinese Default Policy & Top-Level Activation**:
+  - **Chinese videos default ON**: Chinese-language projects automatically load the user's configured global `default_avatar` pack (from `$VSTUDIO_DEFAULT_AVATAR`, `.vstudio.local.json`, or `~/.config/video-studio/avatar`) even when `"avatar"` is omitted in `video_project.json` (gracefully no-op if no global pack is installed; set `"avatar_auto_zh": false` or `VSTUDIO_AVATAR_AUTO_ZH=0` to disable globally). English / non-Chinese videos remain off by default unless explicitly enabled.
+  - Explicit opt-out: `"avatar": false`, `"avatar": "none"`, `"avatar": {"enabled": false}`, or CLI `--no-avatar` / `--avatar none`.
+  - Explicit opt-in / override: `"avatar": "default"` (or `true`), or `"avatar": { "pack": "default", "size_px": 200, "shape": "sticker", "glow_mode": "amber", "motion": "editorial", "reaction_duration_sec": 2.8, "hide_on_chapter_cards": false }` (`glow_mode`: `"amber" | "white" | "mood" | "none"` — strictly zero green; automatically narrows subtitle `maxWidth` to prevent collision).
   - CLI override: `--avatar default` / `--avatar /path/to/pack` / `--no-avatar`.
 - **Per-Scene & Per-Clause Mood Triggers**:
   - Scene-level: `"avatar": false` hides the mascot on a single scene; `"avatarMood": "inspect"` pops in `<mood>.png` for `reaction_duration_sec` (default `2.8s`, or `"avatarMoodDurationSec": 0` / `"scene"` to hold for the full scene) before smoothly returning to lip-synced talking.

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,15 @@ VALID_AVATAR_GLOW_MODES = {"amber", "white", "mood", "none"}
 VALID_AVATAR_MOTIONS = {"editorial", "bouncy", "still"}
 VALID_AVATAR_POSITIONS = {"bottom_left", "bottom_right"}
 VALID_AVATAR_SENSITIVITIES = {"calm", "balanced", "lively"}
+
+_DISABLED_AVATAR_VALUES = {"none", "off", "false", "0", ""}
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_NON_ZH_EAST_ASIAN_RE = re.compile(r"[\u3040-\u30ff\uac00-\ud7af]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]+")
+_EN_VOICE_HINTS = {"english", "en", "en_main", "en_us", "en_gb", "英文", "英语"}
+_EN_PRESET_HINTS = {"en", "english", "en_us", "en_gb"}
+_ZH_LANG_HINTS = {"zh", "zh-cn", "zh_cn", "zh-tw", "zh_tw", "zh-hk", "zh_hk", "chinese", "cn", "mandarin", "中文"}
+_ZH_PRESET_HINTS = {"zh", "zh_cn", "zh_tw", "chinese"}
 
 DEFAULT_AVATAR_OPTIONS: dict[str, Any] = {
     "sizePx": 200,
@@ -180,6 +190,124 @@ def discover_avatar_sprites(pack_dir: Path) -> tuple[dict[str, Path], dict[str, 
     return discovered, manifest
 
 
+def _extract_clause_spoken_text(cl: Any) -> str:
+    """Return spoken narration text for a raw or normalized clause (ignoring preview-only zh_text/translation)."""
+    if isinstance(cl, str):
+        return cl.strip()
+    if isinstance(cl, dict):
+        primary = ""
+        for key in ("display_text", "text"):
+            val = cl.get(key)
+            if isinstance(val, str) and val.strip():
+                primary = val.strip()
+                break
+        tts = cl.get("tts_text")
+        tts_str = tts.strip() if isinstance(tts, str) else ""
+        if primary:
+            if _CJK_RE.search(primary) or not tts_str:
+                return primary
+            if _CJK_RE.search(tts_str):
+                return tts_str
+            return primary
+        return tts_str
+    return ""
+
+
+def _is_zh_avatar_auto_enabled(local_config: dict[str, Any] | None) -> bool:
+    """Return True unless user explicitly disables Chinese auto-default avatar via env or local config."""
+    env_flag = os.environ.get("VSTUDIO_AVATAR_AUTO_ZH")
+    if env_flag is not None and env_flag.strip() != "":
+        return env_flag.strip().lower() not in {"0", "false", "no", "off"}
+    if isinstance(local_config, dict) and "avatar_auto_zh" in local_config and local_config["avatar_auto_zh"] is not None:
+        raw = local_config["avatar_auto_zh"]
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    return True
+
+
+def is_chinese_video_project(proj: dict[str, Any]) -> bool:
+    """
+    Determine whether `proj` is a Chinese-language video project.
+    - Honors explicit `language` / `lang` first.
+    - Treats explicit English voice/preset (`default_preset="en"`, `default_voice="english"`, etc.) as non-Chinese.
+    - Inspects spoken `clauses` (strictly ignoring preview-only `zh_text` / `translation` / `review_text`) so
+      English editions with Chinese review glosses are never misclassified, while bilingual Chinese tech scripts
+      with English terms are accurately recognized as Chinese.
+    """
+    if not isinstance(proj, dict) or not proj:
+        return False
+
+    raw_lang = str(proj.get("language") or proj.get("lang") or "").strip().lower()
+    if raw_lang:
+        return raw_lang in _ZH_LANG_HINTS or raw_lang.startswith("zh-") or raw_lang.startswith("zh_")
+
+    default_preset = str(proj.get("default_preset") or "").strip().lower()
+    if default_preset in _EN_PRESET_HINTS or default_preset.startswith("en_") or default_preset.startswith("en-"):
+        return False
+
+    default_voice = str(proj.get("default_voice") or proj.get("voice") or "").strip().lower()
+    if default_voice in _EN_VOICE_HINTS or default_voice.startswith("en_") or default_voice.startswith("en-"):
+        return False
+
+    chapters = proj.get("chapters")
+    enabled_texts: list[str] = []
+    all_texts: list[str] = []
+    if isinstance(chapters, list):
+        for ch in chapters:
+            if not isinstance(ch, dict):
+                continue
+            for sc in ch.get("scenes") or []:
+                if not isinstance(sc, dict):
+                    continue
+                sc_disabled = bool(sc.get("disabled"))
+                for cl in sc.get("clauses") or []:
+                    txt = _extract_clause_spoken_text(cl)
+                    if not txt:
+                        continue
+                    all_texts.append(txt)
+                    if not sc_disabled:
+                        enabled_texts.append(txt)
+
+    spoken_texts = enabled_texts or all_texts
+    if spoken_texts:
+        total_clauses = len(spoken_texts)
+        cjk_clauses = 0
+        cjk_chars = 0
+        kana_hangul_chars = 0
+        latin_words = 0
+        for txt in spoken_texts:
+            n_cjk = len(_CJK_RE.findall(txt))
+            if n_cjk > 0:
+                cjk_clauses += 1
+                cjk_chars += n_cjk
+            kana_hangul_chars += len(_NON_ZH_EAST_ASIAN_RE.findall(txt))
+            latin_words += len(_LATIN_WORD_RE.findall(txt))
+        if kana_hangul_chars > 0 and kana_hangul_chars >= max(3, int(cjk_chars * 0.15)):
+            return False
+        if cjk_chars == 0:
+            return False
+        if cjk_chars == 1 and latin_words >= 3:
+            return False
+        return (cjk_clauses / total_clauses) >= 0.35
+
+    # Metadata-only fallback when no spoken clauses are present
+    slug = str(proj.get("slug") or "").strip().lower()
+    if slug.endswith("_en") or slug.endswith("-en"):
+        return False
+    if default_preset in _ZH_PRESET_HINTS:
+        return True
+    meta_parts = [str(proj.get("title") or "")]
+    if isinstance(chapters, list):
+        for ch in chapters:
+            if isinstance(ch, dict) and ch.get("title"):
+                meta_parts.append(str(ch["title"]))
+    meta_blob = " ".join(meta_parts)
+    n_meta_cjk = len(_CJK_RE.findall(meta_blob))
+    n_meta_non_zh = len(_NON_ZH_EAST_ASIAN_RE.findall(meta_blob))
+    return n_meta_cjk > 0 and n_meta_non_zh == 0
+
+
 def resolve_avatar_config(
     proj: dict[str, Any],
     proj_dir: Path | None = None,
@@ -188,6 +316,9 @@ def resolve_avatar_config(
 ) -> dict[str, Any] | None:
     """
     Resolve project + global PNGTuber avatar pack configuration.
+    Chinese video projects automatically default to the user's configured global `default_avatar`
+    pack when `avatar` is omitted (gracefully returning `None` if no global pack is installed),
+    while explicit `"avatar": false` / `"none"` / `--no-avatar` always disables it.
     Returns `None` when disabled, or a normalized config dict containing discovered sprites.
     """
     lcfg = LOCAL_CONFIG if local_config is None else local_config
@@ -198,15 +329,25 @@ def resolve_avatar_config(
         return None
 
     raw_spec = proj.get("avatar") if isinstance(proj, dict) else None
+    is_implicit_default = False
     if not override_norm:
-        if raw_spec is None or raw_spec is False:
+        if raw_spec is False:
+            return None
+        if isinstance(raw_spec, str) and raw_spec.strip().lower() in _DISABLED_AVATAR_VALUES:
             return None
         if isinstance(raw_spec, dict) and raw_spec.get("enabled") is False:
             return None
+        if raw_spec is None:
+            if _is_zh_avatar_auto_enabled(lcfg) and is_chinese_video_project(proj):
+                is_implicit_default = True
+            else:
+                return None
 
     spec_dict: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
     if override_norm:
         pack_ref: Any = override_norm
+    elif is_implicit_default:
+        pack_ref = "default"
     elif isinstance(raw_spec, (str, bool)):
         pack_ref = raw_spec
     else:
@@ -223,11 +364,15 @@ def resolve_avatar_config(
             if fallback.is_dir():
                 raw_path = str(fallback)
         if not raw_path:
+            if is_implicit_default:
+                return None
             raise ValueError(
                 "Project requests 'avatar: default', but no global default_avatar directory is configured. "
                 "Set \"default_avatar\" in .vstudio.local.json or $VSTUDIO_DEFAULT_AVATAR."
             )
         pack_dir = Path(str(raw_path)).expanduser().resolve()
+        if is_implicit_default and not pack_dir.is_dir():
+            return None
     else:
         raw_p = Path(str(pack_ref).strip()).expanduser()
         if raw_p.is_absolute():
@@ -242,7 +387,12 @@ def resolve_avatar_config(
                     f"Security error: avatar path {pack_ref!r} escapes project directory {resolved_proj}."
                 )
 
-    sprites, manifest = discover_avatar_sprites(pack_dir)
+    try:
+        sprites, manifest = discover_avatar_sprites(pack_dir)
+    except ValueError:
+        if is_implicit_default:
+            return None
+        raise
 
     # Merge defaults: built-in -> avatar.json defaults -> .vstudio.local.json avatar_defaults -> project spec
     merged = dict(DEFAULT_AVATAR_OPTIONS)

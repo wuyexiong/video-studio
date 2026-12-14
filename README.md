@@ -110,6 +110,8 @@ Zero machine-specific paths are hardcoded in source. Override paths via environm
 | `VSTUDIO_VOICE_ROOT` | `voice_clone_root` | `~/VoiceClone` | Root directory containing `voices/registry.json` & weights |
 | `VSTUDIO_VOICE_REGISTRY` | `voice_registry_path` | `$VSTUDIO_VOICE_ROOT/voices/registry.json` | Explicit voice registry JSON path |
 | `VSTUDIO_DEFAULT_VOICE` | `default_voice` | `default` | Default voice ID when `--voice` is omitted |
+| `VSTUDIO_DEFAULT_AVATAR` | `default_avatar` | `~/.config/video-studio/avatar` | Global PNGTuber IP avatar pack directory (auto-enabled by default for Chinese videos when present) |
+| `VSTUDIO_AVATAR_AUTO_ZH` | `avatar_auto_zh` | `true` | Auto-enable `default_avatar` on Chinese video projects when `"avatar"` is omitted (`false` / `0` to opt out globally) |
 | `VSTUDIO_TTS_URL` | `tts_api_url` | `http://127.0.0.1:9880` | Local GPT-SoVITS HTTP endpoint (bypasses system proxy) |
 | `VSTUDIO_CHROME_PATH` | `chrome_path` | Isolated `chrome-headless-shell` | Explicit Chrome/Chromium override (on macOS, default avoids `/Applications/Google Chrome.app` to prevent LaunchServices Dock lockups) |
 | `VSTUDIO_RENDER_BROWSER` | — | `auto` (`chrome-headless-shell`) | Remotion render/storyboard browser override: `auto`, `headless-shell`, `chrome`, or binary path |

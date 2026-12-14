@@ -332,7 +332,7 @@ def main():
     parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
     parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. default, narrator, female_01, 女声)")
     parser.add_argument("--avatar", type=str, default=None, help="Override PNGTuber avatar pack ('default', pack directory path, or 'none' to disable)")
-    parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay even if enabled in video_project.json")
+    parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay (including Chinese default IP avatar or project-configured avatar)")
     parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
     parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")

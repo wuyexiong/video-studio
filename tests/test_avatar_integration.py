@@ -1,20 +1,24 @@
 """Unit tests for global & per-project PNGTuber IP avatar discovery, staging, linting, and cache isolation."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from vstudio import avatar as avatar_mod
 from vstudio.avatar import (
     discover_avatar_sprites,
     extract_clause_avatar_mood,
     extract_scene_avatar_fields,
+    is_chinese_video_project,
     resolve_avatar_config,
     stage_avatar_pack,
 )
@@ -22,6 +26,7 @@ from vstudio.chapter_builders import build_chapters_dry_preview_mode
 from vstudio.exporter import build_chapter_render_cache_key
 from vstudio.linter import lint_project
 from vstudio.preview_review import compute_scene_content_hash
+from vstudio.studio_daemon import stage_preview_bundle
 
 
 def _make_dummy_pack(pack_dir: Path, extra_moods: tuple[str, ...] = ("hello", "idea", "inspect", "approve")) -> Path:
@@ -179,6 +184,202 @@ class TestAvatarIntegration(unittest.TestCase):
             staged_idle = root / "pub" / payload["sprites"]["idle"]
             with Image.open(staged_idle) as im:
                 self.assertEqual(im.size, (512, 512))
+
+    def test_is_chinese_video_project_language_detection(self):
+        self.assertFalse(is_chinese_video_project({}))
+        self.assertTrue(
+            is_chinese_video_project(
+                {
+                    "slug": "zh_tech",
+                    "default_preset": "chat",
+                    "chapters": [
+                        {
+                            "title": "第一章",
+                            "scenes": [
+                                {
+                                    "id": "s1",
+                                    "clauses": [
+                                        "挂三个终端跑 Claude Code，",
+                                        {"display_text": "像 Beehiiv 分成达 60%", "tts_text": "像 Beehive 分成达百分之六十。"},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        # English project with Chinese review glosses (`zh_text` / `translation`) must NOT be treated as Chinese
+        self.assertFalse(
+            is_chinese_video_project(
+                {
+                    "slug": "en_bilingual_demo",
+                    "title": "English Demo",
+                    "chapters": [
+                        {
+                            "title": "Hook",
+                            "scenes": [
+                                {
+                                    "id": "s1",
+                                    "clauses": [
+                                        {"text": "Only 141 US ratings total.", "zh_text": "美区一共只有 141 条评分。"},
+                                        {"display_text": "It pulls $1M+ a year.", "translation": "却悄悄年入百万美金。"},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        # Explicit English voice / preset always marks non-Chinese
+        self.assertFalse(
+            is_chinese_video_project(
+                {
+                    "slug": "en_voice_demo",
+                    "default_voice": "english",
+                    "default_preset": "en",
+                    "chapters": [{"scenes": [{"id": "s1", "clauses": ["Hello world."]}]}],
+                }
+            )
+        )
+        # Japanese & Korean scripts must NOT trigger Chinese default
+        self.assertFalse(
+            is_chinese_video_project(
+                {"chapters": [{"scenes": [{"id": "s1", "clauses": ["これは日本語のテスト動画です。"]}]}]}
+            )
+        )
+        self.assertFalse(
+            is_chinese_video_project(
+                {"chapters": [{"scenes": [{"id": "s1", "clauses": ["한국어 테스트 영상입니다."]}]}]}
+            )
+        )
+        # Explicit language field overrides heuristics
+        self.assertTrue(is_chinese_video_project({"language": "zh-CN", "chapters": [{"scenes": [{"clauses": ["Hi"]}]}]}))
+        self.assertFalse(is_chinese_video_project({"lang": "en", "chapters": [{"scenes": [{"clauses": ["中文测试。"]}]}]}))
+
+    def test_chinese_videos_default_to_global_avatar_and_respect_opt_outs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pack = _make_dummy_pack(root / "brown_bear_default", extra_moods=("hello", "idea", "inspect"))
+            local_cfg = {
+                "default_avatar": str(pack),
+                "avatar_defaults": {"size_px": 200, "shape": "sticker", "glow_mode": "mood"},
+            }
+            zh_proj = {
+                "slug": "zh_demo",
+                "title": "中文深度拆解",
+                "default_preset": "chat",
+                "chapters": [
+                    {
+                        "title": "开场",
+                        "scenes": [
+                            {
+                                "id": "s1",
+                                "primitive": "chapter_card",
+                                "avatarMood": "idea",
+                                "clauses": ["今天咱们拆解一款年入百万美金的独立产品。"],
+                                "data": {"headline": "中文拆解"},
+                            }
+                        ],
+                    }
+                ],
+            }
+            en_proj = {
+                "slug": "en_demo",
+                "title": "English Teardown",
+                "default_voice": "english",
+                "default_preset": "en",
+                "chapters": [
+                    {
+                        "title": "Hook",
+                        "scenes": [
+                            {
+                                "id": "s1",
+                                "primitive": "chapter_card",
+                                "clauses": [{"text": "Today we tear down a $1M indie app.", "zh_text": "今天拆解百万独立产品。"}],
+                                "data": {"headline": "Indie App"},
+                            }
+                        ],
+                    }
+                ],
+            }
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VSTUDIO_DEFAULT_AVATAR", None)
+                os.environ.pop("VSTUDIO_AVATAR_AUTO_ZH", None)
+
+                # 1. Chinese project omitting `avatar` automatically uses configured default_avatar (Little Bear IP)
+                cfg_zh = resolve_avatar_config(zh_proj, proj_dir=root, local_config=local_cfg)
+                assert cfg_zh is not None
+                self.assertEqual(cfg_zh["packName"], "test_bear")
+                self.assertEqual(cfg_zh["glowMode"], "mood")
+                self.assertIn("idea", cfg_zh["availableMoods"])
+
+                # 2. English project omitting `avatar` stays off by default, unless explicitly opted in
+                self.assertIsNone(resolve_avatar_config(en_proj, proj_dir=root, local_config=local_cfg))
+                cfg_en_opt_in = resolve_avatar_config(
+                    {**en_proj, "avatar": "default"}, proj_dir=root, local_config=local_cfg
+                )
+                assert cfg_en_opt_in is not None
+                self.assertEqual(cfg_en_opt_in["packName"], "test_bear")
+
+                # 3. All explicit opt-outs disable avatar on Chinese projects
+                for opt_out in (False, "none", "off", "false", "", {"enabled": False}):
+                    self.assertIsNone(
+                        resolve_avatar_config({**zh_proj, "avatar": opt_out}, proj_dir=root, local_config=local_cfg),
+                        f"Expected avatar={opt_out!r} to disable avatar on Chinese video",
+                    )
+                self.assertIsNone(
+                    resolve_avatar_config(zh_proj, proj_dir=root, avatar_override="none", local_config=local_cfg)
+                )
+                # Global local_config / env opt-out still allows explicit `"avatar": "default"`
+                self.assertIsNone(
+                    resolve_avatar_config(zh_proj, proj_dir=root, local_config={**local_cfg, "avatar_auto_zh": False})
+                )
+                self.assertIsNotNone(
+                    resolve_avatar_config(
+                        {**zh_proj, "avatar": "default"},
+                        proj_dir=root,
+                        local_config={**local_cfg, "avatar_auto_zh": False},
+                    )
+                )
+
+                # 4. OSS/CI graceful fallback: missing default_avatar returns None for implicit Chinese default
+                #    but still raises ValueError when `"avatar": "default"` is explicitly requested
+                with mock.patch("vstudio.avatar.Path.home", return_value=root / "empty_home"):
+                    self.assertIsNone(resolve_avatar_config(zh_proj, proj_dir=root, local_config={}))
+                    self.assertIsNone(
+                        resolve_avatar_config(
+                            zh_proj, proj_dir=root, local_config={"default_avatar": str(root / "missing_pack")}
+                        )
+                    )
+                    with self.assertRaises(ValueError):
+                        resolve_avatar_config({**zh_proj, "avatar": "default"}, proj_dir=root, local_config={})
+
+                # 5. End-to-end stage_preview_bundle + lint_project honor Chinese default vs English off
+                with mock.patch.object(avatar_mod, "LOCAL_CONFIG", local_cfg):
+                    zh_bad_mood = json.loads(json.dumps(zh_proj))
+                    zh_bad_mood["chapters"][0]["scenes"][0]["avatarMood"] = "nonexistent_bear_mood"
+                    warns = lint_project(zh_bad_mood, proj_dir=root)
+                    self.assertTrue(any("nonexistent_bear_mood" in w for w in warns), f"Expected mood warn: {warns}")
+
+                    out_zh = root / "out_zh"
+                    zh_chapters = build_chapters_dry_preview_mode(json.loads(json.dumps(zh_proj)))
+                    zh_props_p, _, _, _ = stage_preview_bundle(
+                        proj=zh_proj, proj_dir=root, out_dir=out_zh, chapters=zh_chapters, slug="zh_demo", fps=30, mode_name="dry-preview"
+                    )
+                    zh_bundle = json.loads(zh_props_p.read_text(encoding="utf-8"))
+                    self.assertIn("avatar", zh_bundle["chapters"][0])
+                    self.assertEqual(zh_bundle["chapters"][0]["avatar"]["packName"], "test_bear")
+
+                    out_en = root / "out_en"
+                    en_chapters = build_chapters_dry_preview_mode(json.loads(json.dumps(en_proj)))
+                    en_props_p, _, _, _ = stage_preview_bundle(
+                        proj=en_proj, proj_dir=root, out_dir=out_en, chapters=en_chapters, slug="en_demo", fps=30, mode_name="dry-preview"
+                    )
+                    en_bundle = json.loads(en_props_p.read_text(encoding="utf-8"))
+                    self.assertNotIn("avatar", en_bundle["chapters"][0])
 
 
 if __name__ == "__main__":

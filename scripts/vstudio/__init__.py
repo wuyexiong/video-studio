@@ -56,6 +56,14 @@ _LAZY_GROUPS: dict[str, tuple[str, ...]] = {
         "sha256_str",
         "compute_runtime_source_hash",
     ),
+    "avatar": (
+        "discover_avatar_sprites",
+        "extract_clause_avatar_mood",
+        "extract_scene_avatar_fields",
+        "is_chinese_video_project",
+        "resolve_avatar_config",
+        "stage_avatar_pack",
+    ),
     "voice_registry": (
         "_ACTIVE_SERVER_WEIGHTS",
         "resolve_voice_aux_refs",
