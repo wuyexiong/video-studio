@@ -58,7 +58,8 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
       "output": "./assets/web_demo.mp4",
       "durationSec": 4.5,
       "fps": 60,
-      "viewport": { "width": 1280, "height": 800 },
+      "viewport": { "width": 1280, "height": 720 },
+      "deviceScaleFactor": 1.5,
       "startScrollY": 0,
       "endScrollY": 850,
       "sliderActions": [{ "selector": "#simUv", "from": 3000, "to": 22000, "step": 500, "startRatio": 0.55, "endRatio": 0.90 }],
@@ -140,7 +141,7 @@ python3 scripts/build_video.py \
 | ④ | `flow_3node` | SVG 路径生长 2–4 节点横向机制流 | 业务转化漏斗、三步核心链路、输入到输出 |
 | ⑤ | `matrix_compare` | 2–3 列红/绿/琥珀语义对比矩阵 (`itemFocus` 行级聚光) | 竞品优劣对比、新旧方案对照、差评与解法 |
 | ⑥ | `focus_hud_demo` | 景深虚化背景卡 + 前景确认 HUD (`blur_handoff` / `blur_strikethrough`) | 开场痛点钩子、一键拦截开关、虚化报错交由 AI 修复 |
-| ⑦ | `live_web_showcase` | 60fps 真动态网页视频流 + 侧滑取证卡 (`mode: "full_bleed"` 无框全屏) | 官网/定价计算器实录、产品交互、HyperFrames/1080p 无框全屏视频 |
+| ⑦ | `live_web_showcase` | **默认满屏 `1920×1080` 无框直出 (`full_bleed`)** + 浮层取证卡（仅 `mode: "framed"` 回退旧小窗） | 官网/定价实录、60fps 16:9 网页录屏、HyperFrames 全屏视频 |
 | ⑧ | `terminal_code_live` | 极简终端/代码逐行生长 (`bullet`/`tree`/`input` + `circleWord`) | 真实 CLI 命令流、源码关键行圈重点 |
 | ⑨ | `ranked_bars` | 动态水平进度条 / 成本跑分排行 | Token/算力成本对比、跑分权重榜、延迟对比 |
 | ⑩ | `evidence_clip` | 暖白纸感文献/条款剪报 + 荧光笔逐条高亮 | 论文摘要、隐私条款底牌、README 铁证 |
@@ -163,7 +164,7 @@ python3 scripts/build_video.py \
 | ㉗ | `arc_gauge_audit` | 240° 双圆弧反差表盘 / 极速核验清单 / `threshold_tripwire` 红线熔断 | 读宽写严反差 (`88% vs 15%`)、低于及格线自动退货 |
 | ㉘ | `idle_waste_vs_event_wake` | 周期轮询空转损耗条 vs 休眠零消耗事件秒醒 | Cron 轮询烧钱 vs Webhook/事件驱动按需唤醒 |
 | ㉙ | `binary_decision_tree` | 顶部设问 ➔ 正交二分法决策树与代价提示条 | 什么时候选 A 什么时候选 B 的一刀切判断标准 |
-| ㉚ | `spotlight_window_tour` | 暗色实录窗 / `full_bleed_evidence` 满屏推镜 / `dual_phone_compare` 双真机对照 | 网页/App 满屏实盘取证、双竖屏真机 UI 对比、目录树定位 |
+| ㉚ | `spotlight_window_tour` | **默认满屏 `full_bleed_evidence` 推镜** / `dual_phone_compare` 双竖屏真机对照（仅 `treeItems` 或 `mode: "framed"` 用暗窗） | 网页/App 满屏实盘取证、双竖屏真机 UI 对比、目录树定位 |
 | ㉛ | `vignette_metaphor_stage` | 径向暗角羽化隐喻剧场 或 双栏矢量对照台 | 具象视觉比喻金句锚点 (如本机过载 vs 云端安稳) |
 | ㉜ | `surface_vs_background_iceberg` | 表象极简 3 步 ➔ 水下展开庞大自动机制冰山 | 表面一键傻瓜操作、底层默默跑完整套脏活 |
 | ㉝ | `git_branch_merge_graph` | 主干保护锁 · 分支分叉 · 栅栏校验合并图 | Git 分支隔离开发、PR 门禁拦截与无损合入主线 |

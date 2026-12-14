@@ -1,9 +1,10 @@
-import type {
-  AvatarRenderConfig,
-  ChapterRenderPayload,
-  CharTiming,
-  ClauseTiming,
-  StudioScene,
+import {
+  isSceneFullBleed,
+  type AvatarRenderConfig,
+  type ChapterRenderPayload,
+  type CharTiming,
+  type ClauseTiming,
+  type StudioScene,
 } from '../../core/types';
 import { hasDistinctPhoneticTts, hasEnglishText } from '../../core/reviewHud';
 import type { RawProjectJson } from '../desktopBridge';
@@ -700,10 +701,7 @@ export function buildNleTimelineModel(
       const rawCh = rawRef?.rawCh;
       const scData = (sc.data && typeof sc.data === 'object' ? sc.data : {}) as Record<string, any>;
 
-      const isFullBleed =
-        (sc.primitive === 'live_web_showcase' && (scData.mode === 'full_bleed' || scData.fullBleed === true)) ||
-        (sc.primitive === 'spotlight_window_tour' &&
-          (scData.mode === 'full_bleed_evidence' || scData.fullBleed === true));
+      const isFullBleed = isSceneFullBleed(sc.primitive, scData);
 
       const scClauses: ClauseTiming[] = Array.isArray(sc.clauses) ? sc.clauses : [];
       const scHasNote =

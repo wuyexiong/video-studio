@@ -16,7 +16,7 @@
  *   "deviceScaleFactor": 1,
  *   "downscaleToViewport": false,
  *   "dynamicPage": false,
- *   "viewport": { "width": 1280, "height": 800 },
+ *   "viewport": { "width": 1280, "height": 720 },
  *   "startScrollY": 0,
  *   "endScrollY": 900,
  *   "sliderActions": [
@@ -83,7 +83,7 @@ const fps = Math.max(1, Number(spec.fps || 60));
 const durationSec = Math.max(0.5, Number(spec.durationSec || 4.5));
 const totalFrames = Math.max(15, Math.round(durationSec * fps));
 const width = Math.max(64, Math.round(Number(spec.viewport?.width || 1280)));
-const height = Math.max(64, Math.round(Number(spec.viewport?.height || 800)));
+const height = Math.max(64, Math.round(Number(spec.viewport?.height || 720)));
 const dpr = Math.max(1, Number(spec.deviceScaleFactor ?? 1));
 const downscaleToViewport = Boolean(spec.downscaleToViewport);
 const jpegQuality = Math.max(60, Math.min(100, Math.round(Number(spec.jpegQuality ?? 90))));

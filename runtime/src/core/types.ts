@@ -140,3 +140,22 @@ export interface ChapterRenderPayload {
   scenes: StudioScene[];
   captions: ClauseTiming[];
 }
+
+export function isSceneFullBleed(primitive: string, data?: SceneDataPayload | null): boolean {
+  const d = data && typeof data === 'object' ? data : {};
+  const wantsFramed = d.mode === 'framed' || d.mode === 'window' || d.fullBleed === false;
+  if (primitive === 'live_web_showcase') {
+    return !wantsFramed;
+  }
+  if (primitive === 'spotlight_window_tour') {
+    if (d.mode === 'dual_phone_compare') return false;
+    const hasRealMedia = Boolean(d.videoFile || d.imageFile);
+    const hasTreeItems = Array.isArray(d.treeItems) && d.treeItems.length > 0;
+    return (
+      d.mode === 'full_bleed_evidence' ||
+      d.fullBleed === true ||
+      (hasRealMedia && !hasTreeItems && !wantsFramed)
+    );
+  }
+  return false;
+}

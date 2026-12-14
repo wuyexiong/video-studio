@@ -112,11 +112,12 @@ Best for: Opening pain-point hooks, SaaS 1-click workflow actions, feature toggl
 }
 ```
 
-### ⑦ `live_web_showcase` — 60fps 真动态网页/录屏视频流 + 无遮挡侧滑取证卡（支持 `mode: "full_bleed"` 无框全屏直出模式）
-Best for: Real Chrome web recordings (`captures[]` with `sceneId`), Screen Studio `.mp4` hands-on clips, product demos, OR pre-rendered `1920×1080` HyperFrames/B-roll clips via `"mode": "full_bleed"` (or `"fullBleed": true`, optional `"objectFit": "cover" | "contain"`).
+### ⑦ `live_web_showcase` — 默认 `1920×1080` 满屏 60fps 真动态网页/视频流 + 悬浮取证卡
+Best for: Real Chrome web recordings (`captures[]` at native `16:9` `1280×720` with `deviceScaleFactor: 1.5`), Screen Studio `.mp4` hands-on clips, product demos, and pre-rendered `1920×1080` HyperFrames/B-roll clips. **Renders full-bleed `1920×1080` by default** (`mode: "full_bleed"`, with optional floating `callout` & `footnote`; only pass `"mode": "framed"` if a boxed window is explicitly desired).
 ```json
 "primitive": "live_web_showcase",
 "data": {
+  "mode": "full_bleed",
   "videoFile": "./assets/web_demo.mp4",
   "footnote": "adanotch.com · Live 60fps Capture",
   "callout": {
@@ -128,7 +129,7 @@ Best for: Real Chrome web recordings (`captures[]` with `sceneId`), Screen Studi
   }
 }
 ```
-*(For frameless `1920×1080` HyperFrames or full-screen B-roll passthrough without borders/shadows/scaling, set `"mode": "full_bleed"` and omit `callout` — captions, progress bar, Chapter HUD, and waveform still layer cleanly on top.)*
+*(Omit `callout` for clean edge-to-edge `1920×1080` HyperFrames or full-screen B-roll passthrough — captions, progress bar, Chapter HUD, and waveform still layer cleanly on top.)*
 
 ### ⑧ `terminal_code_live` — 极简终端 / 源码逐行生长与高亮流
 Best for: GitHub repo install/run demos, CLI tools, code vulnerability vs. fix walkthroughs.
@@ -530,20 +531,16 @@ Best for: "When to use A vs. When to use B" decision frameworks (Monolith vs Mic
 }
 ```
 
-### ㉚ `spotlight_window_tour` — 暗色实录窗 / `full_bleed_evidence` 满屏推镜 / `dual_phone_compare` 双真机对照
-Best for: Real app/website screenshots or `.mp4` clips where distracting sidebars/tables are blurred, `#FE8A00` frames and zooms precisely into `focusBox` / `focusSequence`, with optional non-overlapping `callout` card.
-- **`mode: "default"`**: macOS dark framed window + side callout card.
-- **`mode: "full_bleed_evidence"`** (or `fullBleed: true`, optional `objectFit: "cover" | "contain"`): Edge-to-edge `1920×1080` documentary canvas with subtle radial vignette, frosted `blurZones[]`, smooth Ken Burns zoom across `focusSequence[]`, smart edge-safe pill tags, and floating translucent right-side `callout` card.
+### ㉚ `spotlight_window_tour` — 默认 `full_bleed_evidence` 满屏推镜 / `dual_phone_compare` 双真机对照 / 暗色目录窗
+Best for: Real app/website screenshots or `.mp4` clips where `#FE8A00` frames and zooms precisely into `focusBox` / `focusSequence`, with optional non-overlapping floating `callout` card (keep screenshots clean and crisp — do NOT add `blurZones` unless the user explicitly requests masking).
+- **`mode: "full_bleed_evidence"` (DEFAULT for any `imageFile` / `videoFile`)**: Edge-to-edge `1920×1080` documentary canvas with subtle radial vignette, smooth Ken Burns zoom across `focusSequence[]`, smart edge-safe pill tags, and floating translucent right-side `callout` card.
 - **`mode: "dual_phone_compare"`**: Side-by-side matte obsidian portrait smartphone bezels (`imageFile` left vs `secondaryImageFile` right) with `leftLabel`/`rightLabel`, `leftTag`/`rightTag`, `leftTone`/`rightTone`, `vsLabel`, and `clauseFocus` (`-1` overview / `0` left / `1` right) spotlighting.
+- **`mode: "framed"`** (or screenshot-free `treeItems[]`): macOS dark framed window + side callout card.
 ```json
 "primitive": "spotlight_window_tour",
 "data": {
   "mode": "full_bleed_evidence",
   "imageFile": "./assets/billing_screen.png",
-  "blurZones": [
-    { "xPct": 0, "yPct": 0, "wPct": 18, "hPct": 100 },
-    { "xPct": 82, "yPct": 0, "wPct": 18, "hPct": 100 }
-  ],
   "focusSequence": [
     { "xPct": 18, "yPct": 4, "wPct": 64, "hPct": 44, "zoomScale": 1.12, "tag": "Headline", "stepClause": 0 },
     { "xPct": 18, "yPct": 50, "wPct": 64, "hPct": 46, "zoomScale": 1.16, "tag": "Cliff Drop", "stepClause": 2 }

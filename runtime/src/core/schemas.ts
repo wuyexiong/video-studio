@@ -229,7 +229,7 @@ export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
 
   live_web_showcase: z.object({
     ...UniversalHeaderFields,
-    mode: z.enum(['default', 'full_bleed']).optional(),
+    mode: z.enum(['default', 'full_bleed', 'framed']).optional(),
     fullBleed: z.boolean().optional(),
     objectFit: z.enum(['cover', 'contain']).optional(),
     videoFile: z.string().optional(),
@@ -628,7 +628,7 @@ export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
 
   spotlight_window_tour: z.object({
     ...UniversalHeaderFields,
-    mode: z.enum(['default', 'full_bleed_evidence', 'dual_phone_compare']).optional(),
+    mode: z.enum(['default', 'full_bleed_evidence', 'dual_phone_compare', 'framed']).optional(),
     fullBleed: z.boolean().optional(),
     objectFit: z.enum(['cover', 'contain']).optional(),
     windowTitle: z.string().optional(),

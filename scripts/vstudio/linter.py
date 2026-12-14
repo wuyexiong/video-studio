@@ -647,12 +647,16 @@ def lint_project(
             if not is_disabled:
                 cur_media_sig = _scene_media_signature(sc_data)
                 same_prim = prim == prev_prim
+                cur_media_kind = "video" if (isinstance(sc_data, dict) and sc_data.get("videoFile")) else ("image" if (isinstance(sc_data, dict) and sc_data.get("imageFile")) else "")
+                prev_media_kind = "video" if any(s.startswith("videoFile:") for s in prev_media_sig) else ("image" if any(s.startswith("imageFile:") for s in prev_media_sig) else "")
+                distinct_mode_or_media_kind = (
+                    (sc_mode is not None and prev_mode is not None and sc_mode != prev_mode)
+                    or (bool(cur_media_kind) and bool(prev_media_kind) and cur_media_kind != prev_media_kind)
+                )
                 allowed_multimode_adjacent = (
                     same_prim
                     and prim in MULTI_MODE_EVIDENCE_PRIMITIVES
-                    and sc_mode is not None
-                    and prev_mode is not None
-                    and sc_mode != prev_mode
+                    and distinct_mode_or_media_kind
                     and (not cur_media_sig or cur_media_sig != prev_media_sig)
                 )
                 if same_prim and not allowed_multimode_adjacent:
@@ -660,6 +664,13 @@ def lint_project(
                         f"[Anti-Fatigue] Scene '{sc.get('id')}' repeats adjacent primitive '{prim}'"
                         f"{f' (mode={sc_mode!r})' if sc_mode else ''}. Consider alternating!"
                     )
+                if prim in REAL_EVIDENCE_PRIMITIVES and isinstance(sc_data, dict):
+                    has_media = bool(sc_data.get("videoFile") or sc_data.get("imageFile"))
+                    if has_media and (sc_mode in ("framed", "window") or sc_data.get("fullBleed") is False):
+                        warnings.append(
+                            f"[Full-Bleed Media Policy] Scene '{sc.get('id')}' ({prim}) explicitly disables full-bleed "
+                            f"(mode={sc_mode!r}, fullBleed={sc_data.get('fullBleed')!r}). Keep real footage/screenshots full-bleed (1920x1080)!"
+                        )
                 prev_prim = prim
                 prev_mode = sc_mode
                 prev_media_sig = cur_media_sig
@@ -734,6 +745,19 @@ def lint_project(
         raise ValueError("Project must contain at least one enabled scene (all scenes have disabled=true).")
     if banned_sfx_errors:
         raise ValueError("\n".join(banned_sfx_errors))
+
+    # Native 16:9 capture viewport guard (prevents vertical crop on full-bleed 1920x1080 live_web_showcase)
+    for cap in proj.get("captures") or []:
+        if not isinstance(cap, dict):
+            continue
+        vp = cap.get("viewport") or {}
+        vw = float(vp.get("width") or 1280)
+        vh = float(vp.get("height") or 720)
+        if vw > 0 and vh > 0 and abs((vw / vh) - (16.0 / 9.0)) > 0.06:
+            warnings.append(
+                f"[Capture Aspect] captures[] entry '{cap.get('sceneId') or cap.get('output')}' uses {int(vw)}x{int(vh)} "
+                f"(non-16:9). Use native 16:9 viewport (e.g. 1280x720 with deviceScaleFactor: 1.5 -> 1920x1080) so full-bleed playback never crops!"
+            )
 
     # Real-evidence ratio & consecutive abstract-card fatigue guard (auto-active for evidence-backed documentaries)
     ev_report = audit_evidence_ratio(proj)

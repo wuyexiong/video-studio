@@ -587,6 +587,38 @@ class TestV2AudioAndModes(unittest.TestCase):
             self.assertIn("Finch Care beats V C giants.", md)
             self.assertIn("./assets/shared/hero_cover.png", md)
             self.assertIn("Would you build calm or chase hype?", md)
+            self.assertIn("./sources/", md)
+
+    def test_handoff_extracts_ranked_cover_section_without_per_row_keyword(self) -> None:
+        from vstudio.handoff import _extract_manifest_cover_candidates
+
+        with tempfile.TemporaryDirectory() as td:
+            manifest = Path(td) / "MANIFEST.md"
+            manifest.write_text(
+                "# Assets\n"
+                "> Contact sheet `/tmp/demo_contact_sheet_01.jpg` inspected.\n\n"
+                "## 一、 首选封面底图候选（3~5 张）\n"
+                "| 优先级 | 文件路径 | 用法 |\n"
+                "| :---: | :--- | :--- |\n"
+                "| #1 | `./assets/shared/a.png` | 主锚点 |\n"
+                "| #2 | `./assets/shared/b.png` | 冲突对照（无关键词行） |\n"
+                "| #3 | `./assets/shared/c.png` | 配合 `./assets/shared/secondary.png` 拼图 |\n"
+                "| #4 | `d.jpg` | 人物实景 |\n\n"
+                "---\n\n"
+                "## 二、 其他截图\n"
+                "| `other.png` | 普通实证 |\n",
+                encoding="utf-8",
+            )
+            cands = _extract_manifest_cover_candidates(manifest, limit=5)
+            self.assertEqual(
+                cands,
+                [
+                    "./assets/shared/a.png",
+                    "./assets/shared/b.png",
+                    "./assets/shared/c.png",
+                    "./assets/shared/d.jpg",
+                ],
+            )
 
 
 if __name__ == "__main__":

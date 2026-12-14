@@ -21,15 +21,16 @@ import {
 } from './core/reviewHud';
 import { VoiceWaveformHud } from './core/VoiceWaveformHud';
 import { AvatarOverlay, computeAvatarSubtitleMaxWidthPct, isAvatarVisibleOnScene } from './core/AvatarOverlay';
-import type {
-  AvatarRenderConfig,
-  ChapterRenderPayload,
-  CharTiming,
-  ClauseTiming,
-  PrimitiveType,
-  ReviewSubtitleMode,
-  StudioScene,
-  Tone,
+import {
+  isSceneFullBleed,
+  type AvatarRenderConfig,
+  type ChapterRenderPayload,
+  type CharTiming,
+  type ClauseTiming,
+  type PrimitiveType,
+  type ReviewSubtitleMode,
+  type StudioScene,
+  type Tone,
 } from './core/types';
 import {
   PrimitiveAcronymTokenSlot,
@@ -385,11 +386,7 @@ export const StudioVideo: React.FC<{
         const durTag = `${(sc.duration || (endF - fromF) / fps).toFixed(1)}s`;
         const seqTrackName = `${diffPrefix}${sc.id} · ${sc.primitive} (${durTag})${leadCaption ? ` · ${leadCaption}` : ''}`;
         const PrimComp = resolvePrimitiveComponent(sc);
-        const isFullBleedScene =
-          (sc.primitive === 'live_web_showcase' &&
-            (sc.data?.mode === 'full_bleed' || sc.data?.fullBleed === true)) ||
-          (sc.primitive === 'spotlight_window_tour' &&
-            (sc.data?.mode === 'full_bleed_evidence' || sc.data?.fullBleed === true));
+        const isFullBleedScene = isSceneFullBleed(sc.primitive, sc.data);
         const headerSafeTop = computeSceneHeaderSafeTop(sc.data, headerMinTop);
         const needsAutoSafeShift =
           !isFullBleedScene && headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);

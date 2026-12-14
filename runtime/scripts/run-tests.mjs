@@ -768,31 +768,53 @@ test('4. Built-in Review Trio: Preview Burn-in HUD, Export Cleanliness, Phonetic
   assert.equal(enUnapprovedGroups[0].visibleScenes[0].sc.sceneId, 'ch2_s1');
 });
 
-test('5. live_web_showcase full_bleed frameless video mode (schema + SSR + fade-only)', () => {
+test('5. live_web_showcase & spotlight_window_tour full-bleed default + framed opt-out (schema + SSR + fade-only)', () => {
   const schema = runtime.PRIMITIVE_DATA_SCHEMAS.live_web_showcase;
   assert.ok(schema.safeParse({ mode: 'full_bleed', videoFile: 'assets/hf_intro.mp4' }).success);
+  assert.ok(schema.safeParse({ mode: 'framed', videoFile: 'assets/web_demo.mp4' }).success);
   assert.ok(schema.safeParse({ fullBleed: true, objectFit: 'contain', videoFile: 'assets/hf_intro.mp4', footnote: 'HyperFrames 1080p' }).success);
   assert.equal(schema.safeParse({ mode: 'invalid_mode', videoFile: 'assets/hf_intro.mp4' }).success, false);
+  const swSchema = runtime.PRIMITIVE_DATA_SCHEMAS.spotlight_window_tour;
+  assert.ok(swSchema.safeParse({ mode: 'framed', imageFile: 'assets/shot.png' }).success);
 
-  const payloadFullBleed = makeTestPayload({
-    id: 'fb_s1',
+  // Default live_web_showcase (no mode) now renders full-bleed 1920x1080
+  const payloadDefaultFullBleed = makeTestPayload({
+    id: 'fb_default_s1',
     primitive: 'live_web_showcase',
-    data: { mode: 'full_bleed', videoFile: 'assets/hf_intro.mp4' },
+    data: { videoFile: 'assets/hf_intro.mp4' },
   });
-  const htmlFullBleed = renderPayloadAtFrame(payloadFullBleed, 45);
-  assert.ok(htmlFullBleed.includes('data-full-bleed="true"'), 'full_bleed mode must render frameless full-bleed stage');
-  assert.ok(htmlFullBleed.includes('object-fit:cover'), 'full_bleed mode defaults to edge-to-edge cover');
-  assert.ok(!htmlFullBleed.includes('border-radius:16px'), 'full_bleed mode must not wrap video in framed 16px card');
-  assert.ok(!htmlFullBleed.includes('width:1160px'), 'full_bleed mode must not shrink video into 1160px box');
+  const htmlDefaultFullBleed = renderPayloadAtFrame(payloadDefaultFullBleed, 45);
+  assert.ok(htmlDefaultFullBleed.includes('data-full-bleed="true"'), 'default live_web_showcase must render frameless full-bleed stage');
+  assert.ok(htmlDefaultFullBleed.includes('object-fit:cover'), 'full-bleed mode defaults to edge-to-edge cover');
+  assert.ok(!htmlDefaultFullBleed.includes('border-radius:16px'), 'full-bleed mode must not wrap video in framed 16px card');
+  assert.ok(!htmlDefaultFullBleed.includes('width:1160px'), 'full-bleed mode must not shrink video into 1160px box');
 
+  // Explicit mode: 'framed' or fullBleed: false opts back into framed card
   const payloadFramed = makeTestPayload({
     id: 'framed_s1',
     primitive: 'live_web_showcase',
-    data: { videoFile: 'assets/web_demo.mp4' },
+    data: { mode: 'framed', videoFile: 'assets/web_demo.mp4' },
   });
   const htmlFramed = renderPayloadAtFrame(payloadFramed, 45);
-  assert.ok(!htmlFramed.includes('data-full-bleed="true"'), 'default live_web_showcase stays framed');
-  assert.ok(htmlFramed.includes('border-radius:16px'), 'default live_web_showcase keeps rounded card frame');
+  assert.ok(!htmlFramed.includes('data-full-bleed="true"'), 'explicit framed live_web_showcase disables full-bleed');
+  assert.ok(htmlFramed.includes('border-radius:16px'), 'explicit framed live_web_showcase keeps rounded card frame');
+
+  // Default spotlight_window_tour with real image renders full-bleed evidence; explicit framed opts out
+  const payloadSwDefault = makeTestPayload({
+    id: 'sw_default_s1',
+    primitive: 'spotlight_window_tour',
+    data: { imageFile: 'assets/evidence.png' },
+  });
+  const htmlSwDefault = renderPayloadAtFrame(payloadSwDefault, 45);
+  assert.ok(htmlSwDefault.includes('data-full-bleed="true"'), 'default spotlight_window_tour with imageFile renders full-bleed');
+
+  const payloadSwFramed = makeTestPayload({
+    id: 'sw_framed_s1',
+    primitive: 'spotlight_window_tour',
+    data: { mode: 'framed', imageFile: 'assets/evidence.png' },
+  });
+  const htmlSwFramed = renderPayloadAtFrame(payloadSwFramed, 45);
+  assert.ok(!htmlSwFramed.includes('data-full-bleed="true"'), 'explicit framed spotlight_window_tour disables full-bleed');
 });
 
 test('6. PNGTuber AvatarOverlay (200px default, lip-sync, blink, mood pop-in, zero green glow, subtitle safety)', () => {

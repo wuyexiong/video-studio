@@ -67,25 +67,80 @@ def parse_script_review_timeline(review_md_path: Path | None) -> dict:
     return result
 
 
+def _normalize_manifest_img_path(raw_path: str) -> str | None:
+    clean = raw_path.strip().strip("`'\"")
+    if not clean:
+        return None
+    low = clean.lower()
+    if low.startswith("/tmp/") or "contact_sheet" in low:
+        return None
+    if clean.startswith("./"):
+        return clean
+    if clean.startswith("assets/"):
+        return f"./{clean}"
+    return f"./assets/shared/{Path(clean).name}"
+
+
 def _extract_manifest_cover_candidates(manifest_path: Path | None, limit: int = 5) -> list[str]:
-    """Extract recommended cover image paths from `./assets/shared/MANIFEST.md` if present."""
+    """Extract recommended cover image paths from `./assets/shared/MANIFEST.md` if present.
+
+    Pass 1 parses any dedicated cover-candidates section (`## ... 封面/cover ...`),
+    taking the primary image column per Markdown table row so secondary note mentions
+    cannot displace ranked candidates. Pass 2 falls back to inline `cover`/`封面` lines.
+    """
     if not manifest_path or not manifest_path.is_file():
         return []
     raw = manifest_path.read_text(encoding="utf-8", errors="ignore")
     candidates: list[str] = []
     seen: set[str] = set()
-    # Look for lines mentioning cover / 封面 with an image filename
     img_re = re.compile(r"([A-Za-z0-9_./-]+\.(?:png|jpe?g|webp))", flags=re.IGNORECASE)
+    heading_re = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+
+    def _add(raw_match: str) -> bool:
+        norm = _normalize_manifest_img_path(raw_match)
+        if not norm or norm in seen:
+            return False
+        seen.add(norm)
+        candidates.append(norm)
+        return len(candidates) >= limit
+
+    # Pass 1: dedicated cover-candidate heading section
+    in_cover_sec = False
+    sec_level = 0
+    for line in raw.splitlines():
+        stripped = line.strip()
+        m_h = heading_re.match(stripped)
+        if m_h:
+            lvl = len(m_h.group(1))
+            htitle = m_h.group(2)
+            if "封面" in htitle or "cover" in htitle.lower():
+                in_cover_sec = True
+                sec_level = lvl
+                continue
+            if in_cover_sec and lvl <= sec_level:
+                in_cover_sec = False
+                continue
+        if not in_cover_sec:
+            continue
+        if stripped in ("---", "***", "___"):
+            in_cover_sec = False
+            continue
+        matches = img_re.findall(line)
+        if not matches:
+            continue
+        # For table rows, prioritize only the first (primary asset) image so note-column mentions don't crowd out later rows
+        to_consume = matches[:1] if stripped.startswith("|") else matches
+        for m in to_consume:
+            if _add(m):
+                return candidates
+
+    # Pass 2: fallback inline lines mentioning cover / 封面
     for line in raw.splitlines():
         low = line.lower()
         if "cover" in low or "封面" in line:
             for m in img_re.findall(line):
-                clean = m if m.startswith("./") or m.startswith("assets/") else f"./assets/shared/{Path(m).name}"
-                if clean not in seen:
-                    seen.add(clean)
-                    candidates.append(clean)
-                    if len(candidates) >= limit:
-                        return candidates
+                if _add(m):
+                    return candidates
     return candidates
 
 
@@ -286,6 +341,7 @@ def generate_handoff_markdown(
         "",
         "## 8. 下游会话防爆禁读清单",
         "- 严禁读取 `./video_output_*/preview_*_props.json`（5MB+ 渲染缓存）",
+        "- 严禁通读 `./sources/` 原始冷归档（仅核验争议数字时按关键词局部检索）",
         "- 严禁逐张遍历 `read_file` `./assets/shared/` 全部截图；封面选图仅看第 6 节候选图",
         "- `./teardown_report.md` 仅按需局部关键词检索，严禁整篇通读",
         "",

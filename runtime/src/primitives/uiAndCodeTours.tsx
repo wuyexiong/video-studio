@@ -4,7 +4,7 @@ import { SPRING_BOUNCE, SPRING_SILKY, SPRING_SNAPPY, TOKENS, Tone, settle, toneP
 import { isStudioVectorIconKey, StudioVectorIcon } from '../core/icons';
 import { FocusTarget, formatRollingMetric, getSmoothClauseValue, getBeatFrame, getActiveClauseIdx, resolveFocusedTarget, safeStaticSrc } from '../core/motion';
 import { PreviewSafeVideo } from '../core/PreviewSafeVideo';
-import type { StudioScene } from '../core/types';
+import { isSceneFullBleed, type StudioScene } from '../core/types';
 import { FocusHudBlurHandoffMode, SkillEditorLintCleanupMode } from './extendedModes';
 import { SpotlightDualPhoneCompare, SpotlightFullBleedEvidence } from './spotlightExtendedModes';
 
@@ -316,7 +316,7 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
   const { fps } = useVideoConfig();
   const d = scene.data || {};
   const callout = d.callout;
-  const isFullBleed = d.mode === 'full_bleed' || d.fullBleed === true;
+  const isFullBleed = isSceneFullBleed('live_web_showcase', d);
   const beat2 = getBeatFrame(scene, 1, fps, 0.48);
 
   const enter = settle(spring({ frame, fps, config: SPRING_SNAPPY }));
@@ -341,10 +341,10 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
             position: 'absolute',
             top: 0,
             left: 0,
-            width: 820,
-            height: 124,
+            width: 720,
+            height: 108,
             background:
-              'radial-gradient(ellipse at 0% 0%, rgba(12, 12, 14, 0.86) 0%, rgba(12, 12, 14, 0.62) 52%, rgba(12, 12, 14, 0) 82%)',
+              'radial-gradient(ellipse at 0% 0%, rgba(12, 12, 14, 0.74) 0%, rgba(12, 12, 14, 0.42) 52%, rgba(12, 12, 14, 0) 82%)',
             pointerEvents: 'none',
             zIndex: 15,
           }}
@@ -1374,15 +1374,11 @@ export const PrimitiveSpotlightWindowTour: React.FC<{ scene: StudioScene }> = ({
 
   const pills: string[] = Array.isArray(d.pills) ? d.pills : [];
 
-  if (d.mode === 'full_bleed_evidence' || d.fullBleed === true) {
-    return (
-      <SpotlightFullBleedEvidence
-        {...{ scene, enterP, focusP, sideP, activeClause, focusBox, focusSeqLen: focusSeq.length, inlineTag, blurZones, curScale, originX, originY, nudgeX, nudgeY }}
-      />
-    );
-  }
   if (d.mode === 'dual_phone_compare') {
     return <SpotlightDualPhoneCompare scene={scene} enterP={enterP} activeClause={activeClause} />;
+  }
+  if (isSceneFullBleed('spotlight_window_tour', d)) {
+    return <SpotlightFullBleedEvidence {...{ scene, enterP, focusP, sideP, activeClause, focusBox, focusSeqLen: focusSeq.length, inlineTag, blurZones, curScale, originX, originY, nudgeX, nudgeY }} />;
   }
 
   const winWidth = callout ? 1080 : 1280;
