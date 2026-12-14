@@ -33,6 +33,12 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import {
+  ensureRemotionHeadlessShell,
+  resolveCaptureBrowser,
+  warnMacStableChrome,
+  whichSync,
+} from '../runtime/scripts/resolve-browser.mjs';
 
 const SCRIPT_DIR = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -52,36 +58,6 @@ function loadLocalConfig() {
   return {};
 }
 
-function whichSync(binName) {
-  const cmd = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    const out = execFileSync(cmd, [binName], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out.split(/\r?\n/)[0] || '';
-  } catch {
-    return '';
-  }
-}
-
-function detectChromePath(localCfg) {
-  const explicit = process.env.VSTUDIO_CHROME_PATH || localCfg.chrome_path;
-  if (explicit) return explicit;
-  for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'msedge']) {
-    const found = whichSync(bin);
-    if (found) return found;
-  }
-  const candidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  ];
-  return candidates.find((p) => fs.existsSync(p)) || '';
-}
-
 function detectFfmpegPath(localCfg) {
   const explicit = process.env.VSTUDIO_FFMPEG || localCfg.ffmpeg_path;
   if (explicit) return explicit;
@@ -94,7 +70,6 @@ function detectFfmpegPath(localCfg) {
 }
 
 const LOCAL_CFG = loadLocalConfig();
-const CHROME_PATH = detectChromePath(LOCAL_CFG);
 const FFMPEG_PATH = detectFfmpegPath(LOCAL_CFG);
 
 const specIdx = process.argv.indexOf('--spec');
@@ -205,6 +180,51 @@ function writeBufferToStream(stream, buf) {
 }
 
 const resolvedProxy = detectProxyServer(spec.url, spec.proxy);
+
+const playwrightDefaultPath = (() => {
+  try {
+    return chromium.executablePath();
+  } catch {
+    return '';
+  }
+})();
+
+let resolvedBrowser = resolveCaptureBrowser({
+  localCfg: LOCAL_CFG,
+  explicitBrowser: spec.browserExecutable || '',
+  runtimeDir: RUNTIME_DIR,
+  repoRoot: REPO_ROOT,
+  playwrightExecutablePath: playwrightDefaultPath,
+});
+
+if (resolvedBrowser.needsEnsureRemotion && process.env.VSTUDIO_NO_AUTO_BROWSER_DOWNLOAD !== '1') {
+  try {
+    const ensuredPath = await ensureRemotionHeadlessShell({
+      runtimeDir: RUNTIME_DIR,
+      requireFromRuntime,
+      logLevel: 'info',
+    });
+    if (ensuredPath) {
+      resolvedBrowser = {
+        executablePath: ensuredPath,
+        label: 'chrome-headless-shell',
+        source: 'remotion-ensured',
+        isMacStableChrome: false,
+        needsEnsureRemotion: false,
+      };
+    }
+  } catch (err) {
+    console.warn(
+      `[Browser Warn] Could not auto-prepare Remotion chrome-headless-shell (${err?.message || err}); falling back to next available browser.`
+    );
+  }
+}
+
+if (resolvedBrowser.isMacStableChrome && resolvedBrowser.executablePath) {
+  warnMacStableChrome(`capture_web.mjs (${resolvedBrowser.source})`, resolvedBrowser.executablePath);
+}
+
+const CHROME_PATH = resolvedBrowser.executablePath;
 
 let browser = null;
 let context = null;
@@ -372,8 +392,9 @@ try {
   await browser.close();
   browser = null;
 
+  const browserTag = resolvedBrowser.label ? `, browser=${resolvedBrowser.label}` : '';
   console.log(
-    `Captured ${fps}fps ${outW}x${outH} stream (${totalFrames} frames: ${renderedShots} rendered, ${reusedShots} static reused -> ${outMp4})`
+    `Captured ${fps}fps ${outW}x${outH} stream (${totalFrames} frames: ${renderedShots} rendered, ${reusedShots} static reused${browserTag} -> ${outMp4})`
   );
 } finally {
   if (ffmpegProc) {

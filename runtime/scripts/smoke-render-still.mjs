@@ -12,13 +12,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveRemotionStillBrowser, warnMacStableChrome } from './resolve-browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.resolve(__dirname, '..');
@@ -28,41 +28,16 @@ const require = createRequire(path.join(RUNTIME_DIR, 'package.json'));
 const { bundle } = require('@remotion/bundler');
 const { openBrowser, selectComposition, renderStill } = require('@remotion/renderer');
 
-function whichSync(binName) {
-  const cmd = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    const out = execFileSync(cmd, [binName], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out.split(/\r?\n/)[0] || '';
-  } catch {
-    return '';
-  }
-}
-
-function detectChromeExecutable() {
-  if (process.env.VSTUDIO_CHROME_PATH) return process.env.VSTUDIO_CHROME_PATH;
+function loadLocalConfig() {
   const localCfgPath = process.env.VSTUDIO_CONFIG || path.join(REPO_ROOT, '.vstudio.local.json');
   try {
     if (fs.existsSync(localCfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
-      if (cfg.chrome_path && fs.existsSync(cfg.chrome_path)) return cfg.chrome_path;
+      return JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
     }
   } catch {
     // ignore optional config read failure
   }
-  for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'msedge']) {
-    const found = whichSync(bin);
-    if (found) return found;
-  }
-  const candidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ];
-  return candidates.find((p) => fs.existsSync(p)) || undefined;
+  return {};
 }
 
 function parseCatalogExamples() {
@@ -172,7 +147,16 @@ test('Real Chromium renderStill Pixel Smoke Suite across all 40 Catalog Primitiv
   };
 
   const tmpBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vstudio_still_smoke_'));
-  const browserExecutable = detectChromeExecutable();
+  const resolvedBrowser = resolveRemotionStillBrowser({
+    localCfg: loadLocalConfig(),
+    runtimeDir: RUNTIME_DIR,
+    repoRoot: REPO_ROOT,
+  });
+  if (resolvedBrowser.isMacStableChrome && resolvedBrowser.browserExecutable) {
+    warnMacStableChrome('smoke-render-still.mjs', resolvedBrowser.browserExecutable);
+  }
+  const { browserExecutable, gl } = resolvedBrowser;
+  const chromiumOptions = gl ? { gl } : {};
   let browser = null;
 
   try {
@@ -184,6 +168,7 @@ test('Real Chromium renderStill Pixel Smoke Suite across all 40 Catalog Primitiv
 
     browser = await openBrowser('chrome', {
       ...(browserExecutable ? { browserExecutable } : {}),
+      chromiumOptions,
     });
 
     const composition = await selectComposition({
@@ -191,6 +176,7 @@ test('Real Chromium renderStill Pixel Smoke Suite across all 40 Catalog Primitiv
       id: 'Studio16x9',
       inputProps,
       puppeteerInstance: browser,
+      chromiumOptions,
       ...(browserExecutable ? { browserExecutable } : {}),
     });
 
@@ -209,6 +195,7 @@ test('Real Chromium renderStill Pixel Smoke Suite across all 40 Catalog Primitiv
         imageFormat: 'png',
         scale: 0.5, // 960x540 crisp smoke verification
         puppeteerInstance: browser,
+        chromiumOptions,
         ...(browserExecutable ? { browserExecutable } : {}),
       });
 

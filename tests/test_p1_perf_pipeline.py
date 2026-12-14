@@ -39,7 +39,8 @@ def _write_solid_png(path: Path, width: int, height: int) -> None:
 class TestP1BrowserAndBatchPlanner(unittest.TestCase):
     def test_resolve_render_browser_config_prefers_headless_shell_and_angle_on_macos(self):
         with tempfile.TemporaryDirectory() as td:
-            rt = Path(td)
+            repo_dir = Path(td) / "repo"
+            rt = repo_dir / "runtime"
             hs = rt / "node_modules" / ".remotion" / "chrome-headless-shell" / "mac-arm64" / "chrome-headless-shell"
             hs.parent.mkdir(parents=True)
             hs.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -49,26 +50,121 @@ class TestP1BrowserAndBatchPlanner(unittest.TestCase):
                 os.environ.pop("VSTUDIO_CHROME_PATH", None)
                 os.environ.pop("VSTUDIO_RENDER_GL", None)
                 with mock.patch.object(config, "LOCAL_CONFIG", {}):
-                    b_exec, gl, label = config.resolve_render_browser_config(runtime_dir=rt, platform_name="darwin")
+                    b_exec, gl, label = config.resolve_render_browser_config(
+                        runtime_dir=rt, skill_root=repo_dir, platform_name="darwin"
+                    )
                     self.assertIsNone(b_exec)
                     self.assertEqual(gl, "angle")
                     self.assertEqual(label, "chrome-headless-shell")
 
-                    # Explicit system chrome override
-                    b2, gl2, label2 = config.resolve_render_browser_config(
-                        explicit_browser="chrome", explicit_gl="default", runtime_dir=rt, platform_name="darwin"
-                    )
-                    self.assertEqual(label2, "chrome-system")
-                    self.assertIsNone(gl2)
-                    self.assertEqual(b2, config.CHROME_PATH or None)
+                    # Explicit system chrome override on macOS resolves system Chrome & emits LaunchServices warning
+                    fake_mac_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                    with (
+                        mock.patch.object(config, "detect_system_chrome_executable", return_value=fake_mac_chrome),
+                        mock.patch.object(config, "_warn_macos_stable_chrome") as warn_mock,
+                    ):
+                        b2, gl2, label2 = config.resolve_render_browser_config(
+                            explicit_browser="chrome",
+                            explicit_gl="default",
+                            runtime_dir=rt,
+                            skill_root=repo_dir,
+                            platform_name="darwin",
+                        )
+                        self.assertEqual(label2, "chrome-system")
+                        self.assertIsNone(gl2)
+                        self.assertEqual(b2, fake_mac_chrome)
+                        warn_mock.assert_called_once()
 
-            # Fallback when headless-shell is absent
-            empty_rt = Path(td) / "empty_rt"
-            empty_rt.mkdir()
-            with mock.patch.object(config, "LOCAL_CONFIG", {}):
-                _, gl_lin, label_lin = config.resolve_render_browser_config(runtime_dir=empty_rt, platform_name="linux")
-                self.assertEqual(label_lin, "chrome-system")
-                self.assertIsNone(gl_lin)
+            # Fallback when headless-shell is absent:
+            # - On macOS: keep `chrome-headless-shell` (None -> Remotion ensureBrowser()), NEVER silently fall back to Google Chrome.app
+            # - On Linux: fall back to system chrome when available
+            empty_repo = Path(td) / "empty_repo"
+            empty_rt = empty_repo / "runtime"
+            empty_rt.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VSTUDIO_RENDER_BROWSER", None)
+                os.environ.pop("VSTUDIO_CHROME_PATH", None)
+                os.environ.pop("VSTUDIO_RENDER_GL", None)
+                with mock.patch.object(config, "LOCAL_CONFIG", {}):
+                    b_mac, gl_mac, label_mac = config.resolve_render_browser_config(
+                        runtime_dir=empty_rt, skill_root=empty_repo, platform_name="darwin"
+                    )
+                    self.assertIsNone(b_mac)
+                    self.assertEqual(gl_mac, "angle")
+                    self.assertEqual(label_mac, "chrome-headless-shell")
+
+                    with mock.patch.object(config, "detect_system_chrome_executable", return_value="/usr/bin/chromium"):
+                        b_lin, gl_lin, label_lin = config.resolve_render_browser_config(
+                            runtime_dir=empty_rt, skill_root=empty_repo, platform_name="linux"
+                        )
+                        self.assertEqual(b_lin, "/usr/bin/chromium")
+                        self.assertEqual(label_lin, "chrome-system")
+                        self.assertIsNone(gl_lin)
+
+    def test_detect_remotion_headless_shell_checks_repo_root_remotion_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = Path(td) / "repo"
+            rt = repo_dir / "runtime"
+            rt.mkdir(parents=True)
+            root_hs = repo_dir / ".remotion" / "chrome-headless-shell" / "mac-arm64" / "chrome-headless-shell"
+            root_hs.parent.mkdir(parents=True)
+            root_hs.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            found = config.detect_remotion_headless_shell(runtime_dir=rt, skill_root=repo_dir)
+            self.assertEqual(Path(found).resolve(), root_hs.resolve())
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VSTUDIO_RENDER_BROWSER", None)
+                os.environ.pop("VSTUDIO_CHROME_PATH", None)
+                os.environ.pop("VSTUDIO_RENDER_GL", None)
+                with mock.patch.object(config, "LOCAL_CONFIG", {}):
+                    b_exec, gl, label = config.resolve_render_browser_config(
+                        runtime_dir=rt, skill_root=repo_dir, platform_name="darwin"
+                    )
+                    self.assertEqual(label, "chrome-headless-shell")
+                    self.assertEqual(gl, "angle")
+                    # Outside runtime/node_modules/.remotion -> pass exact binary path to reuse without re-downloading
+                    self.assertEqual(Path(b_exec).resolve(), root_hs.resolve())
+
+    def test_detect_chrome_executable_macos_isolates_stable_chrome_to_last_resort(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = Path(td) / "repo"
+            rt = repo_dir / "runtime"
+            rt.mkdir(parents=True)
+            pw_cache = Path(td) / "ms-playwright"
+            pw_hs = pw_cache / "chromium_headless_shell-1255" / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell"
+            pw_hs.parent.mkdir(parents=True)
+            pw_hs.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VSTUDIO_CHROME_PATH", None)
+                with mock.patch.object(config, "LOCAL_CONFIG", {}):
+                    # Playwright standalone headless-shell beats stable Google Chrome.app on macOS
+                    picked_pw = config.detect_chrome_executable(
+                        runtime_dir=rt,
+                        skill_root=repo_dir,
+                        platform_name="darwin",
+                        playwright_cache_dir=pw_cache,
+                    )
+                    self.assertEqual(Path(picked_pw).resolve(), pw_hs.resolve())
+                    self.assertFalse(config.is_macos_stable_chrome_path(picked_pw))
+
+                    # Remotion chrome-headless-shell takes priority over Playwright and system apps
+                    rem_hs = rt / "node_modules" / ".remotion" / "chrome-headless-shell" / "mac-arm64" / "chrome-headless-shell"
+                    rem_hs.parent.mkdir(parents=True)
+                    rem_hs.write_text("#!/bin/sh\n", encoding="utf-8")
+                    picked_rem = config.detect_chrome_executable(
+                        runtime_dir=rt,
+                        skill_root=repo_dir,
+                        platform_name="darwin",
+                        playwright_cache_dir=pw_cache,
+                    )
+                    self.assertEqual(Path(picked_rem).resolve(), rem_hs.resolve())
+
+        self.assertTrue(config.is_macos_stable_chrome_path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+        self.assertFalse(config.is_macos_stable_chrome_path("/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
+        self.assertFalse(config.is_macos_stable_chrome_path("/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"))
+        self.assertFalse(config.is_macos_stable_chrome_path("/Applications/Chromium.app/Contents/MacOS/Chromium"))
 
     def test_pack_tasks_for_workers_balances_frames(self):
         tasks = [

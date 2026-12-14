@@ -111,7 +111,9 @@ Zero machine-specific paths are hardcoded in source. Override paths via environm
 | `VSTUDIO_VOICE_REGISTRY` | `voice_registry_path` | `$VSTUDIO_VOICE_ROOT/voices/registry.json` | Explicit voice registry JSON path |
 | `VSTUDIO_DEFAULT_VOICE` | `default_voice` | `default` | Default voice ID when `--voice` is omitted |
 | `VSTUDIO_TTS_URL` | `tts_api_url` | `http://127.0.0.1:9880` | Local GPT-SoVITS HTTP endpoint (bypasses system proxy) |
-| `VSTUDIO_CHROME_PATH` | `chrome_path` | Auto-detected | Local Chrome / Chromium binary path |
+| `VSTUDIO_CHROME_PATH` | `chrome_path` | Isolated `chrome-headless-shell` | Explicit Chrome/Chromium override (on macOS, default avoids `/Applications/Google Chrome.app` to prevent LaunchServices Dock lockups) |
+| `VSTUDIO_RENDER_BROWSER` | — | `auto` (`chrome-headless-shell`) | Remotion render/storyboard browser override: `auto`, `headless-shell`, `chrome`, or binary path |
+| `VSTUDIO_CAPTURE_BROWSER` | — | `auto` (Playwright / `chrome-headless-shell`) | `capture_web.mjs` browser override: `auto`, `headless-shell`, `chrome`, or binary path |
 | `VSTUDIO_FFMPEG` | `ffmpeg_path` | Auto-detected (`PATH`) | FFmpeg binary path |
 
 ---

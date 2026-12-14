@@ -24,6 +24,7 @@ from .config import (
     REMOTION_BIN,
     RUNTIME_DIR,
     compute_runtime_source_hash,
+    detect_remotion_headless_shell,
     resolve_render_browser_config,
     sha256_str,
 )
@@ -200,6 +201,33 @@ def ensure_cached_remotion_bundle(
             shutil.rmtree(stale, ignore_errors=True)
 
     return target_dir
+
+
+def ensure_remotion_headless_shell(runtime_dir: Path = RUNTIME_DIR, verbose_render: bool = False) -> str:
+    """Ensure Remotion's isolated `chrome-headless-shell` is ready once under a cross-process lock."""
+    found = detect_remotion_headless_shell(runtime_dir=runtime_dir)
+    if found:
+        return found
+    lock_path = Path(runtime_dir) / ".vstudio_bundle_cache" / ".remotion_browser.lock"
+    with _bundle_cache_lock(lock_path):
+        found = detect_remotion_headless_shell(runtime_dir=runtime_dir)
+        if found:
+            return found
+        print("[Browser] Preparing isolated Remotion chrome-headless-shell via `remotion browser ensure`...", flush=True)
+        res = subprocess.run(
+            [str(REMOTION_BIN), "browser", "ensure"],
+            cwd=str(runtime_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise subprocess.CalledProcessError(res.returncode, res.args, output=res.stdout, stderr=res.stderr)
+        if verbose_render and res.stdout:
+            print(res.stdout, end="")
+        return detect_remotion_headless_shell(runtime_dir=runtime_dir)
 
 
 def stage_scene_media_files(
@@ -485,6 +513,8 @@ def main():
                 slug=slug,
                 verbose_render=args.verbose_render,
                 force_render=args.force_render,
+                explicit_browser=args.render_browser,
+                explicit_gl=args.gl,
             )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
@@ -575,6 +605,8 @@ def main():
                 slug=slug,
                 verbose_render=args.verbose_render,
                 force_render=args.force_render,
+                explicit_browser=args.render_browser,
+                explicit_gl=args.gl,
             )
         launch_or_refresh_studio(
             preview_props_path=preview_props_path,
@@ -720,6 +752,8 @@ def main():
             cached_bundle = ensure_cached_remotion_bundle(runtime_src_hash=runtime_src_hash, verbose_render=args.verbose_render)
             assemble_job_bundle_dir(cached_bundle, export_bundle_dir)
             render_entry, use_prebuilt_bundle = str(export_bundle_dir), True
+            if browser_exec is None and browser_label == "chrome-headless-shell" and not detect_remotion_headless_shell():
+                ensure_remotion_headless_shell(verbose_render=args.verbose_render)
 
         def _task_label(task: dict) -> str:
             return format_render_task_label(

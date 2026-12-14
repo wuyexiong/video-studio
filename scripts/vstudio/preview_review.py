@@ -7,7 +7,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .config import CHROME_PATH, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, resolve_render_browser_config, sha256_str
+from .config import (
+    CHROME_PATH,
+    REMOTION_BIN,
+    RUNTIME_DIR,
+    compute_runtime_source_hash,
+    detect_remotion_headless_shell,
+    resolve_render_browser_config,
+    sha256_str,
+)
 
 
 _TRAILING_PUNCT_NORM_RE = re.compile(r"[，。！？、；：,.!?;:…—]+$")
@@ -363,12 +371,14 @@ def render_storyboard_sheet_jpg(
     slug: str,
     verbose_render: bool = False,
     force_render: bool = False,
+    explicit_browser: str | None = None,
+    explicit_gl: str | None = None,
 ) -> Path | None:
     """
     Render `<out_dir>/<slug>_storyboard_sheet.jpg` (every scene frozen at its 65% settled frame + DIFF badges)
     using the cached prebuilt Remotion bundle so both humans and multimodal Agents can inspect all scenes in 1 image.
     """
-    from .exporter import assemble_job_bundle_dir, ensure_cached_remotion_bundle
+    from .exporter import assemble_job_bundle_dir, ensure_cached_remotion_bundle, ensure_remotion_headless_shell
 
     out_jpg = out_dir / f"{slug}_storyboard_sheet.jpg"
     runtime_src_hash = compute_runtime_source_hash()
@@ -396,7 +406,9 @@ def render_storyboard_sheet_jpg(
                 if asset_f.is_file():
                     _link_or_copy(asset_f, dst_preview_dir / asset_f.name)
 
-        browser_exec, gl_renderer, _ = resolve_render_browser_config()
+        browser_exec, gl_renderer, browser_label = resolve_render_browser_config(explicit_browser, explicit_gl)
+        if browser_exec is None and browser_label == "chrome-headless-shell" and not detect_remotion_headless_shell():
+            ensure_remotion_headless_shell(verbose_render=verbose_render)
         still_cmd = build_storyboard_still_cmd(
             remotion_bin=REMOTION_BIN,
             bundle_entry=tmp_sb_bundle,

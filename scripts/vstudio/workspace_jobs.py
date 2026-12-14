@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT
+from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable
 from .mlx_audio_daemon import get_mlx_audio_daemon_status
 from .voice_registry import get_tts_server_status
 from .project_editor import (
@@ -564,6 +564,7 @@ class WorkspaceState:
         except Exception:
             tts_st = None
         mlx_models = list((mlx_st or {}).get("loaded_models") or [])
+        chrome_exec = detect_chrome_executable() or CHROME_PATH
         return {
             "skillRoot": str(SKILL_ROOT),
             "pythonBin": sys.executable,
@@ -571,8 +572,8 @@ class WorkspaceState:
             "nodeReady": bool(NODE_BIN and (Path(NODE_BIN).is_file() or shutil.which(NODE_BIN))),
             "ffmpegBin": FFMPEG,
             "ffmpegReady": bool(FFMPEG and (Path(FFMPEG).is_file() or FFMPEG == "ffmpeg")),
-            "chromePath": CHROME_PATH,
-            "chromeReady": bool(CHROME_PATH and Path(CHROME_PATH).is_file()),
+            "chromePath": chrome_exec,
+            "chromeReady": bool(chrome_exec and Path(chrome_exec).is_file()),
             "mlxDaemonOnline": bool(mlx_st),
             "mlxLoadedModels": mlx_models,
             "ttsServerOnline": bool(tts_st),

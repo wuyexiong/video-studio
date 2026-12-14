@@ -12,10 +12,17 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import {
+  detectRemotionHeadlessShell,
+  isMacOsStableChromePath,
+  resolveCaptureBrowser,
+  resolveRemotionStillBrowser,
+} from './resolve-browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.resolve(__dirname, '..');
@@ -868,4 +875,139 @@ test('6. PNGTuber AvatarOverlay (200px default, lip-sync, blink, mood pop-in, ze
     html60b.slice(html60b.indexOf('data-avatar-overlay="true"')),
     'Avatar motion should update smoothly at native 60fps'
   );
+});
+
+test('Isolated macOS headless browser resolver prevents com.google.Chrome LaunchServices collisions', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vstudio_browser_res_'));
+  try {
+    const repoDir = path.join(tmpRoot, 'repo');
+    const rtDir = path.join(repoDir, 'runtime');
+    const pwCache = path.join(tmpRoot, 'ms-playwright');
+    fs.mkdirSync(rtDir, { recursive: true });
+    fs.mkdirSync(pwCache, { recursive: true });
+
+    const macStable = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    const macCanary = '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary';
+    assert.equal(isMacOsStableChromePath(macStable), true);
+    assert.equal(isMacOsStableChromePath(macCanary), false);
+    assert.equal(isMacOsStableChromePath('/Applications/Chromium.app/Contents/MacOS/Chromium'), false);
+
+    // 1. When nothing isolated exists on macOS, capture flags needsEnsureRemotion and keeps Google Chrome.app only as last-resort fallback
+    const onlyStable = resolveCaptureBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: { PLAYWRIGHT_BROWSERS_PATH: pwCache },
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable,
+    });
+    assert.equal(onlyStable.needsEnsureRemotion, true);
+    assert.equal(onlyStable.executablePath, macStable);
+    assert.equal(onlyStable.isMacStableChrome, true);
+    assert.equal(onlyStable.source, 'macos-stable-fallback');
+
+    // 2. Standalone macOS apps (Canary / Chromium) beat stable Google Chrome.app with zero collision
+    const canaryPicked = resolveCaptureBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: { PLAYWRIGHT_BROWSERS_PATH: pwCache },
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable || p === macCanary,
+    });
+    assert.equal(canaryPicked.executablePath, macCanary);
+    assert.equal(canaryPicked.isMacStableChrome, false);
+    assert.equal(canaryPicked.needsEnsureRemotion, false);
+
+    // 3. Repo-root `<repo>/.remotion/chrome-headless-shell` fallback is detected for both capture & Remotion still
+    const repoHs = path.join(repoDir, '.remotion', 'chrome-headless-shell', 'mac-arm64', 'chrome-headless-shell');
+    fs.mkdirSync(path.dirname(repoHs), { recursive: true });
+    fs.writeFileSync(repoHs, '#!/bin/sh\n');
+    assert.equal(detectRemotionHeadlessShell({ runtimeDir: rtDir, repoRoot: repoDir }), repoHs);
+
+    const capFromRepoHs = resolveCaptureBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: { PLAYWRIGHT_BROWSERS_PATH: pwCache },
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable || fs.existsSync(p),
+    });
+    assert.equal(capFromRepoHs.executablePath, repoHs);
+    assert.equal(capFromRepoHs.label, 'chrome-headless-shell');
+    assert.equal(capFromRepoHs.isMacStableChrome, false);
+
+    const stillFromRepoHs = resolveRemotionStillBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable,
+    });
+    assert.equal(stillFromRepoHs.browserExecutable, repoHs);
+    assert.equal(stillFromRepoHs.gl, 'angle');
+    assert.equal(stillFromRepoHs.isMacStableChrome, false);
+
+    // 4. Playwright-managed chromium_headless_shell takes top priority for capture_web.mjs when present
+    const pwHs = path.join(pwCache, 'chromium_headless_shell-1255', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+    fs.mkdirSync(path.dirname(pwHs), { recursive: true });
+    fs.writeFileSync(pwHs, '#!/bin/sh\n');
+    const capFromPw = resolveCaptureBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: { PLAYWRIGHT_BROWSERS_PATH: pwCache },
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable || fs.existsSync(p),
+    });
+    assert.equal(capFromPw.executablePath, pwHs);
+    assert.equal(capFromPw.label, 'playwright-chromium');
+    assert.equal(capFromPw.isMacStableChrome, false);
+
+    // 5. Runtime default `runtime/node_modules/.remotion/chrome-headless-shell` returns browserExecutable=undefined for Remotion still
+    const rtHs = path.join(rtDir, 'node_modules', '.remotion', 'chrome-headless-shell', 'mac-arm64', 'chrome-headless-shell');
+    fs.mkdirSync(path.dirname(rtHs), { recursive: true });
+    fs.writeFileSync(rtHs, '#!/bin/sh\n');
+    const stillFromRtHs = resolveRemotionStillBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable,
+    });
+    assert.equal(stillFromRtHs.browserExecutable, undefined);
+    assert.equal(stillFromRtHs.label, 'chrome-headless-shell');
+    assert.equal(stillFromRtHs.isMacStableChrome, false);
+
+    // 6. Explicit VSTUDIO_CHROME_PATH=chrome still allows opting into system Chrome with macOS warning flag
+    const explicitSystem = resolveCaptureBrowser({
+      localCfg: {},
+      runtimeDir: rtDir,
+      repoRoot: repoDir,
+      platform: 'darwin',
+      env: { VSTUDIO_CHROME_PATH: 'chrome', PLAYWRIGHT_BROWSERS_PATH: pwCache },
+      homeDir: tmpRoot,
+      whichFn: () => '',
+      existsFn: (p) => p === macStable,
+    });
+    assert.equal(explicitSystem.executablePath, macStable);
+    assert.equal(explicitSystem.label, 'chrome-system');
+    assert.equal(explicitSystem.isMacStableChrome, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
