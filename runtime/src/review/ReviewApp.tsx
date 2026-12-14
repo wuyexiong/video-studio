@@ -876,7 +876,7 @@ export const ReviewApp: React.FC = () => {
           const curIdx = SPEED_OPTIONS.indexOf(playbackRate);
           const nextRate = SPEED_OPTIONS[Math.min(SPEED_OPTIONS.length - 1, Math.max(1, curIdx + 1))];
           setPlaybackRate(nextRate);
-          showToast(`倍速 ${nextRate.toFixed(2).replace(/0$/, '')}x`);
+          showToast(`倍速 ${nextRate.toFixed(2)}x`);
         }
       } else if (!e.shiftKey && lower === 'j' && viewMode !== 'storyboard') {
         e.preventDefault();

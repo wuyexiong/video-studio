@@ -247,18 +247,29 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   position: relative;
 }
 
-/* Refined Single-Row Director Transport & Review Dock */
+/* Refined Two-Tier Director Transport & Review Dock */
 .rv-playhead-bar {
   flex: 0 0 auto;
-  min-height: 40px;
-  padding: 5px 12px;
   background: #080808;
   border-bottom: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.rv-ph-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 12px;
+  min-height: 34px;
   flex-wrap: nowrap;
+}
+.rv-ph-review-row {
+  border-top: 1px solid #161616;
+  padding: 4px 12px;
+  min-height: 32px;
 }
 .rv-ph-left {
   display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+}
+.rv-ph-right {
+  display: flex; align-items: center; gap: 5px; flex-shrink: 0;
 }
 .rv-ph-meta {
   min-width: 0;
@@ -268,7 +279,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   overflow: hidden;
-  padding-left: 2px;
 }
 .rv-ph-id {
   color: #FFFFFF; font-weight: 600;
@@ -313,46 +323,36 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .rv-step-btn.play-toggle:hover { background: #2A2A2A; }
 
-@container stage (max-width: 740px) {
-  .rv-ph-prim { display: none; }
+/* Flat Segmented Playback Speed Control */
+.rv-speed-group {
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center; gap: 1px;
+  background: #050505; border: 1px solid var(--border); border-radius: 6px; padding: 2px;
+  flex-shrink: 0;
 }
-@container stage (max-width: 660px) {
-  .rv-playhead-bar { padding: 5px 8px; gap: 6px; }
-  .rv-ph-ts-total { display: none; }
-  .rv-step-btn.rv-step-sec { display: none; }
-  .rv-ph-actions .rv-btn { padding: 4px 7px; font-size: 11px; gap: 4px; }
+.rv-speed-pill {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 3px 6px; border-radius: 4px; font-size: 11px; font-weight: 500;
+  font-family: "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums;
+  cursor: pointer; white-space: nowrap; text-align: center;
+  transition: color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
 }
-@container stage (max-width: 530px) {
-  .rv-ph-cl { display: none; }
-  .rv-ph-loop-lbl { display: none; }
+.rv-speed-pill:hover { color: var(--text-strong); background: #141414; }
+.rv-speed-pill.active {
+  background: var(--active-bg); color: #FFFFFF; font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--active-border);
 }
 
-/* Compact Speed Popover Trigger */
-.rv-speed-wrap { position: relative; display: inline-flex; }
-.rv-speed-trigger {
-  background: #0A0A0A; color: #D4D4D4; border: 1px solid #2A2A2A;
-  padding: 3.5px 7px; border-radius: 6px; font-size: 11px; font-weight: 600;
-  font-family: "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums;
-  cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+@container stage (max-width: 580px) {
+  .rv-ph-row { padding: 4px 8px; gap: 6px; }
+  .rv-ph-ts-total { display: none; }
+  .rv-step-btn.rv-step-sec { display: none; }
+  .rv-speed-pill { padding: 2.5px 4.5px; font-size: 10.5px; }
+  .rv-ph-actions .rv-btn { padding: 4px 7px; font-size: 11px; gap: 4px; }
 }
-.rv-speed-trigger:hover, .rv-speed-trigger.active {
-  background: #1A1A1A; border-color: #4A4A4A; color: #FFFFFF;
+@container stage (max-width: 480px) {
+  .rv-ph-prim { display: none; }
+  .rv-ph-loop-lbl { display: none; }
 }
-.rv-speed-pop {
-  position: absolute; bottom: calc(100% + 6px); left: 0;
-  background: #0C0C0C; border: 1px solid #333333; border-radius: 8px;
-  padding: 4px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85);
-  display: flex; flex-direction: column; gap: 2px; z-index: 120; min-width: 76px;
-}
-.rv-speed-opt {
-  border: 0; background: transparent; color: var(--muted);
-  padding: 5px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 500;
-  font-family: "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums;
-  cursor: pointer; text-align: left; display: flex; align-items: center; justify-content: space-between;
-}
-.rv-speed-opt:hover { background: #1A1A1A; color: #FFFFFF; }
-.rv-speed-opt.active { background: var(--active-bg); color: #FFFFFF; font-weight: 600; }
 
 /* Expanded Lower Half Deck */
 .rv-lower-deck {
@@ -891,7 +891,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .rv-mode-btn { padding: 3px 6px; font-size: 11px; }
   .rv-sub-pill { padding: 3px 5.5px; font-size: 10.5px; }
   .rv-hide-compact { display: none; }
-  .rv-ph-prim { display: none; }
 }
 
 @media (max-width: 920px) {
