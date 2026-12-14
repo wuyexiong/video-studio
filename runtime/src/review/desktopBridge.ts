@@ -152,6 +152,10 @@ export interface WorkspaceEnvironment {
   chromeReady: boolean;
   mlxDaemonOnline: boolean;
   mlxLoadedModels?: string[];
+  ttsServerOnline?: boolean;
+  ttsModelLoaded?: boolean;
+  ttsRssBytes?: number;
+  ttsModelName?: string;
 }
 
 export interface WorkspaceStatusResponse {
@@ -407,6 +411,14 @@ export const workspaceApi = {
       method: 'POST',
       body: '{}',
     }),
+  unloadTts: () =>
+    apiJson<{ ok: boolean; action: string; wasLoaded?: boolean; rssBefore?: number; environment?: WorkspaceEnvironment }>(
+      '/api/workspace/tts/unload',
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    ),
 
   getEditorSource: () => apiJson<EditorSourceResponse>('/api/editor/source'),
   patchProject: (ops: PatchOp[], opts?: { label?: string; baseHash?: string; force?: boolean }) =>

@@ -67,6 +67,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [cleanTarget, setCleanTarget] = useState<ProjectSummary | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProjectSummary | null>(null);
   const [unloadingMlx, setUnloadingMlx] = useState(false);
+  const [unloadingTts, setUnloadingTts] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const hfPollInFlightRef = useRef(false);
 
@@ -220,6 +221,26 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       onToast(`释放 MLX 显存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setUnloadingMlx(false);
+    }
+  }, [onRefreshStatus, onToast]);
+
+  const handleUnloadTts = useCallback(async () => {
+    setUnloadingTts(true);
+    try {
+      const res = await workspaceApi.unloadTts();
+      if (res.action === 'stopped') {
+        onToast('已停止空闲 TTS 服务释放统一内存（下次配音会自动重新启动）');
+      } else if (res.action === 'unloaded') {
+        const freed = res.rssBefore && res.rssBefore > 0 ? `（原占 ${formatBytes(res.rssBefore)}）` : '';
+        onToast(`已释放 TTS 模型显存${freed}，下次配音会自动按需重载`);
+      } else {
+        onToast('TTS 服务已处于待机或空载状态');
+      }
+      await onRefreshStatus();
+    } catch (err) {
+      onToast(`释放 TTS 显存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUnloadingTts(false);
     }
   }, [onRefreshStatus, onToast]);
 
@@ -508,7 +529,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     <div className="vs-proj-thumb">
                       {thumbUrl ? (
                         <>
-                          <img src={thumbUrl} alt={proj.projectName} />
+                          <img src={thumbUrl} alt={proj.projectName} loading="lazy" decoding="async" />
                           {kindLabel && (
                             <span className={`vs-thumb-badge ${thumbEd?.thumbKind === 'cover' ? 'cover' : ''}`}>
                               {kindLabel}
@@ -1068,6 +1089,33 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     {unloadingMlx ? '释放中…' : '释放显存'}
                   </button>
                 )}
+              </span>
+              <span
+                style={{ color: '#888888', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                title={environment.ttsModelName || 'Local TTS Service'}
+              >
+                <span
+                  className="rv-live-dot"
+                  style={{ background: environment.ttsServerOnline ? 'var(--emerald)' : '#444444' }}
+                />
+                TTS{' '}
+                {environment.ttsServerOnline
+                  ? environment.ttsModelLoaded
+                    ? `已载入${environment.ttsRssBytes && environment.ttsRssBytes > 0 ? ` (${formatBytes(environment.ttsRssBytes)})` : ''}`
+                    : `在线(空载${environment.ttsRssBytes && environment.ttsRssBytes > 0 ? ` · ${formatBytes(environment.ttsRssBytes)}` : ''})`
+                  : '按需启动'}
+                {environment.ttsServerOnline &&
+                  (environment.ttsModelLoaded || (environment.ttsRssBytes || 0) >= 512 * 1024 * 1024) && (
+                    <button
+                      className="rv-mini"
+                      style={{ marginLeft: 4, padding: '1px 6px', fontSize: 10.5 }}
+                      onClick={handleUnloadTts}
+                      disabled={unloadingTts}
+                      title="卸载常驻 TTS 语音克隆模型权重以释放约 4-5GB 统一内存（下次配音会自动重新加载）"
+                    >
+                      {unloadingTts ? '释放中…' : '释放显存'}
+                    </button>
+                  )}
               </span>
               {hfStatus && (
                 <span

@@ -16,11 +16,34 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
-from .config import CHROME_PATH, FFMPEG, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, sha256_str
+from .config import (
+    BATCH_RENDER_SCRIPT,
+    CHROME_PATH,
+    FFMPEG,
+    NODE_BIN,
+    REMOTION_BIN,
+    RUNTIME_DIR,
+    compute_runtime_source_hash,
+    resolve_render_browser_config,
+    sha256_str,
+)
 from .avatar import resolve_avatar_config, stage_avatar_pack
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
-from .render_planner import execute_render_tasks, plan_render_tasks
+from .voice_registry import get_tts_server_status, unload_tts_server_models
+from .render_planner import (
+    execute_batch_render_tasks,
+    execute_render_tasks,
+    format_render_task_label,
+    plan_render_tasks,
+)
+from .scene_render_cache import (
+    _hardlink_or_copy,
+    assemble_job_bundle_dir,
+    build_chapter_render_cache_key,
+    prepare_chapter_scene_plan,
+    quantize_chapter_flex_weights,
+)
 from .linter import describe_primitives, lint_project
 from .chapter_builders import (
     _ffmpeg_concat_escape,
@@ -44,19 +67,6 @@ from .preview_review import render_storyboard_sheet_jpg
 
 VALID_X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
 DEFAULT_X264_PRESET = "veryfast"
-
-
-def _hardlink_or_copy(src: Path, dst: Path, overwrite: bool = False) -> None:
-    """Create a zero-copy hardlink when on the same filesystem, falling back to shutil.copy2."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() or dst.is_symlink():
-        if not overwrite:
-            return
-        dst.unlink(missing_ok=True)
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
 
 
 @contextmanager
@@ -192,81 +202,15 @@ def ensure_cached_remotion_bundle(
     return target_dir
 
 
-def assemble_job_bundle_dir(cached_bundle_dir: Path, job_bundle_dir: Path) -> Path:
-    """
-    Assemble a per-job Remotion bundle directory using hardlinks (no symlinks — 100% compatible with
-    Remotion's `serve-handler` static server!) while preserving any already-staged `job_bundle_dir/public/`.
-    """
-    job_bundle_dir.mkdir(parents=True, exist_ok=True)
-    for item in cached_bundle_dir.rglob("*"):
-        rel = item.relative_to(cached_bundle_dir)
-        if not rel.parts or rel.parts[0] == "public" or item.name == ".bundle_ready":
-            continue
-        dst = job_bundle_dir / rel
-        if item.is_dir():
-            dst.mkdir(parents=True, exist_ok=True)
-        elif item.is_file():
-            _hardlink_or_copy(item, dst, overwrite=True)
-    pub_dir = job_bundle_dir / "public"
-    pub_dir.mkdir(parents=True, exist_ok=True)
-    return pub_dir
-
-
-def quantize_chapter_flex_weights(durations_sec: list[float], buckets: int = 24) -> list[int]:
-    """
-    Quantize multi-chapter durations into coarse integer flex weights (default 24 buckets ~ 4% steps)
-    so minor spoken timing edits in Chapter 1 do NOT cascade-invalidate MP4 caches for Chapters 2..N.
-    """
-    if len(durations_sec) <= 1:
-        return [1] * len(durations_sec)
-    clamped = [max(0.1, float(d)) for d in durations_sec]
-    total = max(0.1, sum(clamped))
-    return [max(1, int(round((d / total) * buckets))) for d in clamped]
-
-
-def build_chapter_render_cache_key(
-    payload: dict,
-    stable_job_rel: str,
-    job_rel: str,
-    audio_filename: str,
-    runtime_src_hash: str,
-    render_scale: int = 1,
-    hardware_encoding: bool = False,
-    crf: int = 17,
-    x264_preset: str | None = None,
-    muted: bool = False,
-) -> str:
-    """
-    Compute a chapter-isolated MP4 render cache key:
-    - Strips cross-chapter `chapterStartOffsetSec`, `globalTotalDurationSec`, and raw `chapterDurationsSec`
-      so editing Chapter K never invalidates unaffected Chapters != K unless coarse flex proportions shift.
-    """
-    canonical_payload = dict(payload)
-    canonical_payload["chapterStartOffsetSec"] = 0.0
-    canonical_payload["globalTotalDurationSec"] = canonical_payload.get("chapterDurationSec", 0.0)
-    canonical_payload.pop("chapterDurationsSec", None)
-    props_json = json.dumps({"payload": canonical_payload}, ensure_ascii=False, sort_keys=True)
-    stable_props = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
-    scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
-    if hardware_encoding:
-        enc_sig = "|hw"
-    else:
-        enc_sig = "" if int(crf) == 17 else f"|crf={int(crf)}"
-        if x264_preset and x264_preset != "medium":
-            enc_sig += f"|preset={x264_preset}"
-    if muted:
-        enc_sig += "|muted"
-    return sha256_str(stable_props + "|" + audio_filename + "|" + runtime_src_hash + scale_sig + enc_sig)
-
-
 def stage_scene_media_files(
     staged_scenes: list[dict],
     proj_dir: Path,
     dst_dir: Path,
     rel_prefix: str,
+    per_scene_mtimes: dict[str, float] | None = None,
 ) -> float:
     """
-    Safely stage scene media assets (`videoFile`, `avatarFile`, `imageFile`) into `dst_dir`:
+    Safely stage scene media assets (`videoFile`, `avatarFile`, `imageFile`, `secondaryImageFile`) into `dst_dir`:
     - Enforces workspace path-containment against `proj_dir`
     - Uses zero-copy hardlinks when on the same filesystem (falling back to copy2)
     - Gracefully clears missing asset paths to `""` with a warning instead of hanging Remotion `staticFile()`
@@ -277,6 +221,7 @@ def stage_scene_media_files(
         d = sc.get("data")
         if not isinstance(d, dict):
             continue
+        sc_mtime = 0.0
         for field in ("videoFile", "avatarFile", "imageFile", "secondaryImageFile"):
             raw_ref = d.get(field)
             if not raw_ref or not isinstance(raw_ref, str):
@@ -291,6 +236,7 @@ def stage_scene_media_files(
             if src_f.is_file():
                 st = src_f.stat()
                 latest_mtime = max(latest_mtime, st.st_mtime)
+                sc_mtime = max(sc_mtime, st.st_mtime)
                 dst_name = f"{src_f.stem}_{sha256_str(f'{src_f}|{st.st_size}')[:6]}{src_f.suffix}"
                 dst_p = dst_dir / dst_name
                 if not dst_p.is_file():
@@ -301,6 +247,9 @@ def stage_scene_media_files(
                 d[field] = ""
                 if field == "videoFile" and not d.get("placeholderLabel"):
                     d["placeholderLabel"] = f"Missing Asset · {Path(raw_ref).name}"
+        if per_scene_mtimes is not None and sc.get("id") is not None:
+            sid = str(sc.get("id"))
+            per_scene_mtimes[sid] = max(per_scene_mtimes.get(sid, 0.0), sc_mtime)
     return latest_mtime
 
 
@@ -321,6 +270,7 @@ def build_remotion_render_cmd(
     x264_preset: str | None = DEFAULT_X264_PRESET,
     muted: bool = False,
     frame_range: tuple[int, int] | None = None,
+    gl_renderer: str | None = None,
 ) -> list[str]:
     """
     Build Remotion chapter render CLI arguments.
@@ -339,6 +289,8 @@ def build_remotion_render_cmd(
     cmd.append(f"--props={props_file}")
     if chrome_path:
         cmd.append(f"--browser-executable={chrome_path}")
+    if gl_renderer:
+        cmd.append(f"--gl={gl_renderer}")
     cmd.extend([
         "--codec=h264",
         "--pixel-format=yuv420p",
@@ -383,6 +335,9 @@ def main():
     parser.add_argument("--hardware-encoding", action="store_true", help="Opt-in to VideoToolbox hardware encoding instead of default compact libx264 CRF")
     parser.add_argument("--concurrency", type=str, default=None, help="Per-chapter Remotion render concurrency (default: empirically optimal 6 tabs/browser on 12+ cores)")
     parser.add_argument("--parallel-chapters", type=int, default=None, help="Number of chapters to render in parallel (default: auto 2-3 workers on 12-18+ core CPUs)")
+    parser.add_argument("--render-browser", type=str, default=None, help="Render browser override: auto (prefers chrome-headless-shell), chrome (system Chrome), or executable path")
+    parser.add_argument("--gl", type=str, default=None, help="Chromium GL renderer override (default: angle on macOS)")
+    parser.add_argument("--no-scene-cache", action="store_true", help="Disable scene-level incremental MP4 caching and render whole chapters")
     parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
     parser.add_argument("--lint-only", action="store_true")
     parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
@@ -394,6 +349,8 @@ def main():
     parser.add_argument("--list-studios", action="store_true", help="List all active Remotion Studio preview servers across ports 3310..3359 and exit")
     parser.add_argument("--mlx-status", action="store_true", help="Show status of the singleton warm MLX Align/ASR daemon and exit")
     parser.add_argument("--stop-mlx-daemon", action="store_true", help="Stop the singleton warm MLX Align/ASR daemon (releasing GPU memory) and exit")
+    parser.add_argument("--tts-status", action="store_true", help="Show status and resident memory of the local TTS service and exit")
+    parser.add_argument("--unload-tts", action="store_true", help="Unload resident TTS model weights to release unified RAM and exit")
     parser.add_argument("--describe-primitives", type=str, default=None, help="Print exact JSON schema & sub-mode notes for comma-separated primitives (e.g. 'chapter_card,flow_3node') and exit")
     parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
     parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Preview Studio process")
@@ -425,6 +382,21 @@ def main():
     if args.stop_mlx_daemon:
         stopped = stop_mlx_audio_daemon()
         print(f"==> [{'Stopped' if stopped else 'No Running MLX Audio Daemon Found'}] Warm MLX Align/ASR service.")
+        return
+
+    if args.tts_status:
+        tst = get_tts_server_status()
+        if not tst:
+            print("Local TTS service is not running (auto-starts lazily on first TTS cache miss).")
+        else:
+            rss_gb = tst.get("rssBytes", 0) / (1024 ** 3)
+            state_tag = "loaded" if tst.get("modelLoaded") else "idle/unloaded"
+            print(f"Local TTS service online: {tst['url']} | pid={tst.get('pid')} | state={state_tag} | rss={rss_gb:.2f} GB")
+        return
+
+    if args.unload_tts:
+        ures = unload_tts_server_models(stop_if_no_unload=True)
+        print(f"==> [TTS Memory] action={ures.get('action')} ok={ures.get('ok')}")
         return
 
     if args.list_studios:
@@ -649,11 +621,12 @@ def main():
             audio_name = f"chap_{c_num:02d}.wav"
             _hardlink_or_copy(Path(ch["audioAbsPath"]), job_pub_dir / audio_name, overwrite=True)
 
-            # Stage any scene videoFile / avatarFile / imageFile paths relative to project dir
+            # Stage any scene videoFile / avatarFile / imageFile / secondaryImageFile paths relative to project dir
             staged_scenes = json.loads(json.dumps(ch["scenes"]))
+            per_scene_mtimes: dict[str, float] = {}
             latest_asset_mtime = max(
                 avatar_mtime,
-                stage_scene_media_files(staged_scenes, proj_dir, job_pub_dir, job_rel),
+                stage_scene_media_files(staged_scenes, proj_dir, job_pub_dir, job_rel, per_scene_mtimes=per_scene_mtimes),
             )
 
             waveform_frames = compute_voice_waveform_frames(ch["audioAbsPath"], fps=fps, n_bars=16)
@@ -699,16 +672,30 @@ def main():
             props_file.write_text(props_json, encoding="utf-8")
             asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
             needs_render = bool(args.force_render or not chap_mp4.exists() or asset_updated)
-            chapter_jobs.append(
-                {
-                    "c_num": c_num,
-                    "ch": ch,
-                    "spec_tag": spec_tag,
-                    "chap_mp4": chap_mp4,
-                    "props_file": props_file,
-                    "needs_render": needs_render,
-                }
-            )
+            job_entry: dict = {
+                "c_num": c_num,
+                "ch": ch,
+                "spec_tag": spec_tag,
+                "chap_mp4": chap_mp4,
+                "props_file": props_file,
+                "needs_render": needs_render,
+                "scene_segments": [],
+            }
+            if needs_render and not args.no_scene_cache:
+                scene_segs = prepare_chapter_scene_plan(
+                    job=job_entry, payload=payload, per_scene_mtimes=per_scene_mtimes, avatar_mtime=avatar_mtime,
+                    stable_job_rel=stable_job_rel, job_rel=job_rel, runtime_src_hash=runtime_src_hash,
+                    cache_dir=cache_dir, slug=slug, fps=fps, render_scale=render_scale,
+                    hardware_encoding=args.hardware_encoding, crf=args.crf, x264_preset=args.x264_preset,
+                    muted=render_muted, force_render=args.force_render,
+                )
+                job_entry["scene_segments"] = scene_segs
+                if scene_segs:
+                    hit_n = sum(1 for s in scene_segs if not s["needs_render"])
+                    dirty_n = len(scene_segs) - hit_n
+                    if hit_n > 0:
+                        print(f"[SceneCache {spec_tag}] Chapter {c_num}/{total_ch}: {hit_n}/{len(scene_segs)} scenes cached, rendering {dirty_n} dirty scene(s)", flush=True)
+            chapter_jobs.append(job_entry)
 
         jobs_to_render = [job for job in chapter_jobs if job["needs_render"]]
         for job in chapter_jobs:
@@ -716,69 +703,68 @@ def main():
                 print(f"[Cache Hit {job['spec_tag']}] Chapter {job['c_num']}/{total_ch} unchanged -> skipping render!")
 
         render_tasks, parallel_workers, effective_concurrency = plan_render_tasks(
-            jobs_to_render=jobs_to_render,
-            fps=fps,
-            render_scale=render_scale,
-            hardware_encoding=args.hardware_encoding,
-            explicit_concurrency=args.concurrency,
+            jobs_to_render=jobs_to_render, fps=fps, render_scale=render_scale,
+            hardware_encoding=args.hardware_encoding, explicit_concurrency=args.concurrency,
             explicit_parallel_chapters=args.parallel_chapters,
         )
-        render_entry = "src/index.ts"
-        use_prebuilt_bundle = False
+        browser_exec, gl_renderer, browser_label = resolve_render_browser_config(args.render_browser, args.gl)
+        render_entry, use_prebuilt_bundle = "src/index.ts", False
         if render_tasks:
-            # Release idle MLX GPU/Unified memory (~3.3 GB) before heavy headless-Chrome rendering
+            # Release idle MLX (~3.3 GB) & TTS (~5 GB) Unified memory before heavy headless-Chrome rendering
             unloaded_mlx = unload_mlx_audio_daemon_models()
             if unloaded_mlx:
                 print(f"[Memory] Unloaded idle MLX models before export render: {', '.join(unloaded_mlx)}")
-            cached_bundle = ensure_cached_remotion_bundle(
-                runtime_src_hash=runtime_src_hash,
-                verbose_render=args.verbose_render,
-            )
+            tts_unload = unload_tts_server_models(stop_if_no_unload=False)
+            if tts_unload.get("action") == "unloaded" and tts_unload.get("wasLoaded"):
+                print("[Memory] Unloaded idle TTS models before export render (auto-reloads on next TTS call)")
+            cached_bundle = ensure_cached_remotion_bundle(runtime_src_hash=runtime_src_hash, verbose_render=args.verbose_render)
             assemble_job_bundle_dir(cached_bundle, export_bundle_dir)
-            render_entry = str(export_bundle_dir)
-            use_prebuilt_bundle = True
+            render_entry, use_prebuilt_bundle = str(export_bundle_dir), True
 
-        def _render_single_task(task: dict, out_p: Path) -> None:
-            job = task["job"]
-            c_num = task["c_num"]
-            ch = job["ch"]
-            f_range = task["frame_range"]
-            chunk_tag = f" [part {task['chunk_idx'] + 1}/{task['chunk_count']} f{f_range[0]}-{f_range[1]}]" if f_range else ""
-            res_desc = "3840x2160 4K" if render_scale == 2 else "1920x1080"
-            enc_desc = "VideoToolbox HW" if args.hardware_encoding else args.x264_preset
-            print(
-                f"[Render {res_desc} @ {fps}fps | workers={parallel_workers} x c={effective_concurrency} | {enc_desc}] "
-                f"Chapter {c_num}/{total_ch} ({ch['chapterDurationSec']}s){chunk_tag}..."
+        def _task_label(task: dict) -> str:
+            return format_render_task_label(
+                task, total_ch, fps, render_scale, parallel_workers, effective_concurrency,
+                browser_label, gl_renderer, args.hardware_encoding, args.x264_preset,
             )
-            render_cmd = build_remotion_render_cmd(
-                remotion_bin=REMOTION_BIN,
-                comp_id=comp_id,
-                chap_mp4=out_p,
-                export_pub_root=export_pub_root,
-                props_file=job["props_file"],
-                chrome_path=CHROME_PATH,
-                render_scale=render_scale,
-                crf=args.crf,
-                hardware_encoding=args.hardware_encoding,
-                concurrency=effective_concurrency,
-                verbose_render=args.verbose_render,
-                entry_point=render_entry,
-                use_prebuilt_bundle=use_prebuilt_bundle,
-                x264_preset=args.x264_preset,
-                muted=render_muted,
-                frame_range=f_range,
-            )
-            subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
 
-        execute_render_tasks(
-            jobs_to_render=jobs_to_render,
-            render_tasks=render_tasks,
-            parallel_workers=parallel_workers,
-            slug=slug,
-            cache_dir=cache_dir,
-            ffmpeg_bin=FFMPEG,
-            run_task_fn=_render_single_task,
+        use_batch_renderer = bool(
+            render_tasks
+            and use_prebuilt_bundle
+            and BATCH_RENDER_SCRIPT.is_file()
+            and os.environ.get("VSTUDIO_DISABLE_BATCH_RENDER") != "1"
         )
+        if use_batch_renderer:
+            print(
+                f"[BatchRender] {len(render_tasks)} task(s) -> {min(parallel_workers, len(render_tasks))} persistent "
+                f"{browser_label} worker(s) (gl={gl_renderer or 'default'}, c={effective_concurrency})",
+                flush=True,
+            )
+            execute_batch_render_tasks(
+                jobs_to_render=jobs_to_render, render_tasks=render_tasks, parallel_workers=parallel_workers,
+                slug=slug, cache_dir=cache_dir, ffmpeg_bin=FFMPEG, node_bin=NODE_BIN,
+                batch_script=BATCH_RENDER_SCRIPT, runtime_dir=RUNTIME_DIR, serve_url=render_entry,
+                comp_id=comp_id, browser_executable=browser_exec, browser_label=browser_label,
+                gl_renderer=gl_renderer, render_scale=render_scale, concurrency=effective_concurrency,
+                crf=args.crf, x264_preset=args.x264_preset, hardware_encoding=args.hardware_encoding,
+                muted=render_muted, verbose_render=args.verbose_render, task_label_fn=_task_label,
+            )
+        elif jobs_to_render:
+            def _render_single_task(task: dict, out_p: Path) -> None:
+                print(f"[Render] {_task_label(task)}...")
+                render_cmd = build_remotion_render_cmd(
+                    remotion_bin=REMOTION_BIN, comp_id=comp_id, chap_mp4=out_p, export_pub_root=export_pub_root,
+                    props_file=task["job"]["props_file"], chrome_path=browser_exec or "", render_scale=render_scale,
+                    crf=args.crf, hardware_encoding=args.hardware_encoding, concurrency=effective_concurrency,
+                    verbose_render=args.verbose_render, entry_point=render_entry,
+                    use_prebuilt_bundle=use_prebuilt_bundle, x264_preset=args.x264_preset,
+                    muted=render_muted, frame_range=task["frame_range"], gl_renderer=gl_renderer,
+                )
+                subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
+
+            execute_render_tasks(
+                jobs_to_render=jobs_to_render, render_tasks=render_tasks, parallel_workers=parallel_workers,
+                slug=slug, cache_dir=cache_dir, ffmpeg_bin=FFMPEG, run_task_fn=_render_single_task,
+            )
 
         chap_mp4s = [job["chap_mp4"] for job in chapter_jobs]
 

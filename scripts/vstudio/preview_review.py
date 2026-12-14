@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .config import CHROME_PATH, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, sha256_str
+from .config import CHROME_PATH, REMOTION_BIN, RUNTIME_DIR, compute_runtime_source_hash, resolve_render_browser_config, sha256_str
 
 
 _TRAILING_PUNCT_NORM_RE = re.compile(r"[，。！？、；：,.!?;:…—]+$")
@@ -331,6 +331,7 @@ def build_storyboard_still_cmd(
     props_file: Path,
     chrome_path: str,
     verbose_render: bool = False,
+    gl_renderer: str | None = None,
 ) -> list[str]:
     """Build `remotion still` CLI arguments to render the full-scene 65%-settle `StudioStoryboardSheet`."""
     cmd = [
@@ -346,6 +347,8 @@ def build_storyboard_still_cmd(
     ]
     if chrome_path:
         cmd.append(f"--browser-executable={chrome_path}")
+    if gl_renderer:
+        cmd.append(f"--gl={gl_renderer}")
     if not verbose_render:
         cmd.extend(["--quiet", "--log=error"])
     return cmd
@@ -393,13 +396,15 @@ def render_storyboard_sheet_jpg(
                 if asset_f.is_file():
                     _link_or_copy(asset_f, dst_preview_dir / asset_f.name)
 
+        browser_exec, gl_renderer, _ = resolve_render_browser_config()
         still_cmd = build_storyboard_still_cmd(
             remotion_bin=REMOTION_BIN,
             bundle_entry=tmp_sb_bundle,
             out_jpg=cached_jpg,
             props_file=preview_props_path,
-            chrome_path=CHROME_PATH,
+            chrome_path=browser_exec or "",
             verbose_render=verbose_render,
+            gl_renderer=gl_renderer,
         )
         subprocess.run(still_cmd, cwd=str(RUNTIME_DIR), check=True)
         if cached_jpg.is_file():

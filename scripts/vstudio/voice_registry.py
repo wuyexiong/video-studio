@@ -6,13 +6,14 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import numpy as np
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 from .config import (
     DEFAULT_VOICE_ID,
     LOCAL_CONFIG,
+    LSOF_BIN,
     NO_PROXY_OPENER,
     PROMPT_DIR,
     TTS_API_URL,
@@ -254,3 +256,179 @@ def ensure_tts_server() -> None:
                 print("[VoiceClone] API online!")
                 return
     raise RuntimeError(f"VoiceClone API failed to start on {TTS_API_URL}. Check /tmp/gsv_api.log")
+
+
+def _parse_local_tts_port(api_url: str = TTS_API_URL) -> int | None:
+    try:
+        parsed = urllib.parse.urlsplit(api_url)
+        host = (parsed.hostname or "").strip().lower()
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            return None
+        return int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    except Exception:
+        return None
+
+
+def _inspect_local_port_process(port: int) -> tuple[int | None, int]:
+    """Return `(pid, rss_bytes)` for a local TCP listener on `port` (macOS/POSIX `lsof` + `ps`)."""
+    try:
+        res = subprocess.run(
+            [LSOF_BIN, "-ti", f"TCP:{int(port)}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        pids = [int(ln.strip()) for ln in (res.stdout or "").splitlines() if ln.strip().isdigit()]
+        if not pids:
+            return None, 0
+        rss_total = 0
+        ps_res = subprocess.run(
+            ["/bin/ps", "-o", "rss=", "-p", ",".join(str(p) for p in pids)],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        for ln in (ps_res.stdout or "").splitlines():
+            tok = ln.strip()
+            if tok.isdigit():
+                rss_total += int(tok) * 1024
+        return pids[0], rss_total
+    except Exception:
+        return None, 0
+
+
+def get_tts_server_status(api_url: str = TTS_API_URL, timeout: float = 0.35) -> dict[str, Any] | None:
+    """
+    Probe the local/configured TTS HTTP service without ever starting it.
+    Returns status dict (`online`, `url`, `port`, `pid`, `rssBytes`, `modelLoaded`, `modelName`)
+    or `None` when offline.
+    """
+    base = str(api_url or TTS_API_URL).rstrip("/")
+    health_obj: dict[str, Any] | None = None
+    online = False
+    for ep in ("/health", "/"):
+        try:
+            with NO_PROXY_OPENER.open(urllib.request.Request(f"{base}{ep}", method="GET"), timeout=timeout) as resp:
+                online = True
+                raw = resp.read().decode("utf-8", errors="ignore").strip()
+                if raw.startswith("{"):
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict):
+                        health_obj = parsed
+                break
+        except urllib.error.HTTPError as exc:
+            online = True
+            if ep == "/" or exc.code not in (404, 405):
+                break
+        except Exception:
+            continue
+
+    if not online:
+        return None
+
+    local_port = _parse_local_tts_port(base)
+    pid, rss_bytes = _inspect_local_port_process(local_port) if local_port else (None, 0)
+
+    loaded_flag: bool | None = None
+    model_name = ""
+    if isinstance(health_obj, dict):
+        for k in ("model_loaded", "loaded", "weights_loaded", "is_loaded"):
+            if k in health_obj and isinstance(health_obj[k], bool):
+                loaded_flag = bool(health_obj[k])
+                break
+        if loaded_flag is None and isinstance(health_obj.get("status"), str):
+            st_low = health_obj["status"].strip().lower()
+            if st_low in {"unloaded", "idle", "empty"}:
+                loaded_flag = False
+            elif st_low in {"ready", "loaded", "ok"}:
+                loaded_flag = rss_bytes >= 512 * 1024 * 1024 if rss_bytes > 0 else True
+        for k in ("model", "base_model", "engine", "active_voice"):
+            v = health_obj.get(k)
+            if isinstance(v, str) and v.strip():
+                model_name = v.strip()
+                break
+    if loaded_flag is None:
+        loaded_flag = rss_bytes >= 512 * 1024 * 1024 if rss_bytes > 0 else True
+
+    return {
+        "online": True,
+        "url": base,
+        "port": local_port or 0,
+        "pid": pid,
+        "rssBytes": rss_bytes,
+        "modelLoaded": bool(loaded_flag),
+        "modelName": model_name,
+    }
+
+
+def unload_tts_server_models(
+    api_url: str = TTS_API_URL,
+    stop_if_no_unload: bool = False,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """
+    Release resident TTS model weights (~4-6 GB unified RAM) without breaking future synthesis
+    (next `/tts` request or `ensure_tts_server()` transparently reloads weights on demand).
+    Tries `POST /unload` first; optionally falls back to `/shutdown` / local `SIGTERM` when `stop_if_no_unload=True`.
+    """
+    global _ACTIVE_SERVER_WEIGHTS
+    base = str(api_url or TTS_API_URL).rstrip("/")
+    st_before = get_tts_server_status(base, timeout=0.35)
+    if not st_before:
+        return {"ok": True, "action": "already_offline", "wasLoaded": False, "rssBefore": 0}
+
+    was_loaded = bool(st_before.get("modelLoaded"))
+    rss_before = int(st_before.get("rssBytes") or 0)
+    try:
+        req = urllib.request.Request(f"{base}/unload", data=b"{}", method="POST")
+        req.add_header("Content-Type", "application/json")
+        with NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+            _ = resp.read()
+        _ACTIVE_SERVER_WEIGHTS = None
+        return {"ok": True, "action": "unloaded", "wasLoaded": was_loaded, "rssBefore": rss_before}
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 405) or not stop_if_no_unload:
+            return {"ok": False, "action": "unsupported", "wasLoaded": was_loaded, "rssBefore": rss_before}
+    except Exception:
+        if not stop_if_no_unload:
+            return {"ok": False, "action": "error", "wasLoaded": was_loaded, "rssBefore": rss_before}
+
+    stopped = stop_tts_server(api_url=base)
+    return {
+        "ok": stopped,
+        "action": "stopped" if stopped else "failed",
+        "wasLoaded": was_loaded,
+        "rssBefore": rss_before,
+    }
+
+
+def stop_tts_server(api_url: str = TTS_API_URL) -> bool:
+    """Stop a local TTS HTTP service (`POST /shutdown`, then local listener `SIGTERM` fallback)."""
+    global _ACTIVE_SERVER_WEIGHTS
+    base = str(api_url or TTS_API_URL).rstrip("/")
+    stopped = False
+    try:
+        req = urllib.request.Request(f"{base}/shutdown", data=b"{}", method="POST")
+        req.add_header("Content-Type", "application/json")
+        with NO_PROXY_OPENER.open(req, timeout=2.0) as resp:
+            _ = resp.read()
+        stopped = True
+    except Exception:
+        pass
+
+    local_port = _parse_local_tts_port(base)
+    if local_port and not stopped:
+        pid, _ = _inspect_local_port_process(local_port)
+        if pid:
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+                stopped = True
+            except OSError:
+                pass
+
+    if stopped:
+        _ACTIVE_SERVER_WEIGHTS = None
+        TTS_SERVER_STATE_PATH.unlink(missing_ok=True)
+    return stopped

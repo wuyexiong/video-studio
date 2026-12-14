@@ -23,6 +23,8 @@ from .config import RUNTIME_DIR, SKILL_ROOT
 from .hyperframes_manager import build_hyperframes_status, handle_hyperframes_post
 from .linter import lint_project
 from .mlx_audio_daemon import unload_mlx_audio_daemon_models
+from .thumb_cache import get_or_build_cached_thumb
+from .voice_registry import unload_tts_server_models
 from .project_editor import (
     EditHistoryStore,
     apply_project_patch,
@@ -336,7 +338,10 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 thumb_str = target_ed.get("coverPath") or target_ed.get("storyboardPath") or ""
                 thumb_p = Path(thumb_str) if thumb_str else None
                 if thumb_p and thumb_p.is_file():
-                    self._serve_file_with_range(thumb_p, cache_control="no-cache", head_only=head_only)
+                    out_dir_str = str(target_ed.get("outDir") or "")
+                    cache_root = (Path(out_dir_str) / ".vstudio_cache") if out_dir_str else (cand_dir / "video_output" / ".vstudio_cache")
+                    served_thumb = get_or_build_cached_thumb(thumb_p, cache_root, max_width=640)
+                    self._serve_file_with_range(served_thumb, cache_control="public, max-age=3600", head_only=head_only)
                     return
             except Exception:
                 pass
@@ -617,6 +622,11 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         if req_path == "/api/workspace/mlx/unload":
             unloaded = unload_mlx_audio_daemon_models()
             self._send_json({"ok": True, "unloaded": unloaded, "environment": self.state.environment_info()})
+            return
+
+        if req_path == "/api/workspace/tts/unload":
+            res = unload_tts_server_models(stop_if_no_unload=True)
+            self._send_json({**res, "environment": self.state.environment_info()})
             return
 
         ctx = self.state.active_fast_paths()

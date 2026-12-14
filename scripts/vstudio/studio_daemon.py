@@ -370,42 +370,23 @@ def stage_preview_bundle(
             ch_payload_obj["avatar"] = avatar_payload
         chapter_payloads.append(ch_payload_obj)
 
-    # Stage a single continuous PCM WAV master track for multi-chapter full-video preview so
-    # browser <audio> never unmounts/re-buffers across chapter boundaries (eliminating first-word clipping).
+    # Stage a compact 192k M4A/AAC continuous master track for multi-chapter preview (~4x lighter than PCM WAV)
+    # so browser <audio> never unmounts/re-buffers across chapter boundaries while keeping memory & cache lean.
     master_audio_rel = ""
     if total_ch > 1 and len(master_audio_inputs) == total_ch:
         try:
-            import numpy as np
-            import soundfile as sf
+            from .audio_fx import build_preview_master_audio
 
-            sig_parts = [f"{name}:{round(dur, 6)}" for _, dur, name in master_audio_inputs]
-            master_sig = sha256_str(f"master_preview_v1|fps={fps}|{'|'.join(sig_parts)}")[:10]
-            master_name = f"master_preview_{master_sig}.wav"
-            dst_master = preview_pub_dir / master_name
-            if not dst_master.is_file():
-                sr_target = 48000
-                chunks = []
-                for wav_p, ch_dur, _ in master_audio_inputs:
-                    arr, sr = sf.read(str(wav_p), dtype="float32")
-                    if arr.ndim > 1:
-                        arr = arr.mean(axis=1)
-                    sr_target = int(sr) if sr else sr_target
-                    samples_per_frame = max(1, sr_target // max(1, int(fps)))
-                    expected_frames = max(30, int(round((ch_dur or 5.0) * fps)))
-                    expected_samples = expected_frames * samples_per_frame
-                    if len(arr) < expected_samples:
-                        arr = np.concatenate([arr, np.zeros(expected_samples - len(arr), dtype=np.float32)])
-                    elif len(arr) > expected_samples:
-                        arr = arr[:expected_samples]
-                    chunks.append(arr)
-                master_pcm = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
-                tmp_master = preview_pub_dir / f".{master_name}.{os.getpid()}.tmp.wav"
-                sf.write(str(tmp_master), master_pcm, sr_target, subtype="PCM_16")
-                tmp_master.replace(dst_master)
-            keep_files.add(master_name)
-            master_audio_rel = f"{preview_rel}/{master_name}"
+            master_name, master_audio_rel = build_preview_master_audio(
+                master_audio_inputs=master_audio_inputs,
+                preview_pub_dir=preview_pub_dir,
+                preview_rel=preview_rel,
+                fps=fps,
+            )
+            if master_name:
+                keep_files.add(master_name)
         except Exception as exc:
-            print(f"[Preview Audio] Failed to build continuous master WAV (falling back to per-chapter audio): {exc}")
+            print(f"[Preview Audio] Failed to build continuous master audio (falling back to per-chapter audio): {exc}")
             master_audio_rel = ""
 
     resolved_proj_dir = str(proj_dir.resolve())

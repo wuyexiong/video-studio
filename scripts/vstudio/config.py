@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +23,9 @@ CAPTURE_SCRIPT = SKILL_ROOT / "scripts" / "capture_web.mjs"
 
 
 REMOTION_BIN = RUNTIME_DIR / "node_modules" / ".bin" / "remotion"
+
+
+BATCH_RENDER_SCRIPT = RUNTIME_DIR / "scripts" / "batch-render.mjs"
 
 
 def load_local_config(skill_root: Path = SKILL_ROOT) -> dict:
@@ -98,6 +102,62 @@ def detect_chrome_executable(explicit: str | None = None) -> str:
 
 
 CHROME_PATH = detect_chrome_executable()
+
+
+def detect_remotion_headless_shell(runtime_dir: Path = RUNTIME_DIR) -> str:
+    """Locate Remotion's locally installed `chrome-headless-shell` binary (zero network download)."""
+    base = runtime_dir / "node_modules" / ".remotion" / "chrome-headless-shell"
+    if not base.is_dir():
+        return ""
+    target_names = ("chrome-headless-shell", "chrome-headless-shell.exe")
+    for name in target_names:
+        try:
+            for cand in base.rglob(name):
+                if cand.is_file():
+                    return str(cand)
+        except OSError:
+            continue
+    return ""
+
+
+def resolve_render_browser_config(
+    explicit_browser: str | None = None,
+    explicit_gl: str | None = None,
+    runtime_dir: Path = RUNTIME_DIR,
+    platform_name: str | None = None,
+) -> tuple[str | None, str | None, str]:
+    """
+    Resolve `(browser_executable, gl_renderer, label)` for Remotion MP4 rendering.
+    Benchmarked on Apple Silicon 4K: Remotion's bundled `chrome-headless-shell` + `gl="angle"`
+    renders 1.87x faster than full Google Chrome (14.7 vs 7.8 fps, SSIM 0.9966, identical file size).
+    """
+    plat = platform_name or sys.platform
+    raw_gl = explicit_gl
+    if raw_gl is None:
+        raw_gl = os.environ.get("VSTUDIO_RENDER_GL") or LOCAL_CONFIG.get("render_gl")
+    if raw_gl is not None:
+        gl_norm = str(raw_gl).strip().lower()
+        gl_val: str | None = None if gl_norm in {"", "default", "none", "auto"} else gl_norm
+    else:
+        gl_val = "angle" if plat == "darwin" else None
+
+    raw_browser = (
+        explicit_browser
+        or os.environ.get("VSTUDIO_RENDER_BROWSER")
+        or os.environ.get("VSTUDIO_CHROME_PATH")
+        or LOCAL_CONFIG.get("chrome_path")
+    )
+    if raw_browser:
+        b_norm = str(raw_browser).strip()
+        low = b_norm.lower()
+        if low in {"chrome", "system", "google-chrome"}:
+            return (CHROME_PATH or None), gl_val, "chrome-system"
+        if low not in {"auto", "headless-shell", "headless"}:
+            return b_norm, gl_val, "chrome-custom"
+
+    if detect_remotion_headless_shell(runtime_dir):
+        return None, gl_val, "chrome-headless-shell"
+    return (CHROME_PATH or None), gl_val, "chrome-system"
 
 
 FFMPEG = detect_binary(

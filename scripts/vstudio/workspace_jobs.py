@@ -16,6 +16,7 @@ from typing import Any
 
 from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT
 from .mlx_audio_daemon import get_mlx_audio_daemon_status
+from .voice_registry import get_tts_server_status
 from .project_editor import (
     EditHistoryStore,
     compute_file_sha256,
@@ -98,8 +99,10 @@ def parse_job_progress(line: str, current_pct: int, current_stage: str) -> tuple
         return max(current_pct, 78), "渲染分镜总览图"
     if "[Bundle]" in s:
         return max(current_pct, 55), "编译 Remotion 渲染包"
-    if "Rendering chapter" in s or "render " in s.lower() or "Studio16x9" in s:
-        return max(current_pct, min(88, current_pct + 4)), "渲染视频章节画面"
+    if "[SceneCache" in s or "[BatchRender" in s:
+        return max(current_pct, 62), "调度场景级增量渲染"
+    if "[Render " in s or "Rendering chapter" in s or "render " in s.lower() or "Studio16x9" in s:
+        return max(current_pct, min(90, current_pct + 3)), "渲染视频画面"
     if "QA contact sheet" in s or "qa_sheet" in s:
         return max(current_pct, 94), "生成 2×3 质检抽帧表"
     if "Master Ready" in s or "_16x9.mp4" in s or "Done!" in s:
@@ -556,6 +559,10 @@ class WorkspaceState:
             mlx_st = get_mlx_audio_daemon_status()
         except Exception:
             mlx_st = None
+        try:
+            tts_st = get_tts_server_status()
+        except Exception:
+            tts_st = None
         mlx_models = list((mlx_st or {}).get("loaded_models") or [])
         return {
             "skillRoot": str(SKILL_ROOT),
@@ -568,6 +575,10 @@ class WorkspaceState:
             "chromeReady": bool(CHROME_PATH and Path(CHROME_PATH).is_file()),
             "mlxDaemonOnline": bool(mlx_st),
             "mlxLoadedModels": mlx_models,
+            "ttsServerOnline": bool(tts_st),
+            "ttsModelLoaded": bool((tts_st or {}).get("modelLoaded")),
+            "ttsRssBytes": int((tts_st or {}).get("rssBytes") or 0),
+            "ttsModelName": str((tts_st or {}).get("modelName") or ""),
         }
 
     def is_known_project_dir(self, cand_dir: Path) -> bool:

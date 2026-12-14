@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
-from .config import FFMPEG
+from .config import FFMPEG, sha256_str
 
 
 _SFX_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
@@ -440,3 +440,78 @@ def build_chapter_fx_hash_payload(
             for s_out, s_in in zip(scenes_payload, scenes_in)
         ],
     }
+
+
+def build_preview_master_audio(
+    master_audio_inputs: list[tuple[Path, float, str]],
+    preview_pub_dir: Path,
+    preview_rel: str,
+    fps: int,
+    ffmpeg_bin: str = FFMPEG,
+    prefer_m4a: bool = True,
+) -> tuple[str, str]:
+    """
+    Build a single continuous master preview audio track (`master_preview_<sig>.m4a` at 192k AAC,
+    ~4x smaller than 48kHz PCM WAV in disk cache & Chromium audio buffer) with graceful WAV fallback.
+    Returns `(filename_to_keep, relative_public_path)` or `("", "")` on failure.
+    """
+    if not master_audio_inputs:
+        return "", ""
+    import soundfile as sf
+
+    sig_parts = [f"{name}:{round(dur, 6)}" for _, dur, name in master_audio_inputs]
+    use_m4a = bool(prefer_m4a and ffmpeg_bin)
+    fmt_tag = "m4a_192k" if use_m4a else "wav_pcm16"
+    master_sig = sha256_str(f"master_preview_v2|{fmt_tag}|fps={fps}|{'|'.join(sig_parts)}")[:10]
+    m4a_name = f"master_preview_{master_sig}.m4a"
+    wav_name = f"master_preview_{master_sig}.wav"
+    dst_m4a = preview_pub_dir / m4a_name
+    dst_wav = preview_pub_dir / wav_name
+
+    if use_m4a and dst_m4a.is_file() and dst_m4a.stat().st_size > 0:
+        return m4a_name, f"{preview_rel}/{m4a_name}"
+    if (not use_m4a) and dst_wav.is_file() and dst_wav.stat().st_size > 0:
+        return wav_name, f"{preview_rel}/{wav_name}"
+
+    sr_target = 48000
+    chunks: list[np.ndarray] = []
+    for wav_p, ch_dur, _ in master_audio_inputs:
+        arr, sr = sf.read(str(wav_p), dtype="float32")
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        sr_target = int(sr) if sr else sr_target
+        samples_per_frame = max(1, sr_target // max(1, int(fps)))
+        expected_frames = max(30, int(round((ch_dur or 5.0) * fps)))
+        expected_samples = expected_frames * samples_per_frame
+        if len(arr) < expected_samples:
+            arr = np.concatenate([arr, np.zeros(expected_samples - len(arr), dtype=np.float32)])
+        elif len(arr) > expected_samples:
+            arr = arr[:expected_samples]
+        chunks.append(arr)
+    master_pcm = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+
+    tmp_wav = preview_pub_dir / f".{wav_name}.{os.getpid()}.tmp.wav"
+    tmp_m4a = preview_pub_dir / f".{m4a_name}.{os.getpid()}.tmp.m4a"
+    try:
+        sf.write(str(tmp_wav), master_pcm, sr_target, subtype="PCM_16")
+        if prefer_m4a and ffmpeg_bin:
+            res = subprocess.run(
+                [
+                    str(ffmpeg_bin), "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(tmp_wav),
+                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                    str(tmp_m4a),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if res.returncode == 0 and tmp_m4a.is_file() and tmp_m4a.stat().st_size > 0:
+                tmp_m4a.replace(dst_m4a)
+                return m4a_name, f"{preview_rel}/{m4a_name}"
+        tmp_wav.replace(dst_wav)
+        return wav_name, f"{preview_rel}/{wav_name}"
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+        tmp_m4a.unlink(missing_ok=True)
+
