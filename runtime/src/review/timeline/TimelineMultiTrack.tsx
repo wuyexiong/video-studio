@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlert,
   IconChevronDown,
@@ -58,9 +58,15 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const headersBodyRef = useRef<HTMLDivElement | null>(null);
   const voiceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const voicePlayedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgmCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hoverStatusRef = useRef<HTMLSpanElement | null>(null);
+  const pendingScrollLeftRef = useRef<number | null>(null);
+  const currentFrameRef = useRef<number>(currentFrame);
+  currentFrameRef.current = currentFrame;
 
   const [viewportWidth, setViewportWidth] = useState<number>(920);
+  const [hScrollbarPx, setHScrollbarPx] = useState<number>(0);
   const [scrollLeft, setScrollLeft] = useState<number>(0);
   const [pxPerSec, setPxPerSec] = useState<number>(22);
   const [didInitZoom, setDidInitZoom] = useState<boolean>(false);
@@ -68,7 +74,6 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   const [followPlayhead, setFollowPlayhead] = useState<boolean>(true);
   const [showPauseGaps, setShowPauseGaps] = useState<boolean>(true);
   const [collapsedTracks, setCollapsedTracks] = useState<Record<string, boolean>>({});
-  const [hoverInfo, setHoverInfo] = useState<string>('');
   const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
 
   const snapFrames = useMemo(() => collectSnapFrames(model), [model]);
@@ -83,13 +88,15 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     [fitPxPerSec]
   );
 
-  // Measure viewport width via ResizeObserver
+  // Measure viewport width & horizontal scrollbar height via ResizeObserver
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const update = () => {
       const w = el.clientWidth;
       if (w > 0) setViewportWidth(w);
+      const sb = Math.max(0, el.offsetHeight - el.clientHeight);
+      setHScrollbarPx((prev) => (prev === sb ? prev : sb));
     };
     update();
     const ro = new ResizeObserver(update);
@@ -126,6 +133,20 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   const secToPx = useCallback((sec: number) => sec * pxPerSec, [pxPerSec]);
   const frameToPx = useCallback((frame: number) => (frame / model.fps) * pxPerSec, [model.fps, pxPerSec]);
 
+  // Synchronously commit anchored scrollLeft right after pxPerSec changes (zero 1-frame jump)
+  useLayoutEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    if (pendingScrollLeftRef.current !== null) {
+      const next = Math.max(0, pendingScrollLeftRef.current);
+      pendingScrollLeftRef.current = null;
+      el.scrollLeft = next;
+      setScrollLeft(next);
+    }
+    const sb = Math.max(0, el.offsetHeight - el.clientHeight);
+    setHScrollbarPx((prev) => (prev === sb ? prev : sb));
+  }, [pxPerSec, totalContentWidth]);
+
   const zoomAnchored = useCallback(
     (nextPx: number, anchorViewportX?: number) => {
       const clamped = Math.max(effectiveMinPx, Math.min(NLE_MAX_PX_PER_SEC, nextPx));
@@ -137,20 +158,16 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       const anchorX =
         anchorViewportX !== undefined
           ? anchorViewportX
-          : Math.max(0, Math.min(el.clientWidth, frameToPx(currentFrame) - el.scrollLeft));
+          : Math.max(0, Math.min(el.clientWidth, frameToPx(currentFrameRef.current) - el.scrollLeft));
       const anchorSec = (el.scrollLeft + anchorX) / Math.max(0.1, pxPerSec);
+      pendingScrollLeftRef.current = Math.max(0, anchorSec * clamped - anchorX);
       setPxPerSec(clamped);
-      window.requestAnimationFrame(() => {
-        if (!viewportRef.current) return;
-        const nextScroll = Math.max(0, anchorSec * clamped - anchorX);
-        viewportRef.current.scrollLeft = nextScroll;
-        setScrollLeft(nextScroll);
-      });
     },
-    [currentFrame, effectiveMinPx, frameToPx, pxPerSec]
+    [effectiveMinPx, frameToPx, pxPerSec]
   );
 
   const fitAll = useCallback(() => {
+    pendingScrollLeftRef.current = 0;
     setPxPerSec(fitPxPerSec);
     if (viewportRef.current) {
       viewportRef.current.scrollLeft = 0;
@@ -159,21 +176,17 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   }, [fitPxPerSec]);
 
   const focusCurrentScene = useCallback(() => {
+    const cf = currentFrameRef.current;
     const sc =
-      model.videoClips.find((v) => currentFrame >= v.startFrame && currentFrame < v.endFrame) ||
+      model.videoClips.find((v) => cf >= v.startFrame && cf < v.endFrame) ||
       model.videoClips[0];
     if (!sc || !viewportRef.current) return;
     const padSec = Math.max(2, sc.durationSec * 0.45);
     const spanSec = Math.max(3, sc.durationSec + padSec * 2);
     const nextPx = Math.max(effectiveMinPx, Math.min(NLE_MAX_PX_PER_SEC, (viewportWidth - 24) / spanSec));
+    pendingScrollLeftRef.current = Math.max(0, (sc.startSec - padSec) * nextPx);
     setPxPerSec(nextPx);
-    window.requestAnimationFrame(() => {
-      if (!viewportRef.current) return;
-      const targetLeft = Math.max(0, (sc.startSec - padSec) * nextPx);
-      viewportRef.current.scrollLeft = targetLeft;
-      setScrollLeft(targetLeft);
-    });
-  }, [currentFrame, effectiveMinPx, model.videoClips, viewportWidth]);
+  }, [effectiveMinPx, model.videoClips, viewportWidth]);
 
   useEffect(() => {
     onZoomApiReady?.({
@@ -277,11 +290,11 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   const handleMoveScrub = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const el = viewportRef.current;
-      if (el) {
+      if (el && hoverStatusRef.current) {
         const rect = el.getBoundingClientRect();
         const x = Math.max(0, e.clientX - rect.left + el.scrollLeft);
         const sec = Math.max(0, Math.min(model.totalDurationSec, x / Math.max(0.1, pxPerSec)));
-        setHoverInfo(`游标 ${formatSmpteTimecode(sec, model.fps)} · F${Math.round(sec * model.fps)}`);
+        hoverStatusRef.current.textContent = `游标 ${formatSmpteTimecode(sec, model.fps)} · F${Math.round(sec * model.fps)}`;
       }
       if (!isScrubbing) return;
       onSeekFrame(clientXToFrame(e.clientX, !e.altKey), false);
@@ -299,16 +312,22 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     }
   }, [isScrubbing]);
 
+  const handleHeadersWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const vp = viewportRef.current;
+    if (!vp || Math.abs(e.deltaY) < 0.1) return;
+    vp.scrollTop += e.deltaY;
+  }, []);
+
   // Visible window for high-performance horizontal virtualization
   const visStartSec = Math.max(0, (scrollLeft - 140) / Math.max(0.1, pxPerSec));
   const visEndSec = Math.min(model.totalDurationSec + 1, (scrollLeft + viewportWidth + 140) / Math.max(0.1, pxPerSec));
   const visStartFrame = Math.floor(visStartSec * model.fps);
   const visEndFrame = Math.ceil(visEndSec * model.fps);
 
-  const visibleTicks = useMemo(() => {
-    const all = computeRulerTicks(pxPerSec, model.totalDurationSec, model.fps);
-    return all.filter((t) => t.sec >= visStartSec - 2 && t.sec <= visEndSec + 2);
-  }, [model.fps, model.totalDurationSec, pxPerSec, visEndSec, visStartSec]);
+  const visibleTicks = useMemo(
+    () => computeRulerTicks(pxPerSec, model.totalDurationSec, model.fps, Math.max(0, visStartSec - 2), visEndSec + 2),
+    [model.fps, model.totalDurationSec, pxPerSec, visEndSec, visStartSec]
+  );
 
   // Track heights (with per-track collapse support)
   const getTrackHeight = useCallback(
@@ -322,21 +341,34 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   const voiceHeight = getTrackHeight('voice');
   const bgmHeight = getTrackHeight('bgm');
 
-  // Viewport-locked high-DPI canvas drawing for A1 Voiceover Waveform
+  // Viewport-locked high-DPI canvas drawing for A1 Voiceover Waveform (decoupled from 20Hz currentFrame via CSS clip-path played layer)
   useEffect(() => {
     const canvas = voiceCanvasRef.current;
+    const playedCanvas = voicePlayedCanvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(100, viewportWidth);
     const h = voiceHeight;
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    if (playedCanvas && (playedCanvas.width !== targetW || playedCanvas.height !== targetH)) {
+      playedCanvas.width = targetW;
+      playedCanvas.height = targetH;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+
+    const pCtx = playedCanvas?.getContext('2d') || null;
+    if (pCtx) {
+      pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      pCtx.clearRect(0, 0, w, h);
+    }
 
     const energies = model.frameEnergies;
     const totalF = model.totalFrames;
@@ -344,17 +376,20 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
 
     const midY = h * 0.54;
     const maxAmp = Math.max(4, h * 0.39);
-    const playheadScreenX = frameToPx(currentFrame) - scrollLeft;
+    const safePx = Math.max(0.1, pxPerSec);
 
     // Subtle center baseline
     ctx.fillStyle = 'rgba(74, 222, 128, 0.14)';
     ctx.fillRect(0, midY - 0.5, w, 1);
 
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.55)';
+    if (pCtx) pCtx.fillStyle = 'rgba(134, 239, 172, 0.90)';
+
     const step = 2;
     for (let sx = 0; sx < w; sx += step) {
       const contentX = scrollLeft + sx;
-      const fStart = Math.floor((contentX / pxPerSec) * model.fps);
-      const fEnd = Math.max(fStart + 1, Math.ceil(((contentX + step) / pxPerSec) * model.fps));
+      const fStart = Math.floor((contentX / safePx) * model.fps);
+      const fEnd = Math.max(fStart + 1, Math.ceil(((contentX + step) / safePx) * model.fps));
       if (fStart >= totalF) break;
       if (fEnd < 0) continue;
 
@@ -367,10 +402,10 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       }
       if (peak <= 0.015) continue;
       const amp = Math.max(1.5, Math.pow(peak, 0.78) * maxAmp);
-      ctx.fillStyle = sx <= playheadScreenX ? 'rgba(134, 239, 172, 0.88)' : 'rgba(74, 222, 128, 0.55)';
       ctx.fillRect(sx, midY - amp, 1.5, amp * 2);
+      if (pCtx) pCtx.fillRect(sx, midY - amp, 1.5, amp * 2);
     }
-  }, [currentFrame, frameToPx, model.fps, model.frameEnergies, model.totalFrames, pxPerSec, scrollLeft, viewportWidth, voiceHeight]);
+  }, [model.fps, model.frameEnergies, model.totalFrames, pxPerSec, scrollLeft, viewportWidth, voiceHeight]);
 
   // Viewport-locked canvas drawing for A3 BGM Voice-Ducking Envelope Curve
   useEffect(() => {
@@ -475,7 +510,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
   ) => {
     e.stopPropagation();
     onSelectClip(sel);
-    if (currentFrame < startFrame || currentFrame > endFrame) {
+    if (currentFrame < startFrame || currentFrame >= endFrame) {
       onSeekFrame(startFrame, false);
     }
   };
@@ -579,7 +614,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
             <IconCrosshair size={11} />
             聚焦当前幕
           </button>
-          {hoverInfo && <span className="nle-hover-status">{hoverInfo}</span>}
+          <span className="nle-hover-status" ref={hoverStatusRef} />
         </div>
 
         <div className="nle-tl-tb-right">
@@ -625,12 +660,16 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       {/* Track Headers + Scrollable Multi-Track Viewport */}
       <div className="nle-tl-grid">
         {/* Sticky Left Track Headers */}
-        <div className="nle-track-headers">
+        <div className="nle-track-headers" onWheel={handleHeadersWheel}>
           <div className="nle-ruler-corner">
             <span>轨道 ({NLE_TRACK_DEFS.length})</span>
             <span>{model.fps}fps</span>
           </div>
-          <div className="nle-headers-body" ref={headersBodyRef}>
+          <div
+            className="nle-headers-body"
+            ref={headersBodyRef}
+            style={hScrollbarPx > 0 ? { paddingBottom: hScrollbarPx } : undefined}
+          >
             {NLE_TRACK_DEFS.map((t) => {
               const h = getTrackHeight(t.id);
               const isCol = Boolean(collapsedTracks[t.id]);
@@ -675,7 +714,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
             onPointerUp={handleEndScrub}
             onPointerCancel={handleEndScrub}
             onPointerLeave={() => {
-              if (!isScrubbing) setHoverInfo('');
+              if (!isScrubbing && hoverStatusRef.current) hoverStatusRef.current.textContent = '';
             }}
           >
             {/* Sticky Timecode Ruler */}
@@ -891,7 +930,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
                         <div className="nle-clip-sub">{vc.primitive}</div>
                       )}
                     </div>
-                    {idx > 0 && pxPerSec >= 10 && (
+                    {vc.globalNum > 1 && pxPerSec >= 10 && (
                       <span
                         className="nle-transition-mark"
                         style={{ left }}
@@ -903,12 +942,25 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
               })}
             </div>
 
-            {/* A1: Voiceover Clips + Sticky Viewport-Locked High-DPI Waveform Canvas */}
+            {/* A1: Voiceover Clips + Dual-Layer Sticky Waveform Canvas (static base + GPU-clipped played layer) */}
             <div className="nle-lane" style={{ height: voiceHeight }}>
               <canvas
                 ref={voiceCanvasRef}
                 className="nle-wave-canvas-sticky"
                 style={{ width: viewportWidth, height: voiceHeight }}
+              />
+              <canvas
+                ref={voicePlayedCanvasRef}
+                className="nle-wave-canvas-played"
+                style={{
+                  width: viewportWidth,
+                  height: voiceHeight,
+                  marginTop: -voiceHeight,
+                  clipPath: `inset(0 ${Math.max(
+                    0,
+                    viewportWidth - Math.max(0, Math.min(viewportWidth, playheadX - scrollLeft))
+                  ).toFixed(1)}px 0 0)`,
+                }}
               />
               {visVoiceClips.map((ax) => {
                 const left = frameToPx(ax.startFrame);
@@ -916,7 +968,9 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
                 return (
                   <div
                     key={ax.id}
-                    className={`nle-clip nle-clip-voice ${isSelected('voice', ax.id) ? 'selected' : ''}`}
+                    className={`nle-clip nle-clip-voice ${isSelected('voice', ax.id) ? 'selected' : ''} ${
+                      highlightedClipIds.has(ax.id) ? 'asset-hl' : ''
+                    }`}
                     style={{ left, width }}
                     onClick={(e) => handleClipClick(e, { kind: 'voice', id: ax.id }, ax.startFrame, ax.endFrame)}
                     onDoubleClick={(e) => handleClipDoubleClick(e, { kind: 'voice', id: ax.id }, ax.startFrame)}

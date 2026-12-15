@@ -495,7 +495,9 @@ export function formatRulerTime(sec: number): string {
 export function computeRulerTicks(
   pxPerSec: number,
   totalDurationSec: number,
-  fps = 30
+  fps = 30,
+  windowStartSec?: number,
+  windowEndSec?: number
 ): RulerTick[] {
   const safePx = Math.max(0.1, pxPerSec);
   const steps = [0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
@@ -511,7 +513,15 @@ export function computeRulerTicks(
   const minorStep = majorStep / subDivs;
   const ticks: RulerTick[] = [];
   const totalSteps = Math.ceil(totalDurationSec / minorStep);
-  for (let i = 0; i <= totalSteps; i++) {
+  const startStep =
+    windowStartSec !== undefined && Number.isFinite(windowStartSec)
+      ? Math.max(0, Math.floor(Math.max(0, windowStartSec) / minorStep))
+      : 0;
+  const endStep =
+    windowEndSec !== undefined && Number.isFinite(windowEndSec)
+      ? Math.min(totalSteps, Math.ceil(Math.max(0, windowEndSec) / minorStep))
+      : totalSteps;
+  for (let i = startStep; i <= endStep; i++) {
     const sec = Number((i * minorStep).toFixed(4));
     if (sec > totalDurationSec + 0.001) break;
     const major = i % subDivs === 0;
@@ -1073,8 +1083,9 @@ export function buildNleTimelineModel(
         const voiceName = String(cl.voice || rawClObj?.voice || rawSc?.voice || rawCh?.voice || defaultVoice);
         const presetName = String(cl.preset || rawClObj?.preset || rawSc?.preset || defaultPreset);
 
+        const voiceClipId = `vox_${clauseKey}`;
         voiceClips.push({
-          id: `vox_${clauseKey}`,
+          id: voiceClipId,
           clauseKey,
           sceneId: sc.id,
           chapterIndex: chNumber,
@@ -1095,6 +1106,12 @@ export function buildNleTimelineModel(
           endSec: clEndSec,
           durationSec: Number(clDurSec.toFixed(2)),
         });
+        if (ch.audioFile) {
+          const chAudioAsset = assetMap.get(`audio:${ch.audioFile}`);
+          if (chAudioAsset && !chAudioAsset.clipIds.includes(voiceClipId)) {
+            chAudioAsset.clipIds.push(voiceClipId);
+          }
+        }
 
         // Clause-level SFX (A2) — mirrors chapter_builders.py:230-234 (align='end' anchors SFX tail to clStartSec)
         if (hasRawProject && !isPassthroughMode && rawClObj && rawClObj.sfx !== undefined && rawClObj.sfx !== null) {
@@ -1164,17 +1181,27 @@ export function buildNleTimelineModel(
     frameEnergies[i] = Math.max(0, Math.min(1, energyList[i] / peakE));
   }
 
-  // Register master audio if available
+  // Register master audio if available (binds all A1 voice clipIds so Media Pool click highlights timeline)
   if (masterAudioFile) {
-    registerAsset(
-      `audio_master:${masterAudioFile}`,
-      'audio',
-      '全片主混音 (Master)',
-      masterAudioFile,
-      `${totalDurationSec.toFixed(1)}s · 整片合并音轨`,
-      '',
-      0
-    );
+    const masterKey = `audio_master:${masterAudioFile}`;
+    assetMap.set(masterKey, {
+      key: masterKey,
+      category: 'audio',
+      name: '全片主混音 (Master)',
+      path: masterAudioFile,
+      detail: `${totalDurationSec.toFixed(1)}s · 整片合并音轨`,
+      usageCount: Math.max(1, voiceClips.length),
+      clipIds: voiceClips.map((v) => v.id),
+      firstFrame: voiceClips[0]?.startFrame ?? 0,
+      firstSelection: voiceClips[0] ? { kind: 'voice', id: voiceClips[0].id } : undefined,
+    });
+  }
+
+  // Prune avatar pack assets that ended up hidden on every scene (usageCount === 0)
+  for (const [k, asset] of Array.from(assetMap.entries())) {
+    if (asset.category === 'avatar' && asset.usageCount === 0) {
+      assetMap.delete(k);
+    }
   }
 
   // Sort SFX cues chronologically so external label spacing & navigation are deterministic
@@ -1505,4 +1532,16 @@ export function computeSafeLoopRange(
     safeStart = Math.max(0, safeEnd - 2);
   }
   return { startFrame: safeStart, endFrame: safeEnd, label };
+}
+
+export function computeFitBox16x9(availW: number, availH: number): { width: number; height: number } {
+  const safeW = Math.max(0, Number.isFinite(availW) ? availW : 0);
+  const safeH = Math.max(0, Number.isFinite(availH) ? availH : 0);
+  if (safeW <= 0 || safeH <= 0) return { width: 0, height: 0 };
+  const targetW = Math.min(safeW, (safeH * 16) / 9);
+  const targetH = (targetW * 9) / 16;
+  return {
+    width: Math.max(1, Math.floor(targetW)),
+    height: Math.max(1, Math.floor(targetH)),
+  };
 }

@@ -21,6 +21,7 @@ import { ReviewSubModeToggle, SPEED_OPTIONS } from '../ReviewControls';
 import type { ReviewNoteEntry } from '../timelineIndex';
 import {
   buildNleTimelineModel,
+  computeFitBox16x9,
   computeSafeLoopRange,
   formatSmpteTimecode,
   resolveTimelinePlayerSync,
@@ -69,6 +70,8 @@ interface TimelineStudioPageProps {
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
   saveState?: 'idle' | 'saving' | 'saved';
+  isDryPreview?: boolean;
+  previewBanner?: React.ReactNode;
   anyModalOpen?: boolean;
   bridgeRef?: React.MutableRefObject<TimelineStudioBridge | null>;
   onOpenShortcuts?: () => void;
@@ -107,6 +110,8 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   notes,
   approvedScenes,
   saveState = 'idle',
+  isDryPreview = false,
+  previewBanner,
   anyModalOpen = false,
   bridgeRef,
   onOpenShortcuts,
@@ -140,8 +145,10 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   const [highlightedAsset, setHighlightedAsset] = useState<NleMediaAsset | null>(null);
   const [loopRange, setLoopRange] = useState<NleLoopRange | null>(null);
   const [noteInputOpen, setNoteInputOpen] = useState<boolean>(false);
+  const [monitorBox, setMonitorBox] = useState<{ width: number; height: number } | null>(null);
 
   const playerRef = useRef<PlayerRef | null>(null);
+  const monitorStageRef = useRef<HTMLDivElement | null>(null);
   const monitorFrameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const loopRangeRef = useRef<NleLoopRange | null>(null);
@@ -270,6 +277,28 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     [seekFrame]
   );
 
+  // Compute mathematically exact 16:9 monitor dimensions inside .nle-monitor-stage on any resize / splitter drag
+  useEffect(() => {
+    const stage = monitorStageRef.current;
+    if (!stage) return;
+    const measure = () => {
+      const cs = window.getComputedStyle(stage);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const availW = Math.max(0, stage.clientWidth - padX);
+      const availH = Math.max(0, stage.clientHeight - padY);
+      if (availW <= 0 || availH <= 0) return;
+      const next = computeFitBox16x9(availW, availH);
+      setMonitorBox((prev) =>
+        prev && prev.width === next.width && prev.height === next.height ? prev : next
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, []);
+
   const activeVideoClip = useMemo(
     () =>
       model.videoClips.find((v) => currentFrame >= v.startFrame && currentFrame < v.endFrame) ||
@@ -277,18 +306,42 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     [currentFrame, model.videoClips]
   );
 
+  const activeVideoClipRef = useRef(activeVideoClip);
+  activeVideoClipRef.current = activeVideoClip;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
   const jumpAdjacentScene = useCallback(
     (delta: -1 | 1) => {
       if (!model.videoClips.length) return;
-      const curIdx = model.videoClips.findIndex((v) => v.id === activeVideoClip?.id);
+      const curId = activeVideoClipRef.current?.id;
+      const curIdx = model.videoClips.findIndex((v) => v.id === curId);
       const nextIdx = Math.max(0, Math.min(model.videoClips.length - 1, (curIdx < 0 ? 0 : curIdx) + delta));
       const target = model.videoClips[nextIdx];
       if (target) {
         setSelection({ kind: 'video', id: target.id });
-        seekFrame(target.startFrame, isPlaying);
+        seekFrame(target.startFrame, isPlayingRef.current);
       }
     },
-    [activeVideoClip?.id, isPlaying, model.videoClips, seekFrame]
+    [model.videoClips, seekFrame]
+  );
+
+  const handleSelectPoolClip = useCallback(
+    (sel: NleSelectionRef, jumpFrame?: number) => {
+      setSelection(sel);
+      if (typeof jumpFrame === 'number') seekFrame(jumpFrame, false);
+    },
+    [seekFrame]
+  );
+
+  const handleSeekOnly = useCallback((f: number) => seekFrame(f, false), [seekFrame]);
+  const handleCollapseMediaPool = useCallback(() => setShowMediaPool(false), []);
+  const handleToggleNoteInput = useCallback(() => setNoteInputOpen((v) => !v), []);
+  const handleZoomApiReady = useCallback(
+    (api: { zoomIn: () => void; zoomOut: () => void; fitAll: () => void; toggleSnap: () => void }) => {
+      zoomApiRef.current = api;
+    },
+    []
   );
 
   useEffect(() => {
@@ -467,18 +520,20 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     [highlightedAsset]
   );
 
-  // Live 8-bar VU energy meter sampled around current playhead frame
+  // Live 8-bar VU energy meter sampled around current playhead frame (drops to quiet baseline when paused or muted)
+  const vuActive = isPlaying && !isMuted && !isDryPreview;
   const vuBars = useMemo(() => {
+    const weights = [0.65, 0.88, 1.0, 0.94, 0.82, 0.72, 0.56, 0.42];
+    if (!vuActive) return weights.map(() => 0.12);
     const out: number[] = [];
     const baseE = model.frameEnergies[Math.min(model.totalFrames - 1, Math.max(0, currentFrame))] || 0;
-    const weights = [0.65, 0.88, 1.0, 0.94, 0.82, 0.72, 0.56, 0.42];
     for (let i = 0; i < weights.length; i++) {
       const f = Math.max(0, Math.min(model.totalFrames - 1, currentFrame + (i - 3)));
       const e = (model.frameEnergies[f] || 0) * 0.5 + baseE * 0.5;
       out.push(Math.max(0.12, Math.min(1, e * weights[i] * 1.25)));
     }
     return out;
-  }, [currentFrame, model.frameEnergies, model.totalFrames]);
+  }, [currentFrame, model.frameEnergies, model.totalFrames, vuActive]);
 
   const globalSec = currentFrame / model.fps;
 
@@ -524,7 +579,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
         </div>
 
         <div className="nle-topbar-center">
-          <div className="nle-tc-readout" title="SMPTE 时间码（分:秒:帧）">
+          <div className="nle-tc-readout" title="SMPTE 时间码（时:分:秒:帧）">
             <span className="nle-tc-cur">{formatSmpteTimecode(globalSec, model.fps, true)}</span>
             <span className="nle-tc-sep">/</span>
             <span className="nle-tc-total">{formatSmpteTimecode(model.totalDurationSec, model.fps, true)}</span>
@@ -580,19 +635,21 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
               highlightedAssetKey={highlightedAsset?.key || null}
               activeSceneId={activeVideoClip?.sceneId}
               onHighlightAsset={setHighlightedAsset}
-              onSelectClip={(sel, jumpFrame) => {
-                setSelection(sel);
-                if (typeof jumpFrame === 'number') seekFrame(jumpFrame, false);
-              }}
-              onSeekFrame={(f) => seekFrame(f, false)}
-              onCollapse={() => setShowMediaPool(false)}
+              onSelectClip={handleSelectPoolClip}
+              onSeekFrame={handleSeekOnly}
+              onCollapse={handleCollapseMediaPool}
             />
           )}
 
           {/* Center Program Monitor */}
           <section className="nle-monitor-pane" aria-label="实时监看窗口">
-            <div className="nle-monitor-stage">
-              <div className="nle-monitor-frame" ref={monitorFrameRef}>
+            {previewBanner}
+            <div className="nle-monitor-stage" ref={monitorStageRef}>
+              <div
+                className="nle-monitor-frame"
+                ref={monitorFrameRef}
+                style={monitorBox ? { width: monitorBox.width, height: monitorBox.height } : undefined}
+              >
                 <Player
                   key={playerKey}
                   ref={playerRef}
@@ -660,7 +717,10 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
                   </button>
                 </div>
 
-                <div className="nle-vu-wrap" title="实时人声音量电平表">
+                <div
+                  className={`nle-vu-wrap ${!vuActive ? 'idle' : ''}`}
+                  title={isMuted ? '已静音' : isDryPreview ? '无声排版预览' : isPlaying ? '实时人声音量电平表' : '暂停中（播放时显示实时音量电平）'}
+                >
                   <span className="nle-vu-label">VU</span>
                   <div className="nle-vu-bars">
                     {vuBars.map((lvl, idx) => (
@@ -727,8 +787,9 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
             notes={notes}
             approvedScenes={approvedScenes}
             saveState={saveState}
+            isDryPreview={isDryPreview}
             noteInputOpen={noteInputOpen}
-            onToggleNoteInput={() => setNoteInputOpen((v) => !v)}
+            onToggleNoteInput={handleToggleNoteInput}
             onSeekFrame={seekFrame}
             onLoopClip={handleLoopClip}
             onToggleSceneApproval={onToggleSceneApproval}
@@ -761,9 +822,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
           loopRange={loopRange}
           onSelectClip={setSelection}
           onSeekFrame={seekFrame}
-          onZoomApiReady={(api) => {
-            zoomApiRef.current = api;
-          }}
+          onZoomApiReady={handleZoomApiReady}
         />
       </div>
     </div>

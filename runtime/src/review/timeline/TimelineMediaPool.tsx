@@ -139,7 +139,9 @@ export const TimelineMediaPool: React.FC<TimelineMediaPoolProps> = React.memo(({
         <span className="nle-pane-title">
           <IconFolder size={12} />
           素材库与大纲
-          <span className="nle-pane-count">{model.mediaAssets.length}</span>
+          <span className="nle-pane-count">
+            {visualAssets.length + audioAssets.length + filteredScenes.length + disabledAssets.length}
+          </span>
         </span>
         <button
           type="button"

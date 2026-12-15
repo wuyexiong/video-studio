@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   IconAlert,
   IconCheck,
@@ -28,6 +28,7 @@ interface TimelineClipInspectorProps {
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
   saveState?: 'idle' | 'saving' | 'saved';
+  isDryPreview?: boolean;
   noteInputOpen: boolean;
   onToggleNoteInput: () => void;
   onSeekFrame: (frame: number, shouldPlay?: boolean) => void;
@@ -72,6 +73,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
   notes,
   approvedScenes,
   saveState = 'idle',
+  isDryPreview = false,
   noteInputOpen,
   onToggleNoteInput,
   onSeekFrame,
@@ -84,6 +86,9 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
   onSelectClip,
 }) => {
   const [showRawJson, setShowRawJson] = useState(false);
+  useEffect(() => {
+    setShowRawJson(false);
+  }, [selection?.kind, selection?.id]);
 
   const resolved = useMemo(() => {
     if (!selection) return null;
@@ -111,8 +116,12 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
     }
   }, [model, selection]);
 
-  // Resolve active playhead clips for fallback overview when no clip is explicitly selected
+  // Resolve active playhead clips ONLY when no specific clip is selected (avoids 20Hz linear scans during playback)
+  const hasSelectedClip = Boolean(resolved?.clip);
   const playheadSummary = useMemo(() => {
+    if (hasSelectedClip) {
+      return { video: undefined, sub: undefined, voice: undefined, media: undefined, sfx: undefined };
+    }
     const f = currentFrame;
     const video = model.videoClips.find((c) => f >= c.startFrame && f < c.endFrame) || model.videoClips[0];
     const sub = model.subtitleClips.find((c) => f >= c.startFrame && f <= c.endFrame);
@@ -120,7 +129,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
     const media = model.mediaClips.find((c) => f >= c.startFrame && f < c.endFrame);
     const sfx = model.sfxClips.find((c) => f >= c.startFrame && f <= c.endFrame);
     return { video, sub, voice, media, sfx };
-  }, [currentFrame, model]);
+  }, [currentFrame, hasSelectedClip, model]);
 
   // Derive target ReviewNoteEntry base for the selected clip (or current playhead scene/clause)
   const noteTarget = useMemo((): {
@@ -139,6 +148,26 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
           return {
             key: cl.clauseKey,
             label: `${cl.sceneId} · 句#${cl.clauseIdx1}`,
+            sceneId: cl.sceneId,
+            base: {
+              key: cl.clauseKey,
+              type: 'clause',
+              chapterIndex: cl.chapterIndex,
+              sceneId: cl.sceneId,
+              clauseIdx: cl.clauseIdx1,
+              ts: formatTimecode(cl.startSec),
+              text: cl.displayText,
+              ttsText: cl.ttsText,
+            },
+          };
+        }
+      }
+      if (resolved.kind === 'pause') {
+        const cl = pickSub(resolved.clip.afterClauseKey);
+        if (cl) {
+          return {
+            key: cl.clauseKey,
+            label: `${cl.sceneId} · 句#${cl.clauseIdx1} 后停顿`,
             sceneId: cl.sceneId,
             base: {
               key: cl.clauseKey,
@@ -199,12 +228,12 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
           ? resolved.clip.sceneId
           : resolved.kind === 'chapter'
           ? model.videoClips.find((v) => v.chapterIndex === resolved.clip!.chapterIndex)?.sceneId
-          : playheadSummary.video?.sceneId;
+          : model.videoClips[0]?.sceneId;
       const sc = sid ? pickScene(sid) : undefined;
       if (sc) {
         return {
           key: sc.sceneId,
-          label: `${sc.sceneId} · ${sc.primitive}`,
+          label: resolved.kind === 'bgm' ? `全片 BGM (${sc.sceneId})` : `${sc.sceneId} · ${sc.primitive}`,
           sceneId: sc.sceneId,
           base: {
             key: sc.sceneId,
@@ -308,9 +337,15 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
         <textarea
           id="nle_note_textarea"
           className="nle-note-textarea"
-          placeholder="记录具体修改意见（自动同步至审片台修改篮）…"
+          placeholder="记录具体修改意见（自动同步至审片台修改篮，Esc 退出编辑）…"
           value={noteText}
           onChange={(e) => onUpdateNoteText(noteTarget.key, noteTarget.base, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              e.currentTarget.blur();
+            }
+          }}
         />
       </div>
     );
@@ -535,22 +570,35 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
               <button
                 type="button"
                 className={`rv-mini ${shouldShowNoteBox ? 'active' : ''}`}
-                onClick={onToggleNoteInput}
+                onClick={() => {
+                  if (activeNote) {
+                    const el = document.getElementById('nle_note_textarea') as HTMLTextAreaElement | null;
+                    if (el) el.focus();
+                    return;
+                  }
+                  onToggleNoteInput();
+                }}
               >
                 <IconMessageSquare size={10} />
                 {activeNote ? '编辑备注' : '记审片备注'}
               </button>
             )}
-            {resolved.kind === 'video' && (
-              <button
-                type="button"
-                className={`rv-mini ${approvedScenes[resolved.clip.sceneId] ? 'active' : ''}`}
-                onClick={() => onToggleSceneApproval(resolved.clip!.sceneId)}
-              >
-                <IconCheck size={10} />
-                {approvedScenes[resolved.clip.sceneId] ? '已通过' : '标记通过'}
-              </button>
-            )}
+            {resolved.kind === 'video' && (() => {
+              const isFlagged = resolved.clip.approvalStatus === 'flagged';
+              const isApprovedEff = Boolean(approvedScenes[resolved.clip.sceneId]) && !isFlagged;
+              return (
+                <button
+                  type="button"
+                  className={`rv-mini ${isApprovedEff ? 'active' : ''}`}
+                  disabled={isFlagged}
+                  title={isFlagged ? '该分幕存在未处理的审片备注，清除备注后可标记通过' : undefined}
+                  onClick={() => onToggleSceneApproval(resolved.clip!.sceneId)}
+                >
+                  <IconCheck size={10} />
+                  {isFlagged ? '待修改' : isApprovedEff ? '已通过' : '标记通过'}
+                </button>
+              );
+            })()}
           </div>
         </div>
 
@@ -828,7 +876,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
           <div className="nle-insp-card">
             <div className="nle-insp-sec-title">
               <span>人声配音参数</span>
-              <span>48kHz Mono PCM</span>
+              <span>{isDryPreview ? '无声排版预览 (Dry-Preview)' : '48kHz Mono PCM'}</span>
             </div>
             <div className="nle-kv-grid">
               <span className="nle-kv-k">配音音色</span>

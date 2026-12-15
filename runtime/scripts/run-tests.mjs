@@ -1574,3 +1574,65 @@ test('NLE Batch 2 regressions: backend/renderer parity (SFX align:end, BGM/mute_
   assert.equal(lastFrameLoop.endFrame, 299);
   assert.equal(lastFrameLoop.startFrame, 297);
 });
+
+test('NLE Batch 3 regressions: windowed ruler ticks, 16:9 fit box, audio asset clipIds, unused avatar pruning, and monochrome/responsive CSS contracts', () => {
+  // 1. Windowed computeRulerTicks generates O(visible) ticks on 30-min video at max zoom (180 px/s)
+  const winTicks = runtime.computeRulerTicks(180, 1800, 30, 600, 608);
+  assert.ok(winTicks.length > 5 && winTicks.length < 60, `Expected small O(visible) tick slice, got ${winTicks.length}`);
+  assert.ok(winTicks[0].sec >= 599.5 && winTicks[winTicks.length - 1].sec <= 608.5);
+  assert.ok(winTicks.some((t) => t.major && t.label === '10:00'));
+
+  // 2. Exact 16:9 monitor framing box under narrow/tall and wide/short containers
+  const narrowBox = runtime.computeFitBox16x9(568, 475);
+  assert.ok(narrowBox.width <= 568 && narrowBox.height <= 475);
+  assert.ok(Math.abs(narrowBox.width / narrowBox.height - 16 / 9) < 0.02, `Expected 16:9, got ${narrowBox.width}x${narrowBox.height}`);
+  const wideBox = runtime.computeFitBox16x9(900, 240);
+  assert.ok(wideBox.width <= 900 && wideBox.height <= 240);
+  assert.ok(Math.abs(wideBox.width / wideBox.height - 16 / 9) < 0.02, `Expected 16:9, got ${wideBox.width}x${wideBox.height}`);
+  assert.deepEqual(runtime.computeFitBox16x9(0, 200), { width: 0, height: 0 });
+
+  // 3. Chapter & Master audio assets bind A1 voice clipIds; unused avatar pack (all scenes avatar:false) is pruned
+  const chapters = [
+    {
+      fps: 30,
+      chapterIndex: 1,
+      totalChapters: 1,
+      chapterTitle: 'Ch1',
+      chapterStartOffsetSec: 0,
+      chapterDurationSec: 6,
+      globalTotalDurationSec: 6,
+      audioFile: 'preview_b3/chap_01.wav',
+      avatar: { enabled: true, packName: 'HiddenPack', sprites: { idle: 'idle.png' } },
+      waveform: Array.from({ length: 180 }, () => [0.4]),
+      scenes: [
+        {
+          id: 's1',
+          primitive: 'chapter_card',
+          avatar: false,
+          start: 0,
+          end: 6,
+          duration: 6,
+          data: {},
+          clauses: [
+            { sceneId: 's1', clauseIndex: 0, displayText: 'Hi', ttsText: 'Hi', start: 0.2, end: 2.0, chars: [] },
+            { sceneId: 's1', clauseIndex: 1, displayText: 'Bye', ttsText: 'Bye', start: 2.5, end: 5.0, chars: [] },
+          ],
+        },
+      ],
+      captions: [],
+    },
+  ];
+  const m = runtime.buildNleTimelineModel(chapters, { slug: 'b3', chapters: [{ scenes: [{ id: 's1', primitive: 'chapter_card', clauses: ['Hi', 'Bye'] }] }] }, {}, {}, 'preview_b3/master.m4a');
+  const chAudio = m.mediaAssets.find((a) => a.key === 'audio:preview_b3/chap_01.wav');
+  const masterAudio = m.mediaAssets.find((a) => a.key === 'audio_master:preview_b3/master.m4a');
+  assert.ok(chAudio && chAudio.clipIds.length === 2, 'Chapter audio asset must bind its A1 voice clipIds');
+  assert.ok(masterAudio && masterAudio.clipIds.length === 2, 'Master audio asset must bind all A1 voice clipIds');
+  assert.equal(m.mediaAssets.some((a) => a.category === 'avatar'), false, 'Unused x0 avatar pack must be pruned from Media Pool');
+
+  // 4. Monochrome Geist outer chrome + dual-layer waveform + <= 920px responsive CSS contracts
+  assert.ok(runtime.TIMELINE_STUDIO_STYLES.includes('.nle-wave-canvas-played'), 'Dual-layer played waveform canvas style must exist');
+  assert.ok(runtime.TIMELINE_STUDIO_STYLES.includes('@media (max-width: 920px)'), 'Must include <= 920px responsive collapse rule');
+  assert.ok(runtime.TIMELINE_STUDIO_STYLES.includes('background: var(--surface);'), 'Outer chrome must use Geist CSS variables');
+  const loopBandRule = runtime.TIMELINE_STUDIO_STYLES.match(/\.nle-loop-band\s*\{[^}]*\}/);
+  assert.ok(loopBandRule && /#FFFFFF/i.test(loopBandRule[0]), '.nle-loop-band must use monochrome white accent');
+});

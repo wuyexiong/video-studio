@@ -1324,6 +1324,14 @@ export const ReviewApp: React.FC = () => {
           initialFrame={effectiveFullFrame} previewHud={previewHud} effectiveReviewSubMode={effectiveReviewSubMode}
           hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
           playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes} saveState={saveState}
+          isDryPreview={bundle.mode === 'dry-preview'}
+          previewBanner={isSilentOrMissingPreview ? (
+            <PreviewRebuildBanner
+              missingBundle={Boolean(bundle.missingPreviewBundle || chapters.length === 0)}
+              missingError={bundle.error} runningJob={activePreviewJob}
+              onRebuildPreview={handleTriggerPreviewRebuild} onOpenJobs={() => setShowJobsDrawer(true)}
+            />
+          ) : undefined}
           anyModalOpen={anyModalOpen} bridgeRef={timelineBridgeRef} onOpenShortcuts={handleOpenShortcuts}
           onReturnToReview={handleReturnFromTimeline} onSwitchEdition={handleSwitchEdition}
           onToggleHud={handleToggleHud} onSelectSubMode={handleSelectSubMode} onSelectRate={setPlaybackRate}
