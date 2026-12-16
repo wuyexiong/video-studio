@@ -54,7 +54,15 @@ from vstudio.config import (
     sha256_str,
     compute_runtime_source_hash,
 )
-from vstudio.avatar import discover_avatar_sprites, extract_clause_avatar_mood, extract_scene_avatar_fields, is_chinese_video_project, resolve_avatar_config, stage_avatar_pack
+from vstudio.avatar import (
+    discover_avatar_sprites,
+    extract_clause_avatar_mood,
+    extract_scene_avatar_fields,
+    is_chinese_video_project,
+    resolve_avatar_config,
+    resolve_default_show_subtitles,
+    stage_avatar_pack,
+)
 from vstudio.voice_registry import (
     _ACTIVE_SERVER_WEIGHTS,
     resolve_voice_aux_refs,
@@ -174,7 +182,7 @@ __all__ = [
     "CHROME_PATH",
     "FFMPEG",
     "DEFAULT_VOICE_ID", "DEFAULT_AVATAR_DIR", "AVATAR_DEFAULTS", "TTS_API_URL",
-    "discover_avatar_sprites", "extract_clause_avatar_mood", "extract_scene_avatar_fields", "is_chinese_video_project", "resolve_avatar_config", "stage_avatar_pack",
+    "discover_avatar_sprites", "extract_clause_avatar_mood", "extract_scene_avatar_fields", "is_chinese_video_project", "resolve_avatar_config", "resolve_default_show_subtitles", "stage_avatar_pack",
     "detect_binary",
     "detect_chrome_executable",
     "load_local_config",

@@ -555,7 +555,7 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         assert fast is not None
         self.assertEqual(fast["slug"], raw_zh["slug"])
 
-        # 4. build_job_command supports export-4k30 + --hardware-encoding
+        # 4. build_job_command supports export-4k30 + --hardware-encoding + full export parameters (avatar/subtitles/crf/x264/1080p60)
         lbl_4k30, cmd_4k30, out_4k30 = wj.build_job_command(
             "export-4k30", self.zh_file, self.zh_out, raw_zh["slug"], {"hardwareEncoding": True}
         )
@@ -565,6 +565,29 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         self.assertIn("4k", cmd_4k30)
         self.assertIn("30", cmd_4k30)
         self.assertIn("--hardware-encoding", cmd_4k30)
+
+        lbl_en_override, cmd_en_override, out_en_override = wj.build_job_command(
+            "export-1080p60",
+            self.en_file,
+            self.en_out,
+            "sample_teardown_en",
+            {"avatar": "default", "subtitles": True, "crf": 15, "x264Preset": "faster", "noSceneCache": True},
+        )
+        self.assertIn("1080p60", lbl_en_override)
+        self.assertTrue(out_en_override.endswith("_16x9_60fps.mp4"))
+        self.assertIn("--avatar", cmd_en_override)
+        self.assertIn("default", cmd_en_override)
+        self.assertIn("--subtitles", cmd_en_override)
+        self.assertIn("--crf", cmd_en_override)
+        self.assertIn("15", cmd_en_override)
+        self.assertIn("faster", cmd_en_override)
+        self.assertIn("--no-scene-cache", cmd_en_override)
+
+        _, cmd_zh_hide, _ = wj.build_job_command(
+            "export-4k60", self.zh_file, self.zh_out, raw_zh["slug"], {"avatar": "none", "subtitles": False}
+        )
+        self.assertIn("--no-avatar", cmd_zh_hide)
+        self.assertIn("--no-subtitles", cmd_zh_hide)
 
     def test_hyperframes_preview_detect_stop_start_and_http_api(self) -> None:
         from unittest import mock

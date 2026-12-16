@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config, stage_avatar_pack
+from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack
 from .config import sha256_str
 from .linter import lint_project
 from .project_discovery import (  # noqa: F401 - re-exported for cohesive API
@@ -101,7 +101,7 @@ def fast_patch_preview_bundle(
             continue
         ch_payload["showWaveform"] = bool(proj.get("show_waveform", True))
         ch_payload["waveformStyle"] = str(proj.get("waveform_style", "silk_prism") or "silk_prism")
-        ch_payload["showSubtitles"] = bool(proj.get("show_subtitles", True))
+        ch_payload["showSubtitles"] = resolve_default_show_subtitles(proj)
         ch_payload["subtitleFontSize"] = int(proj.get("subtitle_font_size", 56))
         ch_payload["chapterHudFontSize"] = int(proj.get("chapter_hud_font_size", 40))
         if avatar_payload:

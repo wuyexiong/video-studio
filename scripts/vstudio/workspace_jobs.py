@@ -31,6 +31,9 @@ from .studio_daemon import atomic_write_json
 _MAX_RECENT_PROJECTS = 24
 
 
+_VALID_X264_PRESETS = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}
+
+
 def build_job_command(
     kind: str,
     proj_file: Path,
@@ -49,15 +52,50 @@ def build_job_command(
         label, cmd = f"增量配音与录屏预览 · {slug}", [*base_cmd, "--preview", "--no-studio", "--no-open"]
         if payload.get("noStoryboard"):
             cmd.append("--no-storyboard")
-    elif kind == "export-1080p":
-        label, expected_out = f"导出 1080p30 快速成片 · {slug}", str(out_dir / f"{slug}_16x9.mp4")
-        cmd = [*base_cmd, "--export", "--resolution", "1080p", "--fps", "30", "--crf", "20", "--x264-preset", "veryfast"]
-    elif kind == "export-4k30":
-        label, expected_out = f"导出 4K30 终版母带 · {slug}", str(out_dir / f"{slug}_4k_30fps.mp4")
-        cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "30", "--crf", "17", "--x264-preset", "veryfast"]
-    elif kind == "export-4k60":
-        label, expected_out = f"导出 4K60 高帧母带 · {slug}", str(out_dir / f"{slug}_4k60.mp4")
-        cmd = [*base_cmd, "--export", "--resolution", "4k", "--fps", "60", "--crf", "17", "--x264-preset", "veryfast"]
+    elif kind in {"export-1080p", "export-1080p60", "export-4k30", "export-4k60"}:
+        preset_defaults = {
+            "export-1080p": ("1080p", 30, 20, "1080p30 快速成片"),
+            "export-1080p60": ("1080p", 60, 18, "1080p60 流畅成片"),
+            "export-4k30": ("4k", 30, 17, "4K30 终版母带"),
+            "export-4k60": ("4k", 60, 17, "4K60 高帧母带"),
+        }
+        def_res, def_fps, def_crf, def_title = preset_defaults[kind]
+        raw_res = str(payload.get("resolution") or "").strip().lower()
+        res = raw_res if raw_res in {"1080p", "4k"} else def_res
+        try:
+            fps_val = int(payload["fps"]) if payload.get("fps") is not None else def_fps
+            if fps_val not in {24, 25, 30, 50, 60}:
+                fps_val = def_fps
+        except (TypeError, ValueError):
+            fps_val = def_fps
+        try:
+            crf_val = int(payload["crf"]) if payload.get("crf") is not None else def_crf
+            crf_val = max(12, min(28, crf_val))
+        except (TypeError, ValueError):
+            crf_val = def_crf
+        raw_x264 = str(payload.get("x264Preset") or "").strip().lower()
+        x264_preset = raw_x264 if raw_x264 in _VALID_X264_PRESETS else "veryfast"
+
+        if res == "4k":
+            out_suffix = "4k60" if fps_val == 60 else f"4k_{fps_val}fps"
+        elif fps_val != 30:
+            out_suffix = f"16x9_{fps_val}fps"
+        else:
+            out_suffix = "16x9"
+        expected_out = str(out_dir / f"{slug}_{out_suffix}.mp4")
+        label = f"导出 {def_title} · {slug}"
+        cmd = [
+            *base_cmd,
+            "--export",
+            "--resolution",
+            res,
+            "--fps",
+            str(fps_val),
+            "--crf",
+            str(crf_val),
+            "--x264-preset",
+            x264_preset,
+        ]
     else:
         raise ValueError(f"Unknown job kind: {kind!r}")
 
@@ -65,12 +103,25 @@ def build_job_command(
         cmd.append("--subtitles")
     elif payload.get("subtitles") is False:
         cmd.append("--no-subtitles")
-    if payload.get("noAvatar") is True:
+
+    raw_avatar = payload.get("avatar")
+    if raw_avatar is False or (isinstance(raw_avatar, str) and raw_avatar.strip().lower() in {"none", "off", "false", "0"}):
         cmd.append("--no-avatar")
+    elif raw_avatar is True or (isinstance(raw_avatar, str) and raw_avatar.strip().lower() in {"on", "true", "default"}):
+        cmd.extend(["--avatar", "default"])
+    elif isinstance(raw_avatar, str) and raw_avatar.strip() and raw_avatar.strip().lower() != "auto":
+        cmd.extend(["--avatar", raw_avatar.strip()])
+    elif payload.get("noAvatar") is True:
+        cmd.append("--no-avatar")
+
     if payload.get("noQaSheet") is True:
         cmd.append("--no-qa-sheet")
+    if payload.get("noBgm") is True or payload.get("bgm") is False:
+        cmd.append("--no-bgm")
     if payload.get("forceRender") is True:
         cmd.append("--force-render")
+    if payload.get("noSceneCache") is True and kind.startswith("export-"):
+        cmd.append("--no-scene-cache")
     if payload.get("hardwareEncoding") is True and kind.startswith("export-"):
         cmd.append("--hardware-encoding")
     return label, cmd, expected_out

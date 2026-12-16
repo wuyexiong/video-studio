@@ -335,21 +335,6 @@ export const PrimitiveLiveWebShowcase: React.FC<{ scene: StudioScene }> = ({ sce
           </div>
         )}
 
-        {/* Top-left subtle dark scrim so the global Chapter HUD stays legible on bright full-bleed webpages */}
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: 720,
-            height: 108,
-            background:
-              'radial-gradient(ellipse at 0% 0%, rgba(12, 12, 14, 0.74) 0%, rgba(12, 12, 14, 0.42) 52%, rgba(12, 12, 14, 0) 82%)',
-            pointerEvents: 'none',
-            zIndex: 15,
-          }}
-        />
-
         {d.footnote && (
           <div
             style={{

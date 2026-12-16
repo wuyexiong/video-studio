@@ -20,7 +20,7 @@ from .config import (
     BATCH_RENDER_SCRIPT, CHROME_PATH, FFMPEG, NODE_BIN, REMOTION_BIN, RUNTIME_DIR,
     compute_runtime_source_hash, detect_remotion_headless_shell, resolve_render_browser_config, sha256_str,
 )
-from .avatar import resolve_avatar_config, stage_avatar_pack
+from .avatar import resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
 from .voice_registry import get_tts_server_status, unload_tts_server_models
@@ -335,6 +335,7 @@ def main():
     parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay (including Chinese default IP avatar or project-configured avatar)")
     parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
     parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
+    parser.add_argument("--no-bgm", action="store_true", help="Disable background music (BGM) during preview/export while keeping voiceover and SFX intact (zero TTS rebuild)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
@@ -445,6 +446,8 @@ def main():
         proj["show_subtitles"] = False
     elif args.subtitles:
         proj["show_subtitles"] = True
+    if args.no_bgm:
+        proj["bgm"] = None
 
     effective_avatar = "none" if args.no_avatar else args.avatar
     warnings = lint_project(
@@ -668,7 +671,7 @@ def main():
                 "audioFile": f"{job_rel}/{audio_name}",
                 "showWaveform": bool(proj.get("show_waveform", True)),
                 "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
-                "showSubtitles": bool(proj.get("show_subtitles", True)),
+                "showSubtitles": resolve_default_show_subtitles(proj),
                 "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
                 "chapterHudFontSize": int(proj.get("chapter_hud_font_size", 40)),
                 "waveform": waveform_frames,

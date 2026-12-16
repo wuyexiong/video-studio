@@ -30,18 +30,30 @@ interface ExportModalProps {
   onToast: (msg: string) => void;
 }
 
-type ExportPreset = 'export-4k30' | 'export-4k60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
+type ExportPreset = 'export-4k60' | 'export-4k30' | 'export-1080p60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
+type X264Preset = 'veryfast' | 'faster' | 'medium';
 
 export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJobStarted, onToast }) => {
   const desktop = getDesktopBridge();
-  const [preset, setPreset] = useState<ExportPreset>('export-4k30');
+  const isEnEdition = String(edition.lang || '').toLowerCase().startsWith('en') || String(edition.editionId || '').toLowerCase() === 'en';
+  const defaultRuleSummary = isEnEdition
+    ? '默认规则（英文版）：关闭小熊 IP · 关闭烧录字幕（仍导出 SRT）'
+    : '默认规则（中文版）：开启小熊 IP · 烧录中文字幕';
+
+  const [preset, setPreset] = useState<ExportPreset>('export-4k60');
   const [subtitlesOpt, setSubtitlesOpt] = useState<'default' | 'on' | 'off'>('default');
-  const [noAvatar, setNoAvatar] = useState(false);
+  const [avatarOpt, setAvatarOpt] = useState<'default' | 'on' | 'off'>('default');
+  const [crfOpt, setCrfOpt] = useState<'auto' | 15 | 17 | 20 | 23>('auto');
+  const [x264Preset, setX264Preset] = useState<X264Preset>('veryfast');
   const [noQaSheet, setNoQaSheet] = useState(false);
+  const [noSceneCache, setNoSceneCache] = useState(false);
   const [forceRender, setForceRender] = useState(false);
   const [hardwareEncoding, setHardwareEncoding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
+
+  const isVideoExport =
+    preset === 'export-4k60' || preset === 'export-4k30' || preset === 'export-1080p60' || preset === 'export-1080p';
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -57,13 +69,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
     try {
       const payload: Parameters<typeof workspaceApi.startJob>[0] = {
         kind: preset,
-        noAvatar,
         noQaSheet,
+        noSceneCache,
         forceRender,
         hardwareEncoding,
       };
       if (subtitlesOpt === 'on') payload.subtitles = true;
       else if (subtitlesOpt === 'off') payload.subtitles = false;
+
+      if (avatarOpt === 'on') payload.avatar = 'default';
+      else if (avatarOpt === 'off') {
+        payload.avatar = 'none';
+        payload.noAvatar = true;
+      }
+
+      if (isVideoExport) {
+        if (crfOpt !== 'auto') payload.crf = crfOpt;
+        payload.x264Preset = x264Preset;
+      }
 
       const res = await workspaceApi.startJob(payload);
       if (res.instant && res.srtPath) {
@@ -87,17 +110,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
 
   const presets: Array<{ id: ExportPreset; icon: React.ReactNode; title: string; desc: string; tag: string }> = [
     {
+      id: 'export-4k60',
+      icon: <IconFilm size={14} />,
+      title: '4K60 终版高帧母带 MP4 + SRT',
+      desc: '3840×2160 · 60fps · CRF 17 · 超顺滑动态（发布首选）',
+      tag: '推荐',
+    },
+    {
       id: 'export-4k30',
       icon: <IconFilm size={14} />,
       title: '4K30 终版母带 MP4 + SRT',
       desc: '3840×2160 · 30fps · CRF 17 · 画质一致、导出耗时直降 50%',
-      tag: '推荐',
+      tag: '30fps',
     },
     {
-      id: 'export-4k60',
-      icon: <IconFilm size={14} />,
-      title: '4K60 高帧母带 MP4 + SRT',
-      desc: '3840×2160 · 60fps · CRF 17 · 超顺滑动态（渲染耗时翻倍）',
+      id: 'export-1080p60',
+      icon: <IconDiff size={14} />,
+      title: '1080p60 流畅成片 MP4 + SRT',
+      desc: '1920×1080 · 60fps · CRF 18 · 兼顾高帧流畅与较小体积',
       tag: '60fps',
     },
     {
@@ -129,8 +159,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
       tag: '零耗时',
     },
   ];
-
-  const isVideoExport = preset === 'export-4k30' || preset === 'export-4k60' || preset === 'export-1080p';
 
   return (
     <div className="vs-modal-backdrop" onClick={onClose}>
@@ -164,8 +192,30 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
           </div>
 
           {preset !== 'export-srt' && (
-            <div className="vs-me-card" style={{ gap: 8 }}>
-              <div className="vs-me-card-hdr">可选覆盖参数</div>
+            <div className="vs-me-card" style={{ gap: 10 }}>
+              <div className="vs-me-card-hdr" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>导出参数覆盖</span>
+                <span style={{ fontSize: 11, fontWeight: 500, color: '#FE8A00' }}>{defaultRuleSummary}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                <span style={{ color: '#CCCCCC' }}>小熊 IP 形象 (PNGTuber)</span>
+                <div className="vs-edition-pills">
+                  {(['default', 'on', 'off'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`vs-ed-pill ${avatarOpt === opt ? 'active' : ''}`}
+                      onClick={() => setAvatarOpt(opt)}
+                    >
+                      {opt === 'default'
+                        ? `默认(${isEnEdition ? '关' : '开'})`
+                        : opt === 'on'
+                          ? '强制显示'
+                          : '强制隐藏'}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                 <span style={{ color: '#CCCCCC' }}>画面烧录字幕</span>
                 <div className="vs-edition-pills">
@@ -176,17 +226,47 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
                       className={`vs-ed-pill ${subtitlesOpt === opt ? 'active' : ''}`}
                       onClick={() => setSubtitlesOpt(opt)}
                     >
-                      {opt === 'default' ? '跟随工程' : opt === 'on' ? '强制烧录' : '关闭烧录'}
+                      {opt === 'default'
+                        ? `默认(${isEnEdition ? '关' : '开'})`
+                        : opt === 'on'
+                          ? '强制烧录'
+                          : '关闭烧录'}
                     </button>
                   ))}
                 </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
-                <input type="checkbox" checked={noAvatar} onChange={(e) => setNoAvatar(e.target.checked)} />
-                隐藏 PNGTuber 头像（--no-avatar）
-              </label>
               {isVideoExport && (
                 <>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                    <span style={{ color: '#CCCCCC' }}>视频画质 (CRF)</span>
+                    <div className="vs-edition-pills">
+                      {(['auto', 15, 17, 20, 23] as const).map((val) => (
+                        <button
+                          key={String(val)}
+                          type="button"
+                          className={`vs-ed-pill ${crfOpt === val ? 'active' : ''}`}
+                          onClick={() => setCrfOpt(val)}
+                        >
+                          {val === 'auto' ? '默认' : val === 15 ? '15 极清' : val === 17 ? '17 母带' : val === 20 ? '20 均衡' : '23 轻量'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                    <span style={{ color: '#CCCCCC' }}>编码速度 (x264)</span>
+                    <div className="vs-edition-pills">
+                      {(['veryfast', 'faster', 'medium'] as const).map((val) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`vs-ed-pill ${x264Preset === val ? 'active' : ''}`}
+                          onClick={() => setX264Preset(val)}
+                        >
+                          {val === 'veryfast' ? '极速' : val === 'faster' ? '均衡' : '高压缩'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
                     <input type="checkbox" checked={hardwareEncoding} onChange={(e) => setHardwareEncoding(e.target.checked)} />
                     启用 Apple 硬件编码（--hardware-encoding，释放 CPU 给多核渲染）
@@ -198,6 +278,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
                     <input type="checkbox" checked={forceRender} onChange={(e) => setForceRender(e.target.checked)} />
                     忽略章节渲染缓存强制重渲（--force-render）
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#CCCCCC', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={noSceneCache} onChange={(e) => setNoSceneCache(e.target.checked)} />
+                    关闭场景级增量缓存按整章渲染（--no-scene-cache）
                   </label>
                 </>
               )}

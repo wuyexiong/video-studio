@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 
 from .config import LOCAL_CONFIG, LSOF_BIN, NODE_BIN, NO_PROXY_OPENER, REMOTION_BIN, RUNTIME_DIR, SKILL_ROOT, sha256_str
-from .avatar import resolve_avatar_config, stage_avatar_pack
+from .avatar import resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack
 from .preview_review import compute_and_apply_preview_diff, write_script_review_sheet
 
 
@@ -359,7 +359,7 @@ def stage_preview_bundle(
             "audioFile": audio_rel_path,
             "showWaveform": bool(proj.get("show_waveform", True)),
             "waveformStyle": str(proj.get("waveform_style", "silk_prism") or "silk_prism"),
-            "showSubtitles": bool(proj.get("show_subtitles", True)),
+            "showSubtitles": resolve_default_show_subtitles(proj),
             "subtitleFontSize": int(proj.get("subtitle_font_size", 56)),
             "chapterHudFontSize": int(proj.get("chapter_hud_font_size", 40)),
             "waveform": waveform_frames,

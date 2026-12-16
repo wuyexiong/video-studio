@@ -464,11 +464,17 @@ export const workspaceApi = {
 
   listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),
   startJob: (payload: {
-    kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-4k30' | 'export-4k60' | 'export-srt';
+    kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-1080p60' | 'export-4k30' | 'export-4k60' | 'export-srt';
     subtitles?: boolean;
+    avatar?: 'default' | 'none' | 'auto' | string;
     noAvatar?: boolean;
+    crf?: number;
+    x264Preset?: 'ultrafast' | 'superfast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow';
+    resolution?: '1080p' | '4k';
+    fps?: number;
     noStoryboard?: boolean;
     noQaSheet?: boolean;
+    noSceneCache?: boolean;
     forceRender?: boolean;
     hardwareEncoding?: boolean;
   }) =>

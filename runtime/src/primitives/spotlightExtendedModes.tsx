@@ -135,22 +135,6 @@ export const SpotlightFullBleedEvidence: React.FC<SpotlightExtendedProps> = ({
         }}
       />
 
-      {d.imageFile && !d.videoFile && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: 720,
-            height: 108,
-            background:
-              'radial-gradient(ellipse at 0% 0%, rgba(12, 12, 14, 0.72) 0%, rgba(12, 12, 14, 0.38) 52%, rgba(12, 12, 14, 0) 82%)',
-            pointerEvents: 'none',
-            zIndex: 15,
-          }}
-        />
-      )}
-
       {(d.footnote || d.windowTitle) && (
         <div
           style={{

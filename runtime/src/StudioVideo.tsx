@@ -215,6 +215,7 @@ export const StudioVideo: React.FC<{
 
   const chapIdxStr = `${String(payload?.chapterIndex || 1).padStart(2, '0')} / ${String(payload?.totalChapters || 1).padStart(2, '0')}`;
   const chapHudFontSize = payload?.chapterHudFontSize || TOKENS.chapterHudFontSizeDefault || 40;
+  const activeIsFullBleed = activeScene ? isSceneFullBleed(activeScene.primitive, activeScene.data) : false;
   const chapHudBottomY = 24 + Math.round(chapHudFontSize * 1.15);
   const headerMinTop = chapHudBottomY + 14;
   const chapHudEnter = settle(spring({ frame, fps, config: SPRING_SILKY }));
@@ -302,14 +303,24 @@ export const StudioVideo: React.FC<{
       <div
         style={{
           position: 'absolute',
-          top: 24,
-          left: 40,
+          top: activeIsFullBleed ? 18 : 24,
+          left: activeIsFullBleed ? 32 : 40,
           display: 'inline-flex',
           alignItems: 'center',
           gap: Math.max(12, Math.round(chapHudFontSize * 0.34)),
           maxWidth: 920,
           lineHeight: 1.15,
           zIndex: 50,
+          ...(activeIsFullBleed
+            ? {
+                padding: '8px 20px 8px 14px',
+                borderRadius: 12,
+                background: 'rgba(18, 18, 22, 0.86)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                backdropFilter: 'blur(12px)',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.36)',
+              }
+            : {}),
           opacity: chapHudEnter,
           transform: chapHudEnter === 1 ? 'none' : `translate3d(${interpolate(chapHudEnter, [0, 1], [-16, 0]).toFixed(2)}px, 0, 0)`,
         }}

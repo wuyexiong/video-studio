@@ -308,6 +308,18 @@ def is_chinese_video_project(proj: dict[str, Any]) -> bool:
     return n_meta_cjk > 0 and n_meta_non_zh == 0
 
 
+def resolve_default_show_subtitles(proj: dict[str, Any]) -> bool:
+    """
+    Resolve effective burned-in subtitle visibility for a project.
+    - Honors explicit `"show_subtitles"` (or CLI `--subtitles` / `--no-subtitles` applied onto `proj`) first.
+    - When omitted: Chinese editions default to `True` (burn in Chinese subtitles), while English /
+      non-Chinese editions default to `False` (clean video; `.srt` / `.zh.srt` sidecars always export).
+    """
+    if isinstance(proj, dict) and "show_subtitles" in proj and proj["show_subtitles"] is not None:
+        return bool(proj["show_subtitles"])
+    return is_chinese_video_project(proj)
+
+
 def resolve_avatar_config(
     proj: dict[str, Any],
     proj_dir: Path | None = None,

@@ -372,6 +372,7 @@ class TestAvatarIntegration(unittest.TestCase):
                     zh_bundle = json.loads(zh_props_p.read_text(encoding="utf-8"))
                     self.assertIn("avatar", zh_bundle["chapters"][0])
                     self.assertEqual(zh_bundle["chapters"][0]["avatar"]["packName"], "test_bear")
+                    self.assertTrue(zh_bundle["chapters"][0]["showSubtitles"])
 
                     out_en = root / "out_en"
                     en_chapters = build_chapters_dry_preview_mode(json.loads(json.dumps(en_proj)))
@@ -380,6 +381,11 @@ class TestAvatarIntegration(unittest.TestCase):
                     )
                     en_bundle = json.loads(en_props_p.read_text(encoding="utf-8"))
                     self.assertNotIn("avatar", en_bundle["chapters"][0])
+                    self.assertFalse(en_bundle["chapters"][0]["showSubtitles"])
+
+                    # Explicit show_subtitles overrides still take precedence on both EN and ZH
+                    self.assertTrue(avatar_mod.resolve_default_show_subtitles({**en_proj, "show_subtitles": True}))
+                    self.assertFalse(avatar_mod.resolve_default_show_subtitles({**zh_proj, "show_subtitles": False}))
 
 
 if __name__ == "__main__":
