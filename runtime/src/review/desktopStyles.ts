@@ -685,4 +685,94 @@ export const DESKTOP_EXTRA_STYLES = `
   padding: 1px 6px;
   white-space: nowrap;
 }
+
+/* Monochrome BGM Studio Panel Controls */
+.vs-bgm-track-list {
+  max-height: 168px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.vs-bgm-track-row {
+  background: #070707;
+  border: 1px solid #202020;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.vs-bgm-track-row:hover {
+  border-color: #3E3E3E;
+  background: #111111;
+}
+.vs-bgm-track-row.selected {
+  border-color: #FFFFFF;
+  background: #141414;
+}
+.vs-bgm-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #262626;
+  outline: none;
+  cursor: pointer;
+}
+.vs-bgm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 1.5px solid #000000;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+}
+.vs-bgm-scene-chips {
+  max-height: 86px;
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.vs-bgm-scene-chip {
+  border: 1px solid #262626;
+  background: #070707;
+  color: #9A9A9A;
+  border-radius: 5px;
+  padding: 2.5px 7px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-family: "SF Mono", Menlo, monospace;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.12s ease;
+}
+.vs-bgm-scene-chip:hover:not(:disabled) {
+  border-color: #555555;
+  color: #FFFFFF;
+  background: #141414;
+}
+.vs-bgm-scene-chip.selected {
+  border-color: #FFFFFF;
+  background: #1D1D1D;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+.vs-bgm-chip-tag {
+  font-size: 9.5px;
+  padding: 0 3.5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #D4D4D4;
+}
 `;

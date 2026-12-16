@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from .bgm_library import handle_bgm_http_get, handle_bgm_http_post
+
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _MAX_NOTES_BODY_BYTES = 2 * 1024 * 1024
@@ -89,6 +91,8 @@ def _guess_mime(path: Path) -> str:
         ".wav": "audio/wav",
         ".mp3": "audio/mpeg",
         ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
         ".mp4": "video/mp4",
         ".webm": "video/webm",
         ".jpg": "image/jpeg",
@@ -154,6 +158,23 @@ class ReviewServerState:
         cache_json = self.out_dir / ".vstudio_cache" / f"review_notes_{safe_slug}.json"
         out_md = self.out_dir / f"{slug}_review_notes.md"
         return cache_json, out_md
+
+    def resolve_project_context(self, identity: dict[str, Any]) -> tuple[Path | None, Path | None]:
+        raw_dir = str(identity.get("projectDir") or "").strip()
+        proj_dir = Path(raw_dir).resolve() if raw_dir and Path(raw_dir).is_dir() else None
+        if proj_dir is None and self.out_dir.parent.is_dir():
+            cand_parent = self.out_dir.parent.resolve()
+            if (cand_parent / "video_project.json").is_file() or (cand_parent / "video_project_en.json").is_file():
+                proj_dir = cand_parent
+        if proj_dir is None:
+            return None, None
+        if self.out_dir.name == "video_output_en" and (proj_dir / "video_project_en.json").is_file():
+            return proj_dir, (proj_dir / "video_project_en.json").resolve()
+        if (proj_dir / "video_project.json").is_file():
+            return proj_dir, (proj_dir / "video_project.json").resolve()
+        if (proj_dir / "video_project_en.json").is_file():
+            return proj_dir, (proj_dir / "video_project_en.json").resolve()
+        return proj_dir, None
 
 
 class _ReviewHTTPServer(ThreadingHTTPServer):
@@ -285,7 +306,17 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     def _handle_read(self, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         req_path = parsed.path or "/"
+        qs = urllib.parse.parse_qs(parsed.query)
         identity = self.state.load_identity()
+        proj_dir, proj_file = self.state.resolve_project_context(identity)
+        if handle_bgm_http_get(
+            self, req_path, qs,
+            active_proj_dir=proj_dir,
+            active_proj_file=proj_file,
+            is_allowed_project_dir_fn=lambda cand: bool(proj_dir and cand.resolve() == proj_dir.resolve()),
+            head_only=head_only,
+        ):
+            return
 
         if req_path in ("/", "/index.html"):
             html_str = build_review_index_html(identity, app_hash=self.state.app_hash())
@@ -378,18 +409,27 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         self._handle_read(head_only=True)
 
     def do_POST(self) -> None:  # noqa: N802
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not (
+            origin.startswith("http://127.0.0.1:")
+            or origin.startswith("http://localhost:")
+            or origin in {"http://127.0.0.1", "http://localhost"}
+        ):
+            self._send_json({"ok": False, "error": "Origin not allowed"}, status=HTTPStatus.FORBIDDEN)
+            return
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path != "/api/notes":
+        if parsed.path not in ("/api/notes", "/api/bgm/import", "/api/bgm/ensure-dir", "/api/project/bgm"):
             self._send_bytes(b"Not Found", "text/plain", status=HTTPStatus.NOT_FOUND)
             return
 
+        max_bytes = 20 * 1024 * 1024 if parsed.path.startswith(("/api/bgm/", "/api/project/")) else _MAX_NOTES_BODY_BYTES
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except ValueError:
             self._send_json({"ok": False, "error": "Invalid Content-Length"}, status=HTTPStatus.BAD_REQUEST)
             return
 
-        if length < 0 or length > _MAX_NOTES_BODY_BYTES:
+        if length < 0 or length > max_bytes:
             self._send_json({"ok": False, "error": "Payload too large"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return
 
@@ -400,6 +440,17 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("JSON body must be an object")
         except Exception as exc:
             self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        if parsed.path != "/api/notes":
+            identity = self.state.load_identity()
+            proj_dir, proj_file = self.state.resolve_project_context(identity)
+            handle_bgm_http_post(
+                self, parsed.path, payload,
+                active_proj_dir=proj_dir,
+                active_proj_file=proj_file,
+                active_out_dir=self.state.out_dir,
+            )
             return
 
         notes = payload.get("notes")

@@ -21,6 +21,7 @@ from .config import (
     compute_runtime_source_hash, detect_remotion_headless_shell, resolve_render_browser_config, sha256_str,
 )
 from .avatar import resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack
+from .bgm_library import apply_cli_bgm_overrides, format_active_bgm_summary
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
 from .voice_registry import get_tts_server_status, unload_tts_server_models
@@ -141,25 +142,11 @@ def ensure_cached_remotion_bundle(
         try:
             print(f"[Bundle] Compiling reusable Remotion runtime bundle ({runtime_src_hash})...")
             res = subprocess.run(
-                [
-                    str(REMOTION_BIN),
-                    "bundle",
-                    "src/index.ts",
-                    f"--public-dir={empty_pub}",
-                    f"--out-dir={tmp_bundle}",
-                    *remotion_quiet_flags,
-                ],
-                cwd=str(RUNTIME_DIR),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
+                [str(REMOTION_BIN), "bundle", "src/index.ts", f"--public-dir={empty_pub}", f"--out-dir={tmp_bundle}", *remotion_quiet_flags],
+                cwd=str(RUNTIME_DIR), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
             )
             if res.returncode != 0:
-                raise subprocess.CalledProcessError(
-                    res.returncode, res.args, output=res.stdout, stderr=res.stderr
-                )
+                raise subprocess.CalledProcessError(res.returncode, res.args, output=res.stdout, stderr=res.stderr)
             if verbose_render and res.stdout:
                 print(res.stdout, end="")
             shutil.rmtree(tmp_bundle / "public", ignore_errors=True)
@@ -325,7 +312,7 @@ def build_remotion_render_cmd(
     return cmd
 
 
-def main():
+def build_exporter_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Isolated Multi-Project Studio Preview)")
     parser.add_argument("--project", required=False, help="Path to video_project.json")
     parser.add_argument("--out-dir", required=False, help="Output directory for MP4, SRT, and preview props")
@@ -335,7 +322,10 @@ def main():
     parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay (including Chinese default IP avatar or project-configured avatar)")
     parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
     parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
+    parser.add_argument("--bgm", type=str, default=None, help="Temporarily specify or override BGM track filename/path (resolved via resolve_bgm_file without editing JSON)")
     parser.add_argument("--no-bgm", action="store_true", help="Disable background music (BGM) during preview/export while keeping voiceover and SFX intact (zero TTS rebuild)")
+    parser.add_argument("--bgm-gain-db", type=float, default=None, help="Temporarily override BGM base gain in dB (default: -28.0, clamped to -48..-12)")
+    parser.add_argument("--bgm-duck-db", type=float, default=None, help="Temporarily override BGM voice-ducking attenuation in dB (default: -7.0, clamped to -24..0)")
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
@@ -371,7 +361,12 @@ def main():
     parser.add_argument("--no-storyboard", action="store_true", help="Skip rendering the <slug>_storyboard_sheet.jpg all-scene grid during --dry-preview/--preview")
     parser.add_argument("--no-qa-sheet", action="store_true", help="Skip generating the post-export 2x3 QA contact sheet image")
     parser.add_argument("--force-render", action="store_true")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    parser = build_exporter_arg_parser()
+    args = parser.parse_args(argv)
 
     if args.describe_primitives:
         print(describe_primitives(args.describe_primitives))
@@ -446,17 +441,13 @@ def main():
         proj["show_subtitles"] = False
     elif args.subtitles:
         proj["show_subtitles"] = True
-    if args.no_bgm:
-        proj["bgm"] = None
-
+    apply_cli_bgm_overrides(
+        proj, bgm=args.bgm, no_bgm=args.no_bgm, bgm_gain_db=args.bgm_gain_db, bgm_duck_db=args.bgm_duck_db
+    )
     effective_avatar = "none" if args.no_avatar else args.avatar
     warnings = lint_project(
-        proj,
-        strict_sync=args.strict_sync,
-        voice_override=args.voice,
-        warn_missing_oov_dict=True,
-        proj_dir=proj_dir,
-        avatar_override=effective_avatar,
+        proj, strict_sync=args.strict_sync, voice_override=args.voice,
+        warn_missing_oov_dict=True, proj_dir=proj_dir, avatar_override=effective_avatar,
     )
     for w in warnings:
         print("LINT WARN:", w)
@@ -548,7 +539,7 @@ def main():
         if voice_file or proj.get("voice_mode") == "passthrough":
             if not voice_file:
                 raise ValueError("Passthrough mode requires --voice-file or 'raw_voice_path' in project JSON.")
-            chapters = build_chapters_passthrough_mode(proj, (proj_dir / voice_file).resolve(), cache_dir, fps=fps)
+            chapters = build_chapters_passthrough_mode(proj, (proj_dir / voice_file).resolve(), cache_dir, fps=fps, proj_dir=proj_dir)
         else:
             chapters = build_chapters_clone_mode(
                 proj,
@@ -636,6 +627,13 @@ def main():
     try:
         job_pub_dir.mkdir(parents=True, exist_ok=True)
         avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=effective_avatar)
+        if avatar_cfg:
+            print(
+                f"[Avatar] Active: {avatar_cfg['packName']} "
+                f"(size={avatar_cfg['sizePx']}px, pos={avatar_cfg['position']}, moods={len(avatar_cfg['availableMoods'])})"
+            )
+        else:
+            print("[Avatar] Disabled")
         avatar_payload, _, avatar_mtime = stage_avatar_pack(
             avatar_cfg, job_pub_dir, job_rel, use_hardlink=True
         )
@@ -831,6 +829,9 @@ def main():
             ], check=True)
 
         total_dur_sec = float(chapters[0]["globalTotalDurationSec"])
+        bgm_summary = format_active_bgm_summary(proj.get("bgm"), proj_dir=proj_dir)
+        if bgm_summary:
+            print(bgm_summary)
         print(f"==> Finished {out_suffix} Master Video ({total_dur_sec}s): {final_mp4}")
         if not args.no_qa_sheet:
             qa_sheet_path = out_dir / f"{slug}_qa_sheet.jpg"

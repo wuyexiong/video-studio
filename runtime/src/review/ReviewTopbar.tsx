@@ -13,6 +13,7 @@ import {
   IconGrid,
   IconKeyboard,
   IconLayers,
+  IconMusic,
   IconPlay,
 } from './Icons';
 import { ReviewSubModeToggle } from './ReviewControls';
@@ -28,6 +29,8 @@ interface ReviewTopbarProps {
   viewMode: 'full' | 'diff' | 'storyboard';
   changedSceneCount: number;
   previewHud: boolean;
+  bgmEnabled: boolean;
+  bgmPanelOpen: boolean;
   effectiveReviewSubMode: ReviewSubtitleMode;
   hasReviewText: boolean;
   exportSubtitlesEnabled: boolean;
@@ -40,6 +43,7 @@ interface ReviewTopbarProps {
   onSwitchEdition: (editionId: string) => void;
   onSelectViewMode: (mode: 'full' | 'diff' | 'storyboard') => void;
   onToggleHud: () => void;
+  onToggleBgmPanel: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
   onOpenProjectDir: () => void;
   onOpenPublishGuide: () => void;
@@ -58,6 +62,8 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   viewMode,
   changedSceneCount,
   previewHud,
+  bgmEnabled,
+  bgmPanelOpen,
   effectiveReviewSubMode,
   hasReviewText,
   exportSubtitlesEnabled,
@@ -70,6 +76,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   onSwitchEdition,
   onSelectViewMode,
   onToggleHud,
+  onToggleBgmPanel,
   onSelectSubMode,
   onOpenProjectDir,
   onOpenPublishGuide,
@@ -156,6 +163,15 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             title="切换视频画面内的定位角标和 TTS 注音叠层（导出 MP4 时永远隐藏）"
           >
             HUD:{previewHud ? '开' : '关'}
+          </button>
+          <button
+            type="button"
+            className={`rv-btn ${bgmPanelOpen || bgmEnabled ? 'active' : 'ghost'}`}
+            onClick={onToggleBgmPanel}
+            title="打开 BGM 曲库试听、音量闪避调节与秒级预览重混面板"
+          >
+            <IconMusic size={12} />
+            BGM:{bgmEnabled ? '开' : '关'}
           </button>
           <ReviewSubModeToggle
             mode={effectiveReviewSubMode}

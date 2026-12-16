@@ -15,6 +15,7 @@ from .audio_guards import ensure_comma_pauses
 from .audio_fx import (
     bgm_cache_fingerprint,
     build_chapter_fx_hash_payload,
+    master_or_load_voice_stem,
     mix_chapter_audio_fx,
     parse_sfx_cue,
     resolve_pause_scale,
@@ -107,6 +108,23 @@ def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: i
     return out
 
 
+class TTSCacheMissError(RuntimeError):
+    """Raised when `forbid_tts_synth=True` encounters an uncached TTS clause or group."""
+
+
+class _CacheOnlyTTSRuntime:
+    """Guard runtime ensuring BGM-only remixes 100% skip TTS synthesis and MLX forced alignment."""
+
+    def ensure_ready(self) -> None:
+        raise TTSCacheMissError("TTS synthesis is forbidden during cached audio-only BGM remix.")
+
+    def get_aligner(self):
+        raise TTSCacheMissError("Forced alignment is forbidden during cached audio-only BGM remix.")
+
+    def get_asr_guard(self):
+        return None
+
+
 def build_chapters_clone_mode(
     proj: dict,
     cache_dir: Path,
@@ -115,11 +133,12 @@ def build_chapters_clone_mode(
     voice_override: str | None = None,
     on_chapter_done=None,
     proj_dir: Path | None = None,
+    forbid_tts_synth: bool = False,
 ) -> list[dict]:
     normalize_project_clauses(proj)
     reg = load_voice_registry()
     default_voice = voice_override or proj.get("default_voice") or proj.get("voice") or reg.get("default_voice", DEFAULT_VOICE_ID)
-    tts_rt = _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
+    tts_rt = _CacheOnlyTTSRuntime() if forbid_tts_synth else _LazyTTSRuntime(enable_asr_guard=bool(proj.get("asr_guard", True)))
 
     sr = 48000
     chapters_out = []
@@ -272,21 +291,11 @@ def build_chapters_clone_mode(
         ch_hash = sha256_str(json.dumps(ch_hash_payload, ensure_ascii=False, sort_keys=True))
         ch_wav = cache_dir / f"chap_{ch_idx + 1:02d}_{ch_hash}.wav"
         if not ch_wav.exists():
-            tmp_dry = cache_dir / f"tmp_dry_{ch_idx}.wav"
-            tmp_norm = cache_dir / f"tmp_norm_{ch_idx}.wav"
-            try:
-                sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
-                subprocess.run([
-                    FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                    "-i", str(tmp_dry), "-af", PODCAST_MASTER_AF,
-                    "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm)
-                ], check=True)
-                norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
-            finally:
-                tmp_dry.unlink(missing_ok=True)
-                tmp_norm.unlink(missing_ok=True)
-
-            norm_v = _pad_audio_to_video_frames(norm_v, sr=sr, fps=fps)
+            norm_v = master_or_load_voice_stem(
+                dry_arr=dry_arr, ch_hash_payload=ch_hash_payload, ch_idx=ch_idx,
+                cache_dir=cache_dir, sr=sr, fps=fps, podcast_master_af=PODCAST_MASTER_AF,
+                pad_fn=_pad_audio_to_video_frames,
+            )
             mix = mix_chapter_audio_fx(
                 norm_v=norm_v, sfx_list=sfx_list, bgm_cfg=bgm_cfg,
                 enable_ambient_bed=enable_ambient_bed, chapter_start_sec=ch_start_sec_est,
@@ -379,6 +388,7 @@ def build_chapters_passthrough_mode(
     raw_voice_path: Path,
     cache_dir: Path,
     fps: int = 30,
+    proj_dir: Path | None = None,
 ) -> list[dict]:
     """
     Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
@@ -468,10 +478,6 @@ def build_chapters_passthrough_mode(
         s0 = max(0, min(len(full_audio), int(ch_start_abs * sr)))
         s1 = max(s0, min(len(full_audio), int(ch_end_abs * sr)))
         ch_arr = _pad_audio_to_video_frames(full_audio[s0:s1].copy(), sr=sr, fps=fps)
-
-        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}')}.wav"
-        if not ch_wav.exists():
-            sf.write(str(ch_wav), ch_arr, sr, subtype="PCM_16")
         ch_dur = round(len(ch_arr) / float(sr), 3)
 
         scenes_payload = []
@@ -524,6 +530,22 @@ def build_chapters_passthrough_mode(
                 "data": sc.get("data", {}),
                 **extract_scene_avatar_fields(sc),
             })
+
+        bgm_cfg = proj.get("bgm")
+        bgm_fp = bgm_cache_fingerprint(bgm_cfg, proj_dir)
+        bgm_sig = f"|bgm={json.dumps(bgm_fp, sort_keys=True)}" if bgm_fp else ""
+        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}{bgm_sig}')}.wav"
+        if not ch_wav.exists():
+            out_arr = (
+                mix_chapter_audio_fx(
+                    norm_v=ch_arr, sfx_list=[], bgm_cfg=bgm_cfg, enable_ambient_bed=False,
+                    chapter_start_sec=round(total_samples_acc / float(sr), 3), scenes_payload=scenes_payload,
+                    sr=sr, proj_dir=proj_dir, is_first_chapter=(ch_i == 0), is_last_chapter=(ch_i == len(chapters_in) - 1),
+                )
+                if bgm_fp
+                else ch_arr
+            )
+            sf.write(str(ch_wav), out_arr, sr, subtype="PCM_16")
 
         chapters_out.append({
             "chapterIndex": ch_i + 1,
@@ -768,25 +790,13 @@ def build_chapters_dry_preview_mode(
                 tokens = re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+", disp_txt) or [disp_txt]
                 step_t = c_dur / float(max(1, len(tokens)))
                 abs_chars = [
-                    {
-                        "text": tok,
-                        "start": round(cur + t_i * step_t, 3),
-                        "end": round(cur + (t_i + 1) * step_t, 3),
-                    }
+                    {"text": tok, "start": round(cur + t_i * step_t, 3), "end": round(cur + (t_i + 1) * step_t, 3)}
                     for t_i, tok in enumerate(tokens)
                 ]
-                c_start = round(cur, 3)
-                c_end = round(cur + c_dur, 3)
+                c_start, c_end = round(cur, 3), round(cur + c_dur, 3)
                 c_obj = {
-                    "sceneId": sc["id"],
-                    "clauseIndex": c_idx,
-                    "voice": sc_voice,
-                    "preset": preset,
-                    "displayText": disp_txt,
-                    "ttsText": tts_txt,
-                    "start": c_start,
-                    "end": c_end,
-                    "chars": abs_chars,
+                    "sceneId": sc["id"], "clauseIndex": c_idx, "voice": sc_voice, "preset": preset,
+                    "displayText": disp_txt, "ttsText": tts_txt, "start": c_start, "end": c_end, "chars": abs_chars,
                 }
                 cl_mood = extract_clause_avatar_mood(cl)
                 if cl_mood:
@@ -820,13 +830,9 @@ def build_chapters_dry_preview_mode(
             scenes_payload[-1]["duration"] = round(ch_dur - scenes_payload[-1]["start"], 3)
 
         chapters_out.append({
-            "chapterIndex": len(chapters_out) + 1,
-            "chapterTitle": ch.get("title", f"Chapter {len(chapters_out) + 1}"),
-            "chapterStartOffsetSec": round(global_offset, 3),
-            "chapterDurationSec": ch_dur,
-            "audioAbsPath": "",
-            "scenes": scenes_payload,
-            "captions": captions_payload,
+            "chapterIndex": len(chapters_out) + 1, "chapterTitle": ch.get("title", f"Chapter {len(chapters_out) + 1}"),
+            "chapterStartOffsetSec": round(global_offset, 3), "chapterDurationSec": ch_dur,
+            "audioAbsPath": "", "scenes": scenes_payload, "captions": captions_payload,
         })
         global_offset += ch_dur
 

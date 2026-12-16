@@ -9,11 +9,19 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
+from .bgm_library import (
+    BGM_AUDIO_EXTS,
+    clamp_bgm_duck_db,
+    clamp_bgm_gain_db,
+    list_shared_bgm_dirs,
+    resolve_bgm_file_light,
+)
 from .config import (
     BANNED_SFX_EXACT,
     BANNED_SFX_RE,
     FFMPEG,
     SAFE_SFX_WHITELIST,
+    find_banned_bgm_reason,
     find_banned_sfx_reason,
     sha256_str,
 )
@@ -84,17 +92,7 @@ def _sfx_library_dirs() -> list[Path]:
 
 
 def _bgm_library_dirs() -> list[Path]:
-    home = Path.home()
-    skill_root = Path(__file__).resolve().parents[2]
-    env_dir = (os.environ.get("VSTUDIO_BGM_DIR") or "").strip()
-    dirs: list[Path] = []
-    if env_dir:
-        dirs.append(Path(env_dir).expanduser())
-    dirs.extend([
-        home / "Movies" / "videoStudio" / "_shared_audio" / "bgm",
-        skill_root / "assets" / "bgm",
-    ])
-    return [d for d in dirs if d.is_dir()]
+    return list_shared_bgm_dirs()
 
 
 def _decode_audio_mono_f32(
@@ -147,31 +145,7 @@ def resolve_sfx_file(name_or_path: str, proj_dir: Path | None = None) -> Path | 
 
 
 def resolve_bgm_file(raw_ref: str, proj_dir: Path | None = None) -> Path | None:
-    raw = str(raw_ref or "").strip()
-    if not raw:
-        return None
-    cand_p = Path(raw).expanduser()
-    if cand_p.is_absolute() and cand_p.is_file():
-        return cand_p.resolve()
-    if proj_dir is not None:
-        rel_p = (proj_dir / raw).resolve()
-        if rel_p.is_file() and rel_p.is_relative_to(proj_dir.resolve()):
-            return rel_p
-    search_dirs: list[Path] = []
-    if proj_dir is not None:
-        for sub in (proj_dir / "assets" / "bgm", proj_dir / "assets" / "shared" / "bgm"):
-            if sub.is_dir():
-                search_dirs.append(sub)
-    search_dirs.extend(_bgm_library_dirs())
-    for d in search_dirs:
-        p = d / raw
-        if p.is_file():
-            return p.resolve()
-        for ext in (".mp3", ".wav", ".m4a", ".ogg"):
-            p2 = d / f"{Path(raw).stem}{ext}"
-            if p2.is_file():
-                return p2.resolve()
-    return None
+    return resolve_bgm_file_light(raw_ref, proj_dir=proj_dir)
 
 
 def bgm_cache_fingerprint(bgm_cfg, proj_dir: Path | None) -> dict | None:
@@ -180,7 +154,15 @@ def bgm_cache_fingerprint(bgm_cfg, proj_dir: Path | None) -> dict | None:
     cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (dict(bgm_cfg) if isinstance(bgm_cfg, dict) else None)
     if not cfg or cfg.get("enabled") is False:
         return None
-    resolved = resolve_bgm_file(str(cfg.get("file") or ""), proj_dir=proj_dir)
+    raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
+    if not raw_file or raw_file.lower() in ("none", "off", "false", "mute", "silent"):
+        return None
+    cfg["file"] = raw_file
+    cfg["gain_db"] = clamp_bgm_gain_db(cfg.get("gain_db"))
+    cfg["duck_db"] = clamp_bgm_duck_db(cfg.get("duck_db"))
+    if "mute_scenes" in cfg and isinstance(cfg.get("mute_scenes"), list):
+        cfg["mute_scenes"] = [str(x) for x in cfg["mute_scenes"] if str(x or "").strip()]
+    resolved = resolve_bgm_file(raw_file, proj_dir=proj_dir)
     if resolved and resolved.is_file():
         st = resolved.stat()
         cfg["_resolved"] = f"{resolved}|{st.st_size}|{st.st_mtime_ns}"
@@ -251,9 +233,15 @@ def render_ducked_bgm_track(
     cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (bgm_cfg if isinstance(bgm_cfg, dict) else None)
     if not cfg or cfg.get("enabled") is False:
         return None
-    bgm_file = resolve_bgm_file(str(cfg.get("file") or ""), proj_dir=proj_dir)
+    raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
+    if not raw_file or raw_file.lower() in ("none", "off", "false", "mute", "silent"):
+        return None
+    banned_reason = find_banned_bgm_reason(cfg)
+    if banned_reason:
+        raise ValueError(f"[Banned BGM] {banned_reason}")
+    bgm_file = resolve_bgm_file(raw_file, proj_dir=proj_dir)
     if bgm_file is None:
-        print(f"[BGM Warn] BGM file not found ({cfg.get('file')!r}); continuing without music bed.")
+        print(f"[BGM Warn] BGM file not found ({raw_file!r}); continuing without music bed.")
         return None
 
     n_len = len(voice_mono)
@@ -450,6 +438,67 @@ def build_chapter_fx_hash_payload(
             for s_out, s_in in zip(scenes_payload, scenes_in)
         ],
     }
+
+
+def master_or_load_voice_stem(
+    *,
+    dry_arr: np.ndarray,
+    ch_hash_payload: dict,
+    ch_idx: int,
+    cache_dir: Path,
+    sr: int,
+    fps: int,
+    podcast_master_af: str,
+    pad_fn,
+) -> np.ndarray:
+    """Master dry chapter narration via PODCAST_MASTER_AF once and cache it independently of BGM/SFX changes."""
+    import json
+    import soundfile as sf
+
+    voice_only_scenes = [
+        {k: v for k, v in sc.items() if k not in ("sfx", "sfx_resolved")}
+        for sc in (ch_hash_payload.get("scenes") or [])
+    ]
+    voice_only_payload = {
+        k: v
+        for k, v in ch_hash_payload.items()
+        if k not in ("bgm", "bgm_offset_sec", "ambient_bed", "sfx_gain_db", "scenes")
+    }
+    voice_only_payload["scenes"] = voice_only_scenes
+    voice_hash = sha256_str(json.dumps(voice_only_payload, ensure_ascii=False, sort_keys=True))
+    voice_master_p = cache_dir / f"voice_master_{ch_idx + 1:02d}_{voice_hash}.wav"
+    if voice_master_p.is_file() and voice_master_p.stat().st_size > 0:
+        try:
+            cached_norm, _ = sf.read(str(voice_master_p), dtype="float32")
+            return pad_fn(cached_norm, sr=sr, fps=fps)
+        except Exception:
+            voice_master_p.unlink(missing_ok=True)
+
+    tmp_dry = cache_dir / f"tmp_dry_{ch_idx}_{os.getpid()}.wav"
+    tmp_norm = cache_dir / f"tmp_norm_{ch_idx}_{os.getpid()}.wav"
+    try:
+        sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
+        subprocess.run(
+            [
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(tmp_dry), "-af", podcast_master_af,
+                "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm),
+            ],
+            check=True,
+        )
+        norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
+    finally:
+        tmp_dry.unlink(missing_ok=True)
+        tmp_norm.unlink(missing_ok=True)
+
+    norm_v = pad_fn(norm_v, sr=sr, fps=fps)
+    tmp_vm = cache_dir / f".voice_master_{ch_idx + 1:02d}_{voice_hash}.{os.getpid()}.tmp.wav"
+    try:
+        sf.write(str(tmp_vm), norm_v, sr, subtype="PCM_16")
+        tmp_vm.replace(voice_master_p)
+    except OSError:
+        tmp_vm.unlink(missing_ok=True)
+    return norm_v
 
 
 def build_preview_master_audio(

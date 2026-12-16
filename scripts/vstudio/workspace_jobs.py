@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .bgm_library import clamp_bgm_duck_db, clamp_bgm_gain_db
 from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable
 from .mlx_audio_daemon import get_mlx_audio_daemon_status
 from .voice_registry import get_tts_server_status
@@ -116,8 +117,31 @@ def build_job_command(
 
     if payload.get("noQaSheet") is True:
         cmd.append("--no-qa-sheet")
-    if payload.get("noBgm") is True or payload.get("bgm") is False:
+
+    raw_bgm = payload.get("bgm")
+    no_bgm_flag = bool(payload.get("noBgm") is True)
+    has_custom_bgm = (
+        isinstance(raw_bgm, str)
+        and bool(raw_bgm.strip())
+        and raw_bgm.strip().lower() not in {"none", "off", "false", "auto", "default", "project"}
+    )
+    if no_bgm_flag and has_custom_bgm:
+        raise ValueError("Choose either custom 'bgm' or 'noBgm', not both.")
+    if (
+        no_bgm_flag
+        or raw_bgm is False
+        or (isinstance(raw_bgm, str) and raw_bgm.strip().lower() in {"none", "off", "false"})
+    ):
         cmd.append("--no-bgm")
+    else:
+        if has_custom_bgm:
+            assert isinstance(raw_bgm, str)
+            cmd.extend(["--bgm", raw_bgm.strip()])
+        if payload.get("bgmGainDb") is not None:
+            cmd.extend(["--bgm-gain-db", str(clamp_bgm_gain_db(payload.get("bgmGainDb")))])
+        if payload.get("bgmDuckDb") is not None:
+            cmd.extend(["--bgm-duck-db", str(clamp_bgm_duck_db(payload.get("bgmDuckDb")))])
+
     if payload.get("forceRender") is True:
         cmd.append("--force-render")
     if payload.get("noSceneCache") is True and kind.startswith("export-"):

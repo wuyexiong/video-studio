@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from .bgm_library import handle_bgm_http_get, handle_bgm_http_post
 from .config import RUNTIME_DIR, SKILL_ROOT
 from .hyperframes_manager import build_hyperframes_status, handle_hyperframes_post
 from .linter import lint_project
@@ -51,23 +52,8 @@ from .workspace_jobs import JobManager, JobRecord, WorkspaceState, build_job_com
 
 _MAX_API_BODY_BYTES = 20 * 1024 * 1024
 _PROJECT_STATIC_ALLOWED_EXTS = {
-    ".html",
-    ".htm",
-    ".css",
-    ".js",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".svg",
-    ".gif",
-    ".ico",
-    ".woff2",
-    ".woff",
-    ".mp4",
-    ".webm",
-    ".md",
-    ".txt",
+    ".html", ".htm", ".css", ".js", ".png", ".jpg", ".jpeg", ".webp",
+    ".svg", ".gif", ".ico", ".woff2", ".woff", ".mp4", ".webm", ".md", ".txt",
 }
 
 
@@ -363,6 +349,14 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             return
 
         ctx = self.state.active_fast_paths()
+        if handle_bgm_http_get(
+            self, req_path, qs,
+            active_proj_dir=ctx["projDir"] if ctx else None,
+            active_proj_file=ctx["projFile"] if ctx else None,
+            is_allowed_project_dir_fn=self.state.is_known_project_dir,
+            head_only=head_only,
+        ):
+            return
 
         if req_path == "/api/version":
             if not ctx:
@@ -630,6 +624,13 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             return
 
         ctx = self.state.active_fast_paths()
+        if handle_bgm_http_post(
+            self, req_path, payload,
+            active_proj_dir=ctx["projDir"] if ctx else None,
+            active_proj_file=ctx["projFile"] if ctx else None,
+            active_out_dir=ctx["outDir"] if ctx else None,
+        ):
+            return
         if not ctx:
             self._send_json({"ok": False, "error": "No active project open"}, status=HTTPStatus.BAD_REQUEST)
             return

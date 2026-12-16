@@ -457,14 +457,17 @@ def _apply_single_op(proj: dict[str, Any], op: dict[str, Any]) -> tuple[str, str
 
     if kind == "update_project_meta":
         changed = []
-        for field in ("title", "show_subtitles", "show_waveform", "subtitle_font_size", "waveform_style", "avatar"):
+        tier = "instant"
+        for field in ("title", "show_subtitles", "show_waveform", "subtitle_font_size", "waveform_style", "avatar", "bgm"):
             if field in op:
                 if op[field] is None:
                     proj.pop(field, None)
                 else:
                     proj[field] = op[field]
                 changed.append(field)
-        return "instant", f"更新工程设置({', '.join(changed)})"
+                if field == "bgm":
+                    tier = "restitch"
+        return tier, f"更新工程设置({', '.join(changed)})"
 
     if kind == "reorder_scenes":
         ch_idx = int(op.get("chapterIndex"))

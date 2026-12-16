@@ -276,16 +276,18 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('dialog:pickAsset', async (_ev, kind: 'image' | 'video' | 'any') => {
+  ipcMain.handle('dialog:pickAsset', async (_ev, kind: 'image' | 'video' | 'audio' | 'any') => {
     const win = mainWindow || BrowserWindow.getFocusedWindow();
     const filters =
       kind === 'image'
         ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'] }]
         : kind === 'video'
         ? [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm'] }]
-        : [{ name: 'Media Assets', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'mp4', 'mov', 'webm', 'wav', 'm4a', 'mp3'] }];
+        : kind === 'audio'
+        ? [{ name: 'Audio Tracks', extensions: ['mp3', 'wav', 'm4a', 'ogg', 'flac'] }]
+        : [{ name: 'Media Assets', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'mp4', 'mov', 'webm', 'wav', 'm4a', 'mp3', 'ogg', 'flac'] }];
     const opts: Electron.OpenDialogOptions = {
-      title: '选择要导入工程的本地素材',
+      title: kind === 'audio' ? '选择要导入曲库的本地无版权音乐' : '选择要导入工程的本地素材',
       properties: ['openFile'],
       filters,
     };
@@ -298,6 +300,22 @@ function registerIpcHandlers(): void {
     if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return;
     if (fs.existsSync(targetPath)) {
       shell.showItemInFolder(targetPath);
+    }
+  });
+
+  ipcMain.handle('shell:openSharedBgmDir', async (): Promise<{ dir: string; error: string }> => {
+    const rawEnv = (process.env.VSTUDIO_BGM_DIR || '').trim();
+    const targetDir = rawEnv
+      ? rawEnv.startsWith('~/')
+        ? path.join(os.homedir(), rawEnv.slice(2))
+        : path.resolve(rawEnv)
+      : path.join(os.homedir(), 'Movies', 'videoStudio', '_shared_audio', 'bgm');
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+      const err = await shell.openPath(targetDir);
+      return { dir: targetDir, error: err || '' };
+    } catch (e) {
+      return { dir: targetDir, error: e instanceof Error ? e.message : String(e) };
     }
   });
 

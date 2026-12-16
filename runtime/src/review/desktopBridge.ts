@@ -297,14 +297,76 @@ export interface PatchResponse {
   source?: RawProjectJson;
 }
 
+export interface BgmTrackItem {
+  id: string;
+  name: string;
+  fileName: string;
+  file: string;
+  scope: 'shared' | 'project';
+  durationSec: number;
+  sizeBytes: number;
+  streamUrl: string;
+  note: string;
+  license?: string;
+  source?: string;
+}
+
+export interface BgmNormalizedConfig {
+  enabled: boolean;
+  file: string;
+  gain_db: number;
+  duck_db: number;
+  mute_scenes: string[];
+  fade_in_sec: number;
+  fade_out_sec: number;
+  resolvedPath: string;
+  resolvedName: string;
+  exists: boolean;
+}
+
+export interface BgmSceneOption {
+  id: string;
+  chapterIndex: number;
+  primitive: string;
+  label: string;
+}
+
+export interface BgmLibraryResponse {
+  ok: boolean;
+  sharedDir: string;
+  sharedDirExists: boolean;
+  projectBgmDir: string;
+  currentBgm: BgmNormalizedConfig;
+  scenes: BgmSceneOption[];
+  tracks: BgmTrackItem[];
+}
+
+export interface SaveProjectBgmResponse {
+  ok: boolean;
+  bgm: BgmNormalizedConfig;
+  rawBgm: Record<string, any>;
+  sourceHash: string;
+  lintWarnings: string[];
+  history?: EditHistoryStatus;
+  remixed?: boolean;
+  needsTtsRebuild?: boolean;
+  mode?: string;
+  bundleVersion?: string;
+  masterAudioFile?: string;
+  chapterAudioFiles?: string[];
+  elapsedMs?: number;
+  message?: string;
+}
+
 export interface VStudioDesktopAPI {
   isDesktop: boolean;
   platform: string;
   openProjectDialog: () => Promise<string | null>;
   consumePendingOpen?: () => Promise<{ targetPath: string; editionId?: string } | null>;
-  pickAssetDialog: (kind?: 'image' | 'video' | 'any') => Promise<string | null>;
+  pickAssetDialog: (kind?: 'image' | 'video' | 'audio' | 'any') => Promise<string | null>;
   revealInFinder: (targetPath: string) => Promise<void>;
   openPath: (targetPath: string) => Promise<string | void>;
+  openSharedBgmDir?: () => Promise<{ dir: string; error: string }>;
   notify: (title: string, body: string, revealPath?: string) => Promise<void>;
   getPathForFile?: (file: File) => string;
   onMenuAction: (cb: (action: string, payload?: any) => void) => () => void;
@@ -462,12 +524,48 @@ export const workspaceApi = {
       body: JSON.stringify({ fileName, base64Data, sceneId, field }),
     }),
 
+  getBgmLibrary: (projectDir?: string) =>
+    apiJson<BgmLibraryResponse>(
+      projectDir ? `/api/bgm/library?project=${encodeURIComponent(projectDir)}` : '/api/bgm/library'
+    ),
+  ensureSharedBgmDir: () =>
+    apiJson<{ ok: boolean; sharedDir: string }>('/api/bgm/ensure-dir', {
+      method: 'POST',
+      body: '{}',
+    }),
+  importBgmPath: (sourcePath: string, scope: 'shared' | 'project' = 'shared') =>
+    apiJson<{ ok: boolean; imported: BgmTrackItem } & BgmLibraryResponse>('/api/bgm/import', {
+      method: 'POST',
+      body: JSON.stringify({ sourcePath, scope }),
+    }),
+  importBgmBase64: (fileName: string, base64Data: string, scope: 'shared' | 'project' = 'shared') =>
+    apiJson<{ ok: boolean; imported: BgmTrackItem } & BgmLibraryResponse>('/api/bgm/import', {
+      method: 'POST',
+      body: JSON.stringify({ fileName, base64Data, scope }),
+    }),
+  saveProjectBgm: (payload: {
+    enabled: boolean;
+    file: string;
+    gain_db: number;
+    duck_db: number;
+    mute_scenes: string[];
+    remixPreview?: boolean;
+  }) =>
+    apiJson<SaveProjectBgmResponse>('/api/project/bgm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),
   startJob: (payload: {
     kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-1080p60' | 'export-4k30' | 'export-4k60' | 'export-srt';
     subtitles?: boolean;
     avatar?: 'default' | 'none' | 'auto' | string;
     noAvatar?: boolean;
+    bgm?: boolean | string;
+    noBgm?: boolean;
+    bgmGainDb?: number;
+    bgmDuckDb?: number;
     crf?: number;
     x264Preset?: 'ultrafast' | 'superfast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow';
     resolution?: '1080p' | '4k';

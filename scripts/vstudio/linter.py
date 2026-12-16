@@ -5,8 +5,9 @@ import pickle
 import re
 from pathlib import Path
 
-from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT, find_banned_sfx_reason
-from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config
+from .bgm_library import MAX_BGM_DUCK_DB, MAX_BGM_GAIN_DB, MIN_BGM_DUCK_DB, MIN_BGM_GAIN_DB, resolve_bgm_file_light
+from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT, find_banned_bgm_reason, find_banned_sfx_reason
+from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, is_chinese_video_project, resolve_avatar_config
 from .schema_validator import PRIMITIVE_ALLOWED_KEYS, validate_scene_data_schema
 from .voice_registry import load_voice_registry, resolve_voice_entry
 from .text_norm import _HOT_WHOLE_WORDS, _LETTER_ACRONYMS, _PRESERVE_EXACT_CASE, count_cjk, count_units, normalize_project_clauses, normalize_tts_text
@@ -580,9 +581,49 @@ def lint_project(
     top_sfx_err = find_banned_sfx_reason(proj.get("sfx"))
     if top_sfx_err:
         banned_sfx_errors.append(f"[Banned SFX] Project sfx={proj.get('sfx')!r}: {top_sfx_err}")
+    if proj.get("ambient_bed") is True:
+        banned_sfx_errors.append(
+            "[Banned Ambient Bed] Project sets ambient_bed=true (synthetic hum/drone). "
+            "Keep ambient_bed=false and use clean documentary BGM tracks via 'bgm' instead."
+        )
+    raw_bgm = proj.get("bgm")
+    bgm_ban_err = find_banned_bgm_reason(raw_bgm)
+    if bgm_ban_err:
+        banned_sfx_errors.append(f"[Banned BGM] Project bgm={raw_bgm!r}: {bgm_ban_err}")
+    elif raw_bgm and not isinstance(raw_bgm, bool):
+        bgm_dict = {"file": raw_bgm} if isinstance(raw_bgm, str) else (raw_bgm if isinstance(raw_bgm, dict) else None)
+        if bgm_dict and bgm_dict.get("enabled") is not False:
+            bgm_ref = str(bgm_dict.get("file") or bgm_dict.get("name") or "").strip()
+            if bgm_ref and bgm_ref.lower() not in ("none", "off", "false", "mute", "silent"):
+                if resolve_bgm_file_light(bgm_ref, proj_dir=proj_dir) is None:
+                    warnings.append(
+                        f"[BGM Missing] bgm.enabled is true but file {bgm_ref!r} was not found in project assets/bgm "
+                        f"or shared BGM library; runtime will degrade gracefully to pure voiceover."
+                    )
+            elif not bgm_ref:
+                warnings.append(
+                    "[BGM Missing] bgm.enabled is true but bgm.file is empty; runtime will degrade gracefully to pure voiceover."
+                )
+            for gk, lo_b, hi_b in (("gain_db", MIN_BGM_GAIN_DB, MAX_BGM_GAIN_DB), ("duck_db", MIN_BGM_DUCK_DB, MAX_BGM_DUCK_DB)):
+                gval = bgm_dict.get(gk)
+                if gval is not None and not isinstance(gval, bool):
+                    try:
+                        gf = float(gval)
+                        if gf < lo_b or gf > hi_b:
+                            warnings.append(f"[BGM Range] bgm.{gk}={gval} is outside {lo_b}..{hi_b} dB and will be clamped.")
+                    except (TypeError, ValueError):
+                        warnings.append(f"[BGM Range] bgm.{gk}={gval!r} is not a valid number and will use default.")
 
     avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=avatar_override)
     available_avatar_moods = set(avatar_cfg["availableMoods"]) if avatar_cfg else set()
+    if avatar_cfg is None and not avatar_override and is_chinese_video_project(proj):
+        raw_av = proj.get("avatar")
+        if raw_av is False or (isinstance(raw_av, str) and raw_av.strip().lower() in {"none", "off", "false", "0", ""}) or (isinstance(raw_av, dict) and raw_av.get("enabled") is False):
+            warnings.append(
+                f"[ZH Avatar Disabled] Chinese project explicitly sets avatar={raw_av!r}, hiding Little Bear IP. "
+                "Set \"avatar\": \"default\" (or omit \"avatar\") unless the user explicitly asked to disable it — "
+                "never copy \"avatar\": false from video_project_en.json."
+            )
 
     reg = load_voice_registry()
     top_voice = voice_override or proj.get("default_voice") or proj.get("voice")

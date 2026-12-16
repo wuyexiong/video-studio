@@ -37,6 +37,8 @@ import {
 import { DESKTOP_EXTRA_STYLES } from './desktopStyles';
 import { ProjectHub } from './ProjectHub';
 import { MicroEditPanel } from './MicroEditPanel';
+import { BgmStudioPanel } from './BgmStudioPanel';
+import { workspaceApi, type SaveProjectBgmResponse } from './desktopBridge';
 import {
   ClearNotesModal,
   ExportModal,
@@ -112,6 +114,8 @@ export const ReviewApp: React.FC = () => {
 
   // Modals & dedicated sub-pages
   const [showTimelineStudio, setShowTimelineStudio] = useState<boolean>(false);
+  const [showBgmPanel, setShowBgmPanel] = useState<boolean>(false);
+  const [bgmEnabledHint, setBgmEnabledHint] = useState<boolean | null>(null);
   const [showClearNotesModal, setShowClearNotesModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
 
@@ -263,6 +267,7 @@ export const ReviewApp: React.FC = () => {
     setViewMode('full');
     setLoopMode('off');
     setLoopTarget(null);
+    setBgmEnabledHint(null);
   }, []);
 
   const {
@@ -773,7 +778,47 @@ export const ReviewApp: React.FC = () => {
     selectReviewSubMode(next, true);
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
-  const anyModalOpen = showExportModal || showClearNotesModal || showShortcutsModal || showJobsDrawer;
+  const anyModalOpen = showExportModal || showBgmPanel || showClearNotesModal || showShortcutsModal || showJobsDrawer;
+
+  const derivedBgmEnabled = useMemo(() => {
+    if (bgmEnabledHint !== null) return bgmEnabledHint;
+    const raw = editorState?.source?.bgm;
+    if (typeof raw === 'string') return Boolean(raw.trim() && !['none', 'off', 'false'].includes(raw.trim().toLowerCase()));
+    if (raw && typeof raw === 'object') {
+      const rec = raw as Record<string, unknown>;
+      return rec.enabled !== false && Boolean(String(rec.file || rec.name || '').trim());
+    }
+    return false;
+  }, [bgmEnabledHint, editorState?.source?.bgm]);
+
+  useEffect(() => {
+    if (wsMode || !bundle?.slug) return;
+    workspaceApi.getBgmLibrary().then((r) => {
+      if (r.ok) setBgmEnabledHint(Boolean(r.currentBgm?.enabled));
+    }).catch(() => {});
+  }, [wsMode, bundle?.slug]);
+
+  const handleBgmSaved = useCallback(async (res: SaveProjectBgmResponse) => {
+    setBgmEnabledHint(Boolean(res.bgm?.enabled));
+    const savedFrame = playerRef.current?.getCurrentFrame() ?? currentFrame;
+    const wasPlaying = playerRef.current?.isPlaying() ?? false;
+    if (res.remixed || (res.bundleVersion && res.bundleVersion !== bundleVersionRef.current)) {
+      await fetchBundle(true, true);
+      window.setTimeout(() => {
+        const p = playerRef.current;
+        if (p) {
+          p.seekTo(savedFrame);
+          if (wasPlaying) p.play();
+        }
+      }, 20);
+    }
+    if (wsMode) void fetchEditorSource();
+    showToast(
+      res.remixed
+        ? `BGM 混音已热刷新 (${((res.elapsedMs || 0) / 1000).toFixed(1)}s)`
+        : res.message || 'BGM 配置已保存至工程 JSON'
+    );
+  }, [currentFrame, fetchBundle, fetchEditorSource, showToast, wsMode]);
 
   const exitTimelineWithSync = useCallback(
     (nextView: ViewMode = 'full') => {
@@ -1343,33 +1388,19 @@ export const ReviewApp: React.FC = () => {
       ) : (
       <div className="rv-shell">
         <ReviewTopbar
-          wsMode={wsMode}
-          projectTitle={bundle.projectTitle || ''}
-          slug={bundle.slug || ''}
-          totalDurationSec={fullIndex.totalDurationSec}
-          activeProject={activeProject}
-          activeEdition={activeEdition}
-          viewMode={viewMode}
-          changedSceneCount={changedSceneCount}
-          previewHud={previewHud}
-          effectiveReviewSubMode={effectiveReviewSubMode}
-          hasReviewText={hasReviewText}
-          exportSubtitlesEnabled={exportSubtitlesEnabled}
-          approvedCount={approvedCount}
-          totalScenes={fullIndex.scenes.length}
-          flaggedSceneCount={flaggedSceneCount}
-          runningJobsCount={runningJobsCount}
-          onOpenHub={handleOpenHub}
-          onOpenTimelineStudio={handleOpenTimelineStudio}
-          onSwitchEdition={handleSwitchEdition}
-          onSelectViewMode={handleSelectViewMode}
-          onToggleHud={handleToggleHud}
-          onSelectSubMode={handleSelectSubMode}
-          onOpenProjectDir={handleOpenProjectDir}
-          onOpenPublishGuide={handleOpenPublishGuide}
-          onToggleJobs={handleToggleJobs}
-          onOpenShortcuts={handleOpenShortcuts}
-          onOpenExport={handleOpenExport}
+          wsMode={wsMode} projectTitle={bundle.projectTitle || ''} slug={bundle.slug || ''}
+          totalDurationSec={fullIndex.totalDurationSec} activeProject={activeProject} activeEdition={activeEdition}
+          viewMode={viewMode} changedSceneCount={changedSceneCount} previewHud={previewHud}
+          bgmEnabled={derivedBgmEnabled} bgmPanelOpen={showBgmPanel}
+          effectiveReviewSubMode={effectiveReviewSubMode} hasReviewText={hasReviewText}
+          exportSubtitlesEnabled={exportSubtitlesEnabled} approvedCount={approvedCount}
+          totalScenes={fullIndex.scenes.length} flaggedSceneCount={flaggedSceneCount}
+          runningJobsCount={runningJobsCount} onOpenHub={handleOpenHub}
+          onOpenTimelineStudio={handleOpenTimelineStudio} onSwitchEdition={handleSwitchEdition}
+          onSelectViewMode={handleSelectViewMode} onToggleHud={handleToggleHud}
+          onToggleBgmPanel={() => setShowBgmPanel((v) => !v)} onSelectSubMode={handleSelectSubMode}
+          onOpenProjectDir={handleOpenProjectDir} onOpenPublishGuide={handleOpenPublishGuide}
+          onToggleJobs={handleToggleJobs} onOpenShortcuts={handleOpenShortcuts} onOpenExport={handleOpenExport}
         />
 
         {/* Main Resizable Split Workspace */}
@@ -1422,51 +1453,26 @@ export const ReviewApp: React.FC = () => {
                 </div>
 
                 <ReviewTransportBar
-                  isPlaying={isPlaying}
-                  isMuted={isMuted}
-                  playbackRate={playbackRate}
-                  loopMode={loopMode}
-                  globalSec={activeLocation.globalSec}
-                  totalDurationSec={fullIndex.totalDurationSec}
-                  fps={fullIndex.fps}
-                  activeScene={activeScene}
-                  activeClause={activeClause}
-                  isCurrentSceneApproved={isCurrentSceneApproved}
-                  onJumpAdjacentScene={jumpAdjacentScene}
-                  onStepPlayhead={stepPlayhead}
-                  onTogglePlay={() => playerRef.current?.toggle()}
-                  onSelectRate={setPlaybackRate}
-                  onToggleMute={() => setIsMuted((v) => !v)}
-                  onFullscreen={handleFullscreen}
-                  onCycleLoopMode={cycleLoopMode}
-                  onToggleSceneApproval={toggleSceneApproval}
-                  onCopyToClipboard={(text) => copyToClipboard(text)}
-                  onMarkCurrentClause={markCurrentPlayheadClause}
+                  isPlaying={isPlaying} isMuted={isMuted} playbackRate={playbackRate} loopMode={loopMode}
+                  globalSec={activeLocation.globalSec} totalDurationSec={fullIndex.totalDurationSec} fps={fullIndex.fps}
+                  activeScene={activeScene} activeClause={activeClause} isCurrentSceneApproved={isCurrentSceneApproved}
+                  onJumpAdjacentScene={jumpAdjacentScene} onStepPlayhead={stepPlayhead}
+                  onTogglePlay={() => playerRef.current?.toggle()} onSelectRate={setPlaybackRate}
+                  onToggleMute={() => setIsMuted((v) => !v)} onFullscreen={handleFullscreen}
+                  onCycleLoopMode={cycleLoopMode} onToggleSceneApproval={toggleSceneApproval}
+                  onCopyToClipboard={(text) => copyToClipboard(text)} onMarkCurrentClause={markCurrentPlayheadClause}
                 />
 
                 <LowerTimelineDeck
-                  chapters={fullIndex.chapters}
-                  scenes={fullIndex.scenes}
-                  totalFrames={fullIndex.totalFrames}
-                  effectiveFullFrame={effectiveFullFrame}
-                  playheadPct={playheadPct}
-                  waveformSamples={waveformSamples}
-                  sceneBoundaryFrames={sceneBoundaryFrames}
-                  sceneBands={waveformSceneBands}
-                  noteMarkers={waveformNoteMarkers}
-                  resolveHoverInfo={resolveWaveformHoverInfo}
-                  effectiveLoopRange={effectiveLoopRange}
-                  activeChapterIndex={activeLocation.chapter?.chapterIndex}
-                  activeScene={activeScene}
-                  lowerDeckTab={lowerDeckTab}
-                  deckScrollRef={deckScrollRef}
-                  sceneHasNoteMap={sceneHasNoteMap}
-                  approvedScenes={approvedScenes}
-                  notes={notes}
-                  activeRawSceneData={activeRawSceneData}
-                  onSelectDeckTab={setLowerDeckTab}
-                  onSeekFullAndPlay={seekFullAndPlay}
-                  onToggleSceneApproval={toggleSceneApproval}
+                  chapters={fullIndex.chapters} scenes={fullIndex.scenes} totalFrames={fullIndex.totalFrames}
+                  effectiveFullFrame={effectiveFullFrame} playheadPct={playheadPct} waveformSamples={waveformSamples}
+                  sceneBoundaryFrames={sceneBoundaryFrames} sceneBands={waveformSceneBands}
+                  noteMarkers={waveformNoteMarkers} resolveHoverInfo={resolveWaveformHoverInfo}
+                  effectiveLoopRange={effectiveLoopRange} activeChapterIndex={activeLocation.chapter?.chapterIndex}
+                  activeScene={activeScene} lowerDeckTab={lowerDeckTab} deckScrollRef={deckScrollRef}
+                  sceneHasNoteMap={sceneHasNoteMap} approvedScenes={approvedScenes} notes={notes}
+                  activeRawSceneData={activeRawSceneData} onSelectDeckTab={setLowerDeckTab}
+                  onSeekFullAndPlay={seekFullAndPlay} onToggleSceneApproval={toggleSceneApproval}
                   onCopyToClipboard={(text) => copyToClipboard(text)}
                 />
               </>
@@ -1584,6 +1590,17 @@ export const ReviewApp: React.FC = () => {
         </div>
       </div>
       )}
+
+      <BgmStudioPanel
+        isOpen={showBgmPanel}
+        isDryPreview={bundle.mode === 'dry-preview'}
+        mainPlayerIsPlaying={isPlaying}
+        onClose={() => setShowBgmPanel(false)}
+        onPauseMainPlayer={() => playerRef.current?.pause()}
+        onBgmSaved={handleBgmSaved}
+        onBgmStatusChange={(en) => setBgmEnabledHint(en)}
+        onToast={showToast}
+      />
 
       {wsMode && showExportModal && activeEdition && (
         <ExportModal

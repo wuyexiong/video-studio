@@ -694,6 +694,28 @@ def find_banned_sfx_reason(raw_sfx) -> str | None:
     return None
 
 
+def find_banned_bgm_reason(raw_bgm) -> str | None:
+    """Return an error reason if raw_bgm references a banned harsh/glitch/static/white-noise/buzzer file, else None."""
+    for candidate in _extract_sfx_cue_names(raw_bgm):
+        p = Path(candidate)
+        base_name = p.name
+        stem = p.stem if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac") else base_name
+        norm_base = re.sub(r"[^a-z0-9._-]+", "-", base_name.lower()).strip("-")
+        norm_stem = re.sub(r"[^a-z0-9._-]+", "-", stem.lower()).strip("-")
+        if (
+            norm_base in BANNED_SFX_EXACT
+            or norm_stem in BANNED_SFX_EXACT
+            or BANNED_SFX_RE.search(base_name)
+            or BANNED_SFX_RE.search(stem)
+        ):
+            return (
+                f"Banned harsh/static/buzzer BGM filename {candidate!r}. "
+                f"Glitch/static/white-noise/buzzer audio beds violate video-audio-hygiene; "
+                f"use clean documentary background music instead."
+            )
+    return None
+
+
 NUMBER_CHARS = set(
     "零一二三四五六七八九十百千万亿两点半负正百分之美元金块角分倍年月周天日时秒毫约超近多左右上下第号级版代人民币英镑欧元日元港币刀万亿千百十个位"
 )

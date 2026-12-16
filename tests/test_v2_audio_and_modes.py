@@ -620,6 +620,228 @@ class TestV2AudioAndModes(unittest.TestCase):
                 ],
             )
 
+    def test_bgm_cli_flags_mutual_exclusion_hygiene_and_summary(self) -> None:
+        from vstudio import bgm_library, exporter
+
+        parser = exporter.build_exporter_arg_parser()
+        parsed = parser.parse_args(
+            [
+                "--project", "demo.json",
+                "--out-dir", "video_output",
+                "--bgm", "mixkit_close_up_minimal.mp3",
+                "--bgm-gain-db", "-25.5",
+                "--bgm-duck-db", "-8.5",
+            ]
+        )
+        self.assertEqual(parsed.bgm, "mixkit_close_up_minimal.mp3")
+        self.assertFalse(parsed.no_bgm)
+        self.assertEqual(parsed.bgm_gain_db, -25.5)
+        self.assertEqual(parsed.bgm_duck_db, -8.5)
+
+        # Mutual exclusion: --bgm and --no-bgm together must raise ValueError
+        proj = {"bgm": {"enabled": True, "file": "orig.mp3", "mute_scenes": ["ch1_s1"]}}
+        with self.assertRaises(ValueError) as ctx_mutex:
+            bgm_library.apply_cli_bgm_overrides(proj, bgm="other.mp3", no_bgm=True)
+        self.assertIn("--bgm", str(ctx_mutex.exception))
+        self.assertIn("--no-bgm", str(ctx_mutex.exception))
+
+        # --no-bgm clears bgm in-memory
+        p_off = copy.deepcopy(proj)
+        bgm_library.apply_cli_bgm_overrides(p_off, no_bgm=True)
+        self.assertIsNone(p_off["bgm"])
+
+        # --bgm + clamped --bgm-gain-db (-48..-12) + clamped --bgm-duck-db (-24..0) preserves mute_scenes
+        p_ovr = copy.deepcopy(proj)
+        bgm_library.apply_cli_bgm_overrides(
+            p_ovr, bgm="new_track.flac", bgm_gain_db=-2.0, bgm_duck_db=-40.0
+        )
+        self.assertEqual(p_ovr["bgm"]["file"], "new_track.flac")
+        self.assertTrue(p_ovr["bgm"]["enabled"])
+        self.assertEqual(p_ovr["bgm"]["gain_db"], -12.0)
+        self.assertEqual(p_ovr["bgm"]["duck_db"], -24.0)
+        self.assertEqual(p_ovr["bgm"]["mute_scenes"], ["ch1_s1"])
+
+        # Audio hygiene: banned BGM filenames & ambient_bed=true are hard-blocked in lint_project & mixer
+        base_valid_proj = {
+            "slug": "bgm_lint_demo",
+            "title": "BGM Lint Demo",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "Ch 1",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "chapter_card",
+                            "clauses": [{"text": "Clean opening statement."}],
+                            "data": {"mode": "flash_stamp", "eyebrow": "CH 01", "headline": "Intro"},
+                        }
+                    ],
+                }
+            ],
+        }
+        for bad_bgm in ("glitch_beat.mp3", {"enabled": True, "file": "white-noise-bed.wav"}, {"file": "retro_buzzer.ogg"}):
+            p_bad = copy.deepcopy(base_valid_proj)
+            p_bad["bgm"] = bad_bgm
+            with self.assertRaises(ValueError) as ctx_ban:
+                bv.lint_project(p_bad)
+            self.assertIn("Banned BGM", str(ctx_ban.exception))
+            with self.assertRaises(ValueError):
+                audio_fx.render_ducked_bgm_track(
+                    voice_mono=np.zeros(4800, dtype=np.float32),
+                    bgm_cfg=bad_bgm,
+                    chapter_start_sec=0.0,
+                    scenes_payload=[],
+                    sr=48000,
+                )
+
+        p_amb = copy.deepcopy(base_valid_proj)
+        p_amb["ambient_bed"] = True
+        with self.assertRaises(ValueError) as ctx_amb:
+            bv.lint_project(p_amb)
+        self.assertIn("ambient_bed", str(ctx_amb.exception))
+
+        # Missing BGM file emits clear [BGM Missing] warning in lint_project & degrades to None at runtime
+        with tempfile.TemporaryDirectory() as td:
+            proj_dir = Path(td)
+            p_missing = copy.deepcopy(base_valid_proj)
+            p_missing["bgm"] = {"enabled": True, "file": "nonexistent_music_track_xyz.mp3", "gain_db": -28.0}
+            warns = bv.lint_project(copy.deepcopy(p_missing), proj_dir=proj_dir)
+            self.assertTrue(any("[BGM Missing]" in w for w in warns), f"Expected [BGM Missing] warn, got {warns}")
+            degraded = audio_fx.render_ducked_bgm_track(
+                voice_mono=np.ones(4800, dtype=np.float32) * 0.05,
+                bgm_cfg=p_missing["bgm"],
+                chapter_start_sec=0.0,
+                scenes_payload=[],
+                sr=48000,
+                proj_dir=proj_dir,
+            )
+            self.assertIsNone(degraded)
+            self.assertIsNone(bgm_library.format_active_bgm_summary(p_missing["bgm"], proj_dir=proj_dir))
+
+            # Existing clean BGM file resolves (.flac / .wav) and formats post-export summary
+            bgm_dir = proj_dir / "assets" / "bgm"
+            bgm_dir.mkdir(parents=True)
+            sr = 48000
+            tone = (0.2 * np.sin(2 * np.pi * 220.0 * (np.arange(sr, dtype=np.float32) / sr))).astype(np.float32)
+            sf.write(str(bgm_dir / "calm_doc_bed.wav"), tone, sr, subtype="PCM_16")
+            active_cfg = {"enabled": True, "file": "calm_doc_bed", "gain_db": -28.0, "duck_db": -7.0, "mute_scenes": ["ch1_s1"]}
+            summary = bgm_library.format_active_bgm_summary(active_cfg, proj_dir=proj_dir)
+            self.assertIsNotNone(summary)
+            assert summary is not None
+            self.assertIn("calm_doc_bed.wav", summary)
+            self.assertIn("-28.0 dB", summary)
+            self.assertIn("-7.0 dB", summary)
+            self.assertIn("ch1_s1", summary)
+
+    def test_bgm_switch_preserves_tts_clause_and_group_cache_zero_resynth(self) -> None:
+        from unittest import mock
+        from vstudio import chapter_builders as cb
+
+        sr = 48000
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "proj"
+            cache_dir = root / "out" / ".vstudio_cache"
+            bgm_dir = proj_dir / "assets" / "bgm"
+            bgm_dir.mkdir(parents=True)
+            cache_dir.mkdir(parents=True)
+
+            t_1s = np.arange(sr, dtype=np.float32) / sr
+            sf.write(str(bgm_dir / "bed_alpha.wav"), (0.25 * np.sin(2 * np.pi * 165.0 * t_1s)).astype(np.float32), sr, subtype="PCM_16")
+            sf.write(str(bgm_dir / "bed_beta.wav"), (0.25 * np.sin(2 * np.pi * 247.0 * t_1s)).astype(np.float32), sr, subtype="PCM_16")
+
+            # Pre-seed fake clause & group WAVs in cache_dir and track how many times TTS synth is invoked
+            clause_wav_a = cache_dir / "group_seeded_00.wav"
+            clause_wav_b = cache_dir / "group_seeded_01.wav"
+            v_samples = (0.18 * np.sin(2 * np.pi * 190.0 * t_1s)).astype(np.float32)
+            sf.write(str(clause_wav_a), v_samples, sr, subtype="PCM_16")
+            sf.write(str(clause_wav_b), v_samples, sr, subtype="PCM_16")
+            orig_group_mtime = clause_wav_a.stat().st_mtime_ns
+
+            synth_calls = {"group": 0, "single": 0}
+
+            def _fake_synth_group(grp_texts, preset, speed, c_dir, tts_rt, **kwargs):
+                # Ensure tts_rt is _CacheOnlyTTSRuntime on forbid_tts_synth=True and is NEVER called on cache hits!
+                synth_calls["group"] += 1
+                return [
+                    (clause_wav_a, 1.0, [{"text": "First", "start": 0.05, "end": 0.9}], "english", "en"),
+                    (clause_wav_b, 1.0, [{"text": "Second", "start": 0.05, "end": 0.9}], "english", "en"),
+                ]
+
+            def _forbid_single(*args, **kwargs):
+                synth_calls["single"] += 1
+                raise AssertionError("Single-clause fallback must not trigger")
+
+            base_proj = {
+                "slug": "bgm_cache_iso",
+                "title": "BGM Cache Isolation",
+                "default_preset": "en",
+                "default_voice": "english",
+                "fps": 30,
+                "speed_factor": 1.0,
+                "bgm": {"enabled": True, "file": "assets/bgm/bed_alpha.wav", "gain_db": -26.0, "duck_db": -7.0},
+                "chapters": [
+                    {
+                        "title": "Ch 1",
+                        "scenes": [
+                            {
+                                "id": "s1",
+                                "primitive": "chapter_card",
+                                "sfx": False,
+                                "clauses": [
+                                    {"display_text": "First clause.", "tts_text": "First clause."},
+                                    {"display_text": "Second clause.", "tts_text": "Second clause."},
+                                ],
+                                "data": {"mode": "flash_stamp", "eyebrow": "CH 01", "headline": "Hook"},
+                            }
+                        ],
+                    }
+                ],
+            }
+
+            fake_reg = {"default_voice": "english", "voices": {"english": {"gpt_weights": "g.ckpt", "sovits_weights": "s.pth"}}}
+            with (
+                mock.patch.object(cb, "load_voice_registry", return_value=fake_reg),
+                mock.patch.object(cb, "synth_and_align_group", side_effect=_fake_synth_group),
+                mock.patch.object(cb, "synth_and_align_clause", side_effect=_forbid_single),
+            ):
+                ch_alpha = cb.build_chapters_clone_mode(
+                    copy.deepcopy(base_proj), cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                wav_alpha = Path(ch_alpha[0]["audioAbsPath"])
+                self.assertTrue(wav_alpha.is_file())
+
+                # Switch BGM track & gain -> only chapter WAV hash changes; voice_master is reused; group WAV untouched!
+                proj_beta = copy.deepcopy(base_proj)
+                proj_beta["bgm"] = {"enabled": True, "file": "assets/bgm/bed_beta.wav", "gain_db": -22.0, "duck_db": -9.0}
+                ch_beta = cb.build_chapters_clone_mode(
+                    proj_beta, cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                wav_beta = Path(ch_beta[0]["audioAbsPath"])
+                self.assertNotEqual(wav_alpha.name, wav_beta.name)
+
+                # Disable BGM -> produces distinct voice-only chapter WAV; group WAV untouched
+                proj_off = copy.deepcopy(base_proj)
+                proj_off["bgm"] = {"enabled": False, "file": "assets/bgm/bed_beta.wav"}
+                ch_off = cb.build_chapters_clone_mode(
+                    proj_off, cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                wav_off = Path(ch_off[0]["audioAbsPath"])
+                self.assertNotEqual(wav_off.name, wav_alpha.name)
+                self.assertNotEqual(wav_off.name, wav_beta.name)
+
+                # Switch back to bed_alpha -> exact chapter WAV cache hit!
+                ch_alpha_again = cb.build_chapters_clone_mode(
+                    copy.deepcopy(base_proj), cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                self.assertEqual(Path(ch_alpha_again[0]["audioAbsPath"]).name, wav_alpha.name)
+
+            # Verify group WAV was never rewritten/polluted and single voice_master stem was shared across all 4 builds
+            self.assertEqual(clause_wav_a.stat().st_mtime_ns, orig_group_mtime)
+            voice_masters = list(cache_dir.glob("voice_master_01_*.wav"))
+            self.assertEqual(len(voice_masters), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

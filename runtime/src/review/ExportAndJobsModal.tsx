@@ -3,6 +3,7 @@ import {
   formatBytes,
   getDesktopBridge,
   workspaceApi,
+  type BgmTrackItem,
   type EditionSummary,
   type HyperframesStatusResponse,
   type JobInfo,
@@ -43,6 +44,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
   const [preset, setPreset] = useState<ExportPreset>('export-4k60');
   const [subtitlesOpt, setSubtitlesOpt] = useState<'default' | 'on' | 'off'>('default');
   const [avatarOpt, setAvatarOpt] = useState<'default' | 'on' | 'off'>('default');
+  const [bgmOpt, setBgmOpt] = useState<'default' | 'off' | 'custom'>('default');
+  const [bgmTracks, setBgmTracks] = useState<BgmTrackItem[]>([]);
+  const [customBgmFile, setCustomBgmFile] = useState<string>('');
+  const [projBgmEnabled, setProjBgmEnabled] = useState<boolean | null>(null);
   const [crfOpt, setCrfOpt] = useState<'auto' | 15 | 17 | 20 | 23>('auto');
   const [x264Preset, setX264Preset] = useState<X264Preset>('veryfast');
   const [noQaSheet, setNoQaSheet] = useState(false);
@@ -56,6 +61,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
     preset === 'export-4k60' || preset === 'export-4k30' || preset === 'export-1080p60' || preset === 'export-1080p';
 
   useEffect(() => {
+    let cancelled = false;
+    workspaceApi
+      .getBgmLibrary()
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        const list = res.tracks || [];
+        setBgmTracks(list);
+        setProjBgmEnabled(Boolean(res.currentBgm?.enabled));
+        if (res.currentBgm?.file) {
+          setCustomBgmFile(res.currentBgm.file);
+        } else if (list.length > 0) {
+          setCustomBgmFile(list[0].file);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting) onClose();
     };
@@ -64,6 +90,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
   }, [submitting, onClose]);
 
   const handleRun = async () => {
+    if (preset !== 'export-srt' && bgmOpt === 'custom' && !customBgmFile.trim()) {
+      setErr('请选择要临时覆盖导出的 BGM 曲目，或切换为跟随工程配置 / 强制关闭');
+      return;
+    }
     setSubmitting(true);
     setErr('');
     try {
@@ -81,6 +111,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
       else if (avatarOpt === 'off') {
         payload.avatar = 'none';
         payload.noAvatar = true;
+      }
+
+      if (bgmOpt === 'off') {
+        payload.noBgm = true;
+        payload.bgm = false;
+      } else if (bgmOpt === 'custom') {
+        payload.bgm = customBgmFile.trim();
       }
 
       if (isVideoExport) {
@@ -234,6 +271,42 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
                     </button>
                   ))}
                 </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                  <span style={{ color: '#CCCCCC' }}>背景音乐 (BGM · 仅本次任务)</span>
+                  <div className="vs-edition-pills">
+                    {(['default', 'off', 'custom'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        className={`vs-ed-pill ${bgmOpt === opt ? 'active' : ''}`}
+                        onClick={() => setBgmOpt(opt)}
+                      >
+                        {opt === 'default'
+                          ? `跟随工程${projBgmEnabled === null ? '' : `(${projBgmEnabled ? '开' : '关'})`}`
+                          : opt === 'off'
+                            ? '强制关闭 (--no-bgm)'
+                            : '临时指定曲目'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {bgmOpt === 'custom' && (
+                  <select
+                    className="vs-select"
+                    style={{ fontSize: 12, padding: '5px 8px' }}
+                    value={customBgmFile}
+                    onChange={(e) => setCustomBgmFile(e.target.value)}
+                  >
+                    <option value="">— 选择本次导出使用的曲目（不修改原工程 JSON） —</option>
+                    {bgmTracks.map((t) => (
+                      <option key={t.id} value={t.file}>
+                        [{t.scope === 'project' ? '工程' : '全局'}] {t.fileName}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               {isVideoExport && (
                 <>

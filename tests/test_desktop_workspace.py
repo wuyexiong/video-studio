@@ -589,6 +589,37 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         self.assertIn("--no-avatar", cmd_zh_hide)
         self.assertIn("--no-subtitles", cmd_zh_hide)
 
+        # 5. BGM job command passthrough (--no-bgm, --bgm, --bgm-gain-db, --bgm-duck-db, and mutex check)
+        _, cmd_no_bgm, _ = wj.build_job_command(
+            "export-1080p", self.zh_file, self.zh_out, raw_zh["slug"], {"noBgm": True}
+        )
+        self.assertIn("--no-bgm", cmd_no_bgm)
+        self.assertNotIn("--bgm", cmd_no_bgm)
+
+        _, cmd_bgm_false, _ = wj.build_job_command(
+            "export-1080p", self.zh_file, self.zh_out, raw_zh["slug"], {"bgm": False}
+        )
+        self.assertIn("--no-bgm", cmd_bgm_false)
+
+        _, cmd_bgm_custom, _ = wj.build_job_command(
+            "export-4k60",
+            self.zh_file,
+            self.zh_out,
+            raw_zh["slug"],
+            {"bgm": "mixkit_close_up_minimal.mp3", "bgmGainDb": -25.5, "bgmDuckDb": -8.0},
+        )
+        self.assertIn("--bgm", cmd_bgm_custom)
+        self.assertIn("mixkit_close_up_minimal.mp3", cmd_bgm_custom)
+        self.assertIn("--bgm-gain-db", cmd_bgm_custom)
+        self.assertIn("-25.5", cmd_bgm_custom)
+        self.assertIn("--bgm-duck-db", cmd_bgm_custom)
+        self.assertIn("-8.0", cmd_bgm_custom)
+
+        with self.assertRaises(ValueError):
+            wj.build_job_command(
+                "export-1080p", self.zh_file, self.zh_out, raw_zh["slug"], {"noBgm": True, "bgm": "track.mp3"}
+            )
+
     def test_hyperframes_preview_detect_stop_start_and_http_api(self) -> None:
         from unittest import mock
         from vstudio import hyperframes_manager as hfm
@@ -753,6 +784,233 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
             server.shutdown()
             server.server_close()
             t.join(timeout=2)
+
+    def test_bgm_library_range_stream_import_and_project_save_http_api(self) -> None:
+        import base64
+        import wave
+        from unittest import mock
+
+        shared_bgm_dir = Path(self.tmp.name) / "shared_bgm"
+        shared_bgm_dir.mkdir(parents=True, exist_ok=True)
+        proj_bgm_dir = self.proj_dir / "assets" / "bgm"
+        proj_bgm_dir.mkdir(parents=True, exist_ok=True)
+
+        def _make_pcm_wav(target: Path, duration_sec: float = 1.2, sr: int = 16000) -> bytes:
+            n_frames = int(sr * duration_sec)
+            with wave.open(str(target), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(b"\x10\x02" * n_frames)
+            return target.read_bytes()
+
+        shared_wav_bytes = _make_pcm_wav(shared_bgm_dir / "doc_minimal_pulse.wav", duration_sec=1.5)
+        (shared_bgm_dir / "doc_minimal_pulse.json").write_text(
+            json.dumps({"title": "Doc Minimal Pulse", "source": "Mixkit", "license": "Royalty-Free"}),
+            encoding="utf-8",
+        )
+        # Banned track in folder must be automatically excluded from library scan & blocked from streaming
+        _make_pcm_wav(shared_bgm_dir / "harsh_glitch_static.wav", duration_sec=0.5)
+
+        _make_pcm_wav(proj_bgm_dir / "proj_theme.wav", duration_sec=2.0)
+        (proj_bgm_dir / "MANIFEST.md").write_text("| `proj_theme.wav` | Custom project intro bed |\n", encoding="utf-8")
+
+        dist_dir = Path(self.tmp.name) / "dist_bgm"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        (dist_dir / "review_app.js").write_text("console.log('bgm');", encoding="utf-8")
+        state_file = Path(self.tmp.name) / "desktop_state_bgm.json"
+
+        with mock.patch.dict(os.environ, {"VSTUDIO_BGM_DIR": str(shared_bgm_dir)}, clear=False):
+            try:
+                server = ws.create_workspace_server(host="127.0.0.1", port=0, dist_dir=dist_dir, state_path=state_file)
+            except PermissionError as exc:
+                self.skipTest(f"Local socket bind blocked by sandbox: {exc}")
+                return
+
+            port = int(server.server_address[1])
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            t.start()
+            try:
+                def _req(method: str, path: str, body: dict | None = None, headers: dict | None = None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    hdrs = {**(headers or {})}
+                    raw = None
+                    if body is not None:
+                        hdrs["Content-Type"] = "application/json"
+                        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    conn.request(method, path, body=raw, headers=hdrs)
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                    conn.close()
+                    return resp.status, data, resp_hdrs
+
+                st_open, _, _ = _req("POST", "/api/workspace/open", {"path": str(self.proj_dir), "editionId": "zh"})
+                self.assertEqual(st_open, 200)
+
+                # 1. GET /api/bgm/library scans shared & project tracks, sidecar notes, durations, and excludes banned files
+                st_lib, body_lib, _ = _req("GET", "/api/bgm/library")
+                self.assertEqual(st_lib, 200)
+                lib_obj = json.loads(body_lib)
+                self.assertTrue(lib_obj["ok"])
+                file_names = {tr["fileName"] for tr in lib_obj["tracks"]}
+                self.assertIn("doc_minimal_pulse.wav", file_names)
+                self.assertIn("proj_theme.wav", file_names)
+                self.assertNotIn("harsh_glitch_static.wav", file_names)
+
+                shared_tr = next(tr for tr in lib_obj["tracks"] if tr["fileName"] == "doc_minimal_pulse.wav")
+                proj_tr = next(tr for tr in lib_obj["tracks"] if tr["fileName"] == "proj_theme.wav")
+                self.assertEqual(shared_tr["scope"], "shared")
+                self.assertEqual(shared_tr["file"], "doc_minimal_pulse.wav")
+                self.assertGreater(shared_tr["durationSec"], 1.0)
+                self.assertIn("Mixkit", shared_tr["note"])
+                self.assertEqual(proj_tr["scope"], "project")
+                self.assertEqual(proj_tr["file"], "assets/bgm/proj_theme.wav")
+                self.assertIn("Custom project intro bed", proj_tr["note"])
+
+                # 2. GET /api/bgm/stream supports HTTP 206 Partial Content Range requests & blocks traversal/banned files
+                st_rng, body_rng, hdr_rng = _req(
+                    "GET", shared_tr["streamUrl"], headers={"Range": "bytes=0-31"}
+                )
+                self.assertEqual(st_rng, 206)
+                self.assertEqual(len(body_rng), 32)
+                self.assertEqual(body_rng, shared_wav_bytes[:32])
+                self.assertEqual(hdr_rng.get("accept-ranges"), "bytes")
+                self.assertTrue((hdr_rng.get("content-range") or "").startswith("bytes 0-31/"))
+
+                st_trav, _, _ = _req("GET", "/api/bgm/stream?scope=project&file=../../video_project.json")
+                self.assertEqual(st_trav, 404)
+                st_ban_stream, _, _ = _req("GET", "/api/bgm/stream?scope=shared&file=harsh_glitch_static.wav")
+                self.assertEqual(st_ban_stream, 404)
+
+                # 3. POST /api/bgm/import imports base64 track into shared library & rejects banned filenames
+                ext_wav = Path(self.tmp.name) / "fresh_import.wav"
+                ext_bytes = _make_pcm_wav(ext_wav, duration_sec=0.8)
+                st_imp, body_imp, _ = _req(
+                    "POST",
+                    "/api/bgm/import",
+                    {
+                        "scope": "shared",
+                        "fileName": "fresh_import.wav",
+                        "base64Data": base64.b64encode(ext_bytes).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_imp, 200)
+                imp_obj = json.loads(body_imp)
+                self.assertTrue(imp_obj["ok"])
+                self.assertEqual(imp_obj["imported"]["file"], "fresh_import.wav")
+                self.assertTrue((shared_bgm_dir / "fresh_import.wav").is_file())
+
+                st_imp_ban, _, _ = _req(
+                    "POST",
+                    "/api/bgm/import",
+                    {
+                        "scope": "shared",
+                        "fileName": "white_noise_burst.mp3",
+                        "base64Data": base64.b64encode(b"fake").decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_imp_ban, 400)
+
+                # 4. POST /api/project/bgm atomically writes video_project.json + supports /api/editor/undo
+                first_scene_id = self.sample_proj["chapters"][0]["scenes"][0]["id"]
+                st_save, body_save, _ = _req(
+                    "POST",
+                    "/api/project/bgm",
+                    {
+                        "enabled": True,
+                        "file": "doc_minimal_pulse.wav",
+                        "gain_db": -28.0,
+                        "duck_db": -7.0,
+                        "mute_scenes": [first_scene_id],
+                        "remixPreview": True,
+                    },
+                )
+                self.assertEqual(st_save, 200)
+                save_obj = json.loads(body_save)
+                self.assertTrue(save_obj["ok"])
+                self.assertTrue(save_obj["bgm"]["enabled"])
+                self.assertTrue(save_obj["bgm"]["exists"])
+                self.assertEqual(save_obj["bgm"]["mute_scenes"], [first_scene_id])
+
+                disk_proj = json.loads(self.zh_file.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    disk_proj["bgm"],
+                    {
+                        "enabled": True,
+                        "file": "doc_minimal_pulse.wav",
+                        "gain_db": -28.0,
+                        "duck_db": -7.0,
+                        "mute_scenes": [first_scene_id],
+                    },
+                )
+
+                # Reject banned BGM save without corrupting disk JSON
+                st_bad_save, _, _ = _req(
+                    "POST",
+                    "/api/project/bgm",
+                    {"enabled": True, "file": "glitch_alarm.mp3", "gain_db": -28.0, "duck_db": -7.0},
+                )
+                self.assertEqual(st_bad_save, 400)
+                self.assertEqual(json.loads(self.zh_file.read_text(encoding="utf-8"))["bgm"]["file"], "doc_minimal_pulse.wav")
+
+                # Undo reverts BGM edit cleanly
+                st_undo, body_undo, _ = _req("POST", "/api/editor/undo", {})
+                self.assertEqual(st_undo, 200)
+                self.assertTrue(json.loads(body_undo)["ok"])
+                self.assertNotIn("bgm", json.loads(self.zh_file.read_text(encoding="utf-8")))
+
+                # 5. Fast audio-only preview remix (`remixPreview: true`) updates chapter/master audio & bundleVersion with zero TTS
+                from vstudio import chapter_builders as cb
+
+                cache_dir = self.zh_out / ".vstudio_cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                seeded_clause = cache_dir / "clause_seeded_bgm_test.wav"
+                _make_pcm_wav(seeded_clause, duration_sec=0.6, sr=48000)
+
+                def _mock_group(grp_texts, *args, **kwargs):
+                    return [
+                        (seeded_clause, 0.6, [{"text": "测", "start": 0.05, "end": 0.5}], "default", "chat")
+                        for _ in grp_texts
+                    ]
+
+                def _mock_single(*args, **kwargs):
+                    return (seeded_clause, 0.6, [{"text": "测", "start": 0.05, "end": 0.5}], "default", "chat")
+
+                _, ver_before_body, _ = _req("GET", "/api/version")
+                ver_before = json.loads(ver_before_body)["bundleVersion"]
+                with (
+                    mock.patch.object(
+                        cb,
+                        "load_voice_registry",
+                        return_value={"default_voice": "default", "voices": {"default": {"gpt_weights": "g.ckpt", "sovits_weights": "s.pth"}}},
+                    ),
+                    mock.patch.object(cb, "synth_and_align_group", side_effect=_mock_group),
+                    mock.patch.object(cb, "synth_and_align_clause", side_effect=_mock_single),
+                ):
+                    st_rmx, body_rmx, _ = _req(
+                        "POST",
+                        "/api/project/bgm",
+                        {
+                            "enabled": True,
+                            "file": "doc_minimal_pulse.wav",
+                            "gain_db": -26.5,
+                            "duck_db": -6.0,
+                            "mute_scenes": [],
+                            "remixPreview": True,
+                        },
+                    )
+                self.assertEqual(st_rmx, 200)
+                rmx_obj = json.loads(body_rmx)
+                self.assertTrue(rmx_obj["ok"])
+                self.assertTrue(rmx_obj["remixed"])
+                self.assertEqual(rmx_obj["mode"], "preview")
+                self.assertNotEqual(rmx_obj["bundleVersion"], ver_before)
+                self.assertTrue(any(f.endswith(".wav") for f in rmx_obj.get("chapterAudioFiles", [])))
+            finally:
+                server.shutdown()
+                server.server_close()
+                t.join(timeout=2)
 
 
 if __name__ == "__main__":

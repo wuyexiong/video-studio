@@ -6,8 +6,10 @@ import importlib
 from typing import Any
 
 _SUBMODULES = {
+    "audio_fx",
     "audio_guards",
     "avatar",
+    "bgm_library",
     "capture_runner",
     "chapter_builders",
     "config",
