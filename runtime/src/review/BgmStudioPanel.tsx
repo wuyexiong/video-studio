@@ -4,6 +4,7 @@ import {
   getDesktopBridge,
   workspaceApi,
   type BgmNormalizedConfig,
+  type BgmRemixProgressResponse,
   type BgmSceneOption,
   type BgmTrackItem,
   type SaveProjectBgmResponse,
@@ -17,6 +18,7 @@ import {
   IconPlay,
   IconPlus,
   IconRefresh,
+  IconSpinner,
   IconVolume,
   IconX,
 } from './Icons';
@@ -29,6 +31,7 @@ interface BgmStudioPanelProps {
   onPauseMainPlayer: () => void;
   onBgmSaved: (res: SaveProjectBgmResponse) => Promise<void>;
   onBgmStatusChange?: (enabled: boolean) => void;
+  onRemixingChange?: (active: boolean) => void;
   onToast: (msg: string) => void;
 }
 
@@ -66,6 +69,7 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   onPauseMainPlayer,
   onBgmSaved,
   onBgmStatusChange,
+  onRemixingChange,
   onToast,
 }) => {
   const desktop = getDesktopBridge();
@@ -86,6 +90,10 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   const [importing, setImporting] = useState<boolean>(false);
   const [savingOnly, setSavingOnly] = useState<boolean>(false);
   const [remixing, setRemixing] = useState<boolean>(false);
+  const [remixStage, setRemixStage] = useState<'idle' | 'working' | 'reloading' | 'done'>('idle');
+  const [remixElapsedSec, setRemixElapsedSec] = useState<number>(0);
+  const [remixSnap, setRemixSnap] = useState<BgmRemixProgressResponse | null>(null);
+  const [remixDoneText, setRemixDoneText] = useState<string>('');
   const [errMsg, setErrMsg] = useState<string>('');
 
   // Inline track audition state
@@ -163,11 +171,47 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setRemixStage('idle');
+      setRemixSnap(null);
+      setRemixDoneText('');
+      setRemixElapsedSec(0);
       void loadLibrary(false);
     } else {
       stopAudition();
     }
   }, [isOpen, loadLibrary, stopAudition]);
+
+  // Live 100ms elapsed timer + 160ms backend progress polling during preview remix
+  useEffect(() => {
+    if (!remixing) return;
+    const t0 = performance.now();
+    setRemixElapsedSec(0);
+    const tickTimer = window.setInterval(() => {
+      setRemixElapsedSec((performance.now() - t0) / 1000);
+    }, 100);
+
+    let cancelled = false;
+    const pollProgress = async () => {
+      try {
+        const snap = await workspaceApi.getBgmRemixProgress();
+        if (!cancelled && snap && snap.ok && (snap.active || snap.percent > 0)) {
+          setRemixSnap(snap);
+        }
+      } catch {
+        // Older workspace daemon without /api/bgm/remix-progress falls back to smooth time curve
+      }
+    };
+    void pollProgress();
+    const pollTimer = window.setInterval(() => {
+      void pollProgress();
+    }, 160);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(tickTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [remixing]);
 
   // Pause inline BGM audition immediately if user resumes the main Remotion video player
   useEffect(() => {
@@ -357,8 +401,16 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     }
     stopAudition();
     setErrMsg('');
-    if (remixPreview) setRemixing(true);
-    else setSavingOnly(true);
+    const tStart = performance.now();
+    if (remixPreview) {
+      setRemixSnap(null);
+      setRemixDoneText('');
+      setRemixStage('working');
+      setRemixing(true);
+      onRemixingChange?.(true);
+    } else {
+      setSavingOnly(true);
+    }
     try {
       const res = await workspaceApi.saveProjectBgm({
         enabled,
@@ -369,13 +421,28 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
         remixPreview,
       });
       onBgmStatusChange?.(Boolean(res.bgm?.enabled));
+      if (remixPreview) {
+        setRemixStage('reloading');
+      }
       await onBgmSaved(res);
       if (remixPreview) {
+        const totalSec = ((res.elapsedMs || performance.now() - tStart) / 1000).toFixed(1);
+        setRemixElapsedSec(Number(totalSec));
+        setRemixDoneText(
+          res.remixed
+            ? `预览音频重混完成，已无缝热刷新至当前播放位置 (${totalSec}s)`
+            : res.message || `BGM 配置已保存 (${totalSec}s)`
+        );
+        setRemixStage('done');
+        onRemixingChange?.(false);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 560));
         onClose();
       }
     } catch (err) {
+      setRemixStage('idle');
       setErrMsg(err instanceof Error ? err.message : String(err));
     } finally {
+      onRemixingChange?.(false);
       setRemixing(false);
       setSavingOnly(false);
     }
@@ -390,7 +457,46 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
 
   if (!isOpen) return null;
 
-  const busy = remixing || savingOnly || importing;
+  const busy = remixing || savingOnly || importing || remixStage === 'done';
+
+  // Compute monotonic visual progress & step index for the pinned progress card
+  const fallbackPct = Math.min(84, Math.round(14 + 70 * (1 - Math.exp(-remixElapsedSec / 2.2))));
+  const backendPct = remixSnap?.percent || 0;
+  const displayPct =
+    remixStage === 'done'
+      ? 100
+      : remixStage === 'reloading'
+      ? 94
+      : Math.max(12, backendPct, fallbackPct);
+
+  const activeStepIdx =
+    remixStage === 'done'
+      ? 5
+      : remixStage === 'reloading'
+      ? 4
+      : remixSnap?.phase === 'mastering_bundle' || displayPct >= 82
+      ? 3
+      : remixSnap?.phase === 'mixing_chapter' || remixSnap?.phase === 'loading_engine' || displayPct >= 20
+      ? 2
+      : 1;
+
+  const chapterBadge =
+    remixSnap && remixSnap.chapterTotal > 0
+      ? ` (${Math.min(remixSnap.chapterTotal, Math.max(1, remixSnap.chapterCurrent || 1))}/${remixSnap.chapterTotal})`
+      : '';
+
+  const liveStepTitle =
+    remixStage === 'done'
+      ? remixDoneText || '预览音频已热刷新'
+      : remixStage === 'reloading'
+      ? '正在将新混音热加载至播放器并恢复播放进度…'
+      : remixSnap?.stepLabel
+      ? remixSnap.stepLabel
+      : activeStepIdx === 1
+      ? '正在校验并原子写入工程 BGM 配置…'
+      : activeStepIdx === 2
+      ? '正在复用配音缓存并重混章节闪避音轨…'
+      : '正在封装连续预览主音轨 (M4A)…';
 
   return (
     <div className="vs-modal-backdrop" onClick={() => !busy && (stopAudition(), onClose())}>
@@ -451,7 +557,15 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
           </div>
         </div>
 
-        <div className="vs-modal-body" style={{ gap: 12 }}>
+        <div
+          className="vs-modal-body"
+          style={{
+            gap: 12,
+            opacity: remixing || remixStage === 'done' ? 0.56 : 1,
+            pointerEvents: busy ? 'none' : 'auto',
+            transition: 'opacity 0.16s ease',
+          }}
+        >
           {/* 1. Master Enable Toggle */}
           <div
             className="vs-me-card"
@@ -509,8 +623,13 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
                     导入工程
                   </button>
                 </div>
-                <button type="button" className="rv-mini" onClick={handleImportClick} disabled={busy}>
-                  <IconPlus size={11} />
+                <button
+                  type="button"
+                  className={`rv-mini ${importing ? 'is-loading' : ''}`}
+                  onClick={handleImportClick}
+                  disabled={busy}
+                >
+                  {importing ? <IconSpinner size={11} /> : <IconPlus size={11} />}
                   {importing ? '导入中…' : '导入本地音乐'}
                 </button>
                 <button
@@ -815,6 +934,52 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
           )}
         </div>
 
+        {remixStage !== 'idle' && (
+          <div
+            className={`vs-bgm-progress-card ${remixStage === 'done' ? 'done' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="vs-bgm-progress-hdr">
+              <span className="vs-bgm-progress-title" title={liveStepTitle}>
+                {remixStage === 'done' ? <IconCheck size={13} /> : <IconSpinner size={13} />}
+                <span>{liveStepTitle}</span>
+              </span>
+              <span className="vs-bgm-progress-meta">
+                {displayPct}% · {remixElapsedSec.toFixed(1)}s
+              </span>
+            </div>
+            <div className="vs-bgm-progress-track">
+              <div
+                className={`vs-bgm-progress-fill ${remixStage === 'done' ? '' : 'shimmer'}`}
+                style={{ width: `${displayPct}%` }}
+              />
+            </div>
+            <div className="vs-bgm-steps">
+              {(
+                [
+                  { idx: 1, label: '1. 写入配置' },
+                  { idx: 2, label: `2. 章节闪避混音${chapterBadge}` },
+                  { idx: 3, label: '3. 封装主音轨' },
+                  { idx: 4, label: '4. 热刷新播放器' },
+                ] as const
+              ).map((st) => {
+                const isStepDone = activeStepIdx > st.idx;
+                const isStepActive = activeStepIdx === st.idx;
+                return (
+                  <span
+                    key={st.idx}
+                    className={`vs-bgm-step-pill ${isStepDone ? 'done' : isStepActive ? 'active' : ''}`}
+                  >
+                    {isStepDone ? <IconCheck size={10} /> : isStepActive ? <IconSpinner size={10} /> : null}
+                    {st.label}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div
           className="vs-modal-footer"
           style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
@@ -833,21 +998,36 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
               type="button"
-              className="rv-btn"
+              className={`rv-btn ${savingOnly ? 'is-loading' : ''}`}
               onClick={() => void handleSubmit(false)}
               disabled={busy}
               title="仅将 BGM 配置原子写入 video_project.json，不立即重混预览音频"
             >
-              {savingOnly ? '保存中…' : '仅保存配置'}
+              {savingOnly && <IconSpinner size={12} />}
+              {savingOnly ? '正在保存…' : '仅保存配置'}
             </button>
             <button
               type="button"
-              className="rv-btn amber"
-              style={{ padding: '6px 14px' }}
+              className={`rv-btn amber ${remixing ? 'is-loading' : ''} ${remixStage === 'done' ? 'is-done' : ''}`}
+              style={{ padding: '6px 14px', minWidth: 214 }}
               onClick={() => void handleSubmit(true)}
               disabled={busy}
             >
-              {remixing ? '正在重混音频…' : '应用到预览（仅重混音频，~3 秒）'}
+              {remixStage === 'done' ? (
+                <>
+                  <IconCheck size={12} />
+                  已应用到预览 ({remixElapsedSec.toFixed(1)}s)
+                </>
+              ) : remixing ? (
+                <>
+                  <IconSpinner size={12} />
+                  {remixStage === 'reloading'
+                    ? `正在热刷新播放器 (${remixElapsedSec.toFixed(1)}s)…`
+                    : `正在重混音轨 (${remixElapsedSec.toFixed(1)}s)…`}
+                </>
+              ) : (
+                '应用到预览（仅重混音频）'
+              )}
             </button>
           </div>
         </div>

@@ -775,4 +775,137 @@ export const DESKTOP_EXTRA_STYLES = `
   background: rgba(255, 255, 255, 0.12);
   color: #D4D4D4;
 }
+
+@keyframes vsSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+@keyframes vsProgressShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+.vs-spin {
+  animation: vsSpin 0.72s linear infinite;
+  transform-origin: center;
+}
+.rv-btn.is-loading:disabled,
+.rv-mini.is-loading:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.rv-btn.amber.is-loading:disabled {
+  background: #FFFFFF;
+  color: #000000;
+  border-color: #FFFFFF;
+}
+.rv-btn.is-done:disabled {
+  opacity: 1;
+  background: var(--emerald);
+  color: #000000;
+  border-color: var(--emerald);
+  font-weight: 600;
+}
+
+.vs-bgm-progress-card {
+  margin: 0 16px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #333333;
+  background: #0D0D0D;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.vs-bgm-progress-card.done {
+  border-color: rgba(70, 167, 88, 0.55);
+  background: rgba(70, 167, 88, 0.08);
+}
+.vs-bgm-progress-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.vs-bgm-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #FFFFFF;
+  font-weight: 600;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vs-bgm-progress-card.done .vs-bgm-progress-title {
+  color: var(--emerald-text);
+}
+.vs-bgm-progress-meta {
+  font-size: 11px;
+  color: #B4B4B4;
+  font-family: "SF Mono", "Geist Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.vs-bgm-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #1E1E1E;
+  overflow: hidden;
+  position: relative;
+}
+.vs-bgm-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #FFFFFF;
+  transition: width 0.22s ease, background 0.2s ease;
+  position: relative;
+  overflow: hidden;
+}
+.vs-bgm-progress-card.done .vs-bgm-progress-fill {
+  background: var(--emerald);
+}
+.vs-bgm-progress-fill.shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, rgba(0,0,0,0), rgba(0,0,0,0.28), rgba(0,0,0,0));
+  animation: vsProgressShimmer 1.05s ease-in-out infinite;
+}
+.vs-bgm-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vs-bgm-step-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #242424;
+  background: #080808;
+  color: #707070;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  transition: all 0.16s ease;
+}
+.vs-bgm-step-pill.active {
+  border-color: #FFFFFF;
+  background: #1B1B1B;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+.vs-bgm-step-pill.done {
+  border-color: rgba(70, 167, 88, 0.42);
+  background: rgba(70, 167, 88, 0.1);
+  color: var(--emerald-text);
+}
 `;

@@ -116,6 +116,9 @@ export const ReviewApp: React.FC = () => {
   const [showTimelineStudio, setShowTimelineStudio] = useState<boolean>(false);
   const [showBgmPanel, setShowBgmPanel] = useState<boolean>(false);
   const [bgmEnabledHint, setBgmEnabledHint] = useState<boolean | null>(null);
+  const [bgmRemixing, setBgmRemixing] = useState<boolean>(false);
+  const [avatarOverride, setAvatarOverride] = useState<boolean | null>(null);
+  const [avatarToggling, setAvatarToggling] = useState<boolean>(false);
   const [showClearNotesModal, setShowClearNotesModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
 
@@ -235,6 +238,7 @@ export const ReviewApp: React.FC = () => {
           return;
         }
         setBundle(data);
+        setAvatarOverride(null);
         setLoadErr('');
         bundleVersionRef.current = String(data.bundleVersion || '');
         if (data.projectTitle || data.slug) {
@@ -268,6 +272,7 @@ export const ReviewApp: React.FC = () => {
     setLoopMode('off');
     setLoopTarget(null);
     setBgmEnabledHint(null);
+    setAvatarOverride(null);
   }, []);
 
   const {
@@ -1157,6 +1162,36 @@ export const ReviewApp: React.FC = () => {
     copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见`);
   }, [copyToClipboard, noteCount, notesMarkdown, showToast]);
 
+  const bundleAvatarEnabled = Boolean(chapters[0]?.avatar && chapters[0].avatar.enabled !== false);
+  const avatarEnabled = avatarOverride !== null ? avatarOverride : bundleAvatarEnabled;
+  const effectiveChapters = useMemo(() => {
+    if (avatarOverride === null) return chapters;
+    if (!avatarOverride) return chapters.map((ch) => (ch.avatar ? { ...ch, avatar: { ...ch.avatar, enabled: false } } : ch));
+    return chapters.map((ch) => (ch.avatar?.sprites?.idle ? { ...ch, avatar: { ...ch.avatar, enabled: true } } : ch));
+  }, [chapters, avatarOverride]);
+
+  const handleToggleAvatar = useCallback(async () => {
+    const next = !avatarEnabled;
+    setAvatarOverride(next);
+    setAvatarToggling(true);
+    try {
+      const res = await workspaceApi.setProjectAvatar(next);
+      await fetchBundle(true, true);
+      if (wsMode) void fetchEditorSource();
+      showToast(res.avatarEnabled ? '已显示小熊 IP（已同步至工程配置）' : '已隐藏小熊 IP（已同步至工程配置）');
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (!next && bundleAvatarEnabled) {
+        showToast('已在当前预览隐藏小熊 IP');
+      } else {
+        setAvatarOverride(null);
+        showToast(raw === 'Not Found' || raw.includes('404') ? '后台服务尚未加载新接口，请重启一次 Video Studio.app' : `切换小熊 IP 失败：${raw}`);
+      }
+    } finally {
+      setAvatarToggling(false);
+    }
+  }, [avatarEnabled, bundleAvatarEnabled, fetchBundle, fetchEditorSource, showToast, wsMode]);
+
   const exportSubtitlesEnabled = chapters.length === 0 || chapters[0]?.showSubtitles !== false;
   const effectiveReviewSubMode: ReviewSubtitleMode = hasReviewText
     ? reviewSubMode
@@ -1166,20 +1201,12 @@ export const ReviewApp: React.FC = () => {
 
   const playerInputProps: StudioPreviewProps = useMemo(
     () => ({
-      projectTitle: bundle?.projectTitle,
-      slug: bundle?.slug,
-      previewKey: bundle?.previewKey,
-      bundleVersion: bundle?.bundleVersion,
-      mode: bundle?.mode,
-      previewHud,
-      reviewSubMode: effectiveReviewSubMode,
-      masterAudioFile: bundle?.masterAudioFile,
-      chapters,
-      payload: chapters[0],
-      diffWindows,
-      diffSummary: bundle?.diffSummary,
+      projectTitle: bundle?.projectTitle, slug: bundle?.slug, previewKey: bundle?.previewKey,
+      bundleVersion: bundle?.bundleVersion, mode: bundle?.mode, previewHud,
+      reviewSubMode: effectiveReviewSubMode, masterAudioFile: bundle?.masterAudioFile,
+      chapters: effectiveChapters, payload: effectiveChapters[0], diffWindows, diffSummary: bundle?.diffSummary,
     }),
-    [bundle, chapters, diffWindows, previewHud, effectiveReviewSubMode]
+    [bundle, effectiveChapters, diffWindows, previewHud, effectiveReviewSubMode]
   );
 
   const playheadPct = useMemo(() => {
@@ -1364,9 +1391,11 @@ export const ReviewApp: React.FC = () => {
       {showTimelineStudio ? (
         <TimelineStudioPage
           wsMode={wsMode} projectTitle={bundle.projectTitle || ''} slug={bundle.slug || ''}
-          chapters={chapters} rawProject={editorState?.source} masterAudioFile={bundle.masterAudioFile}
+          chapters={effectiveChapters} rawProject={editorState?.source} masterAudioFile={bundle.masterAudioFile}
           playerInputProps={playerInputProps} activeProject={activeProject} activeEdition={activeEdition}
-          initialFrame={effectiveFullFrame} previewHud={previewHud} effectiveReviewSubMode={effectiveReviewSubMode}
+          initialFrame={effectiveFullFrame} previewHud={previewHud}
+          avatarEnabled={avatarEnabled} avatarToggling={avatarToggling} onToggleAvatar={handleToggleAvatar}
+          effectiveReviewSubMode={effectiveReviewSubMode}
           hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
           playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes} saveState={saveState}
           isDryPreview={bundle.mode === 'dry-preview'}
@@ -1391,13 +1420,14 @@ export const ReviewApp: React.FC = () => {
           wsMode={wsMode} projectTitle={bundle.projectTitle || ''} slug={bundle.slug || ''}
           totalDurationSec={fullIndex.totalDurationSec} activeProject={activeProject} activeEdition={activeEdition}
           viewMode={viewMode} changedSceneCount={changedSceneCount} previewHud={previewHud}
-          bgmEnabled={derivedBgmEnabled} bgmPanelOpen={showBgmPanel}
+          avatarEnabled={avatarEnabled} avatarToggling={avatarToggling}
+          bgmEnabled={derivedBgmEnabled} bgmPanelOpen={showBgmPanel} bgmRemixing={bgmRemixing}
           effectiveReviewSubMode={effectiveReviewSubMode} hasReviewText={hasReviewText}
           exportSubtitlesEnabled={exportSubtitlesEnabled} approvedCount={approvedCount}
           totalScenes={fullIndex.scenes.length} flaggedSceneCount={flaggedSceneCount}
           runningJobsCount={runningJobsCount} onOpenHub={handleOpenHub}
           onOpenTimelineStudio={handleOpenTimelineStudio} onSwitchEdition={handleSwitchEdition}
-          onSelectViewMode={handleSelectViewMode} onToggleHud={handleToggleHud}
+          onSelectViewMode={handleSelectViewMode} onToggleHud={handleToggleHud} onToggleAvatar={handleToggleAvatar}
           onToggleBgmPanel={() => setShowBgmPanel((v) => !v)} onSelectSubMode={handleSelectSubMode}
           onOpenProjectDir={handleOpenProjectDir} onOpenPublishGuide={handleOpenPublishGuide}
           onToggleJobs={handleToggleJobs} onOpenShortcuts={handleOpenShortcuts} onOpenExport={handleOpenExport}
@@ -1523,66 +1553,33 @@ export const ReviewApp: React.FC = () => {
             ) : (
               <>
                 <ReviewFilterBar
-                  chapters={fullIndex.chapters}
-                  hasReviewText={hasReviewText}
-                  searchQuery={searchQuery}
-                  chapterFilter={chapterFilter}
-                  autoFollow={autoFollow}
-                  unapprovedOnly={unapprovedOnly}
-                  englishOnly={englishOnly}
-                  ttsOnly={ttsOnly}
-                  diffOnly={diffOnly}
-                  markedOnly={markedOnly}
-                  unapprovedCount={unapprovedCount}
-                  englishClauseCount={englishClauseCount}
-                  changedSceneCount={changedSceneCount}
-                  noteCount={noteCount}
-                  hasAnyActiveFilter={hasAnyActiveFilter}
-                  onSearchChange={setSearchQuery}
-                  onToggleAutoFollow={() => setAutoFollow((v) => !v)}
-                  onToggleUnapproved={() => setUnapprovedOnly((v) => !v)}
-                  onToggleEnglish={() => setEnglishOnly((v) => !v)}
-                  onToggleTts={() => setTtsOnly((v) => !v)}
-                  onToggleDiff={() => setDiffOnly((v) => !v)}
-                  onToggleMarked={() => setMarkedOnly((v) => !v)}
-                  onResetFilters={resetAllFilters}
+                  chapters={fullIndex.chapters} hasReviewText={hasReviewText} searchQuery={searchQuery}
+                  chapterFilter={chapterFilter} autoFollow={autoFollow} unapprovedOnly={unapprovedOnly}
+                  englishOnly={englishOnly} ttsOnly={ttsOnly} diffOnly={diffOnly} markedOnly={markedOnly}
+                  unapprovedCount={unapprovedCount} englishClauseCount={englishClauseCount}
+                  changedSceneCount={changedSceneCount} noteCount={noteCount} hasAnyActiveFilter={hasAnyActiveFilter}
+                  onSearchChange={setSearchQuery} onToggleAutoFollow={() => setAutoFollow((v) => !v)}
+                  onToggleUnapproved={() => setUnapprovedOnly((v) => !v)} onToggleEnglish={() => setEnglishOnly((v) => !v)}
+                  onToggleTts={() => setTtsOnly((v) => !v)} onToggleDiff={() => setDiffOnly((v) => !v)}
+                  onToggleMarked={() => setMarkedOnly((v) => !v)} onResetFilters={resetAllFilters}
                   onSelectChapter={(val, startFrame) => {
                     setChapterFilter(val);
                     if (typeof startFrame === 'number') seekFullAndPlay(startFrame, false);
                   }}
                 />
-
                 <ReviewScriptList
-                  listScrollRef={listScrollRef}
-                  filteredChapters={filteredChapters}
-                  hasAnyActiveFilter={hasAnyActiveFilter}
-                  activeSceneKey={activeScene?.key}
-                  activeClauseKey={activeClause?.key}
-                  englishOnly={englishOnly}
-                  notes={notes}
-                  openBoxes={openBoxes}
-                  onResetFilters={resetAllFilters}
-                  onSeekFullAndPlay={seekFullAndPlay}
-                  onToggleSceneApproval={toggleSceneApproval}
-                  onCopyToClipboard={copyToClipboard}
-                  onToggleOpenBox={handleToggleOpenBox}
-                  onDismissEmptyBox={handleDismissEmptyBox}
-                  onToggleTag={toggleTagOnItem}
-                  onUpdateNoteText={updateNoteText}
+                  listScrollRef={listScrollRef} filteredChapters={filteredChapters} hasAnyActiveFilter={hasAnyActiveFilter}
+                  activeSceneKey={activeScene?.key} activeClauseKey={activeClause?.key} englishOnly={englishOnly}
+                  notes={notes} openBoxes={openBoxes} onResetFilters={resetAllFilters} onSeekFullAndPlay={seekFullAndPlay}
+                  onToggleSceneApproval={toggleSceneApproval} onCopyToClipboard={copyToClipboard}
+                  onToggleOpenBox={handleToggleOpenBox} onDismissEmptyBox={handleDismissEmptyBox}
+                  onToggleTag={toggleTagOnItem} onUpdateNoteText={updateNoteText}
                 />
-
                 <ReviewBasket
-                  wsMode={wsMode}
-                  notes={notes}
-                  notesMarkdown={notesMarkdown}
-                  saveState={saveState}
-                  hasActiveEdition={Boolean(activeEdition)}
-                  onJumpToNote={handleJumpToNote}
-                  onDeleteNote={deleteSingleNote}
-                  onRequestClearNotes={() => setShowClearNotesModal(true)}
-                  onSaveNotes={saveNotesToWorkspace}
-                  onCopyForAgent={handleCopyForAgent}
-                  onCopyMarkdown={handleCopyMarkdown}
+                  wsMode={wsMode} notes={notes} notesMarkdown={notesMarkdown} saveState={saveState}
+                  hasActiveEdition={Boolean(activeEdition)} onJumpToNote={handleJumpToNote} onDeleteNote={deleteSingleNote}
+                  onRequestClearNotes={() => setShowClearNotesModal(true)} onSaveNotes={saveNotesToWorkspace}
+                  onCopyForAgent={handleCopyForAgent} onCopyMarkdown={handleCopyMarkdown}
                 />
               </>
             )}
@@ -1592,14 +1589,10 @@ export const ReviewApp: React.FC = () => {
       )}
 
       <BgmStudioPanel
-        isOpen={showBgmPanel}
-        isDryPreview={bundle.mode === 'dry-preview'}
-        mainPlayerIsPlaying={isPlaying}
-        onClose={() => setShowBgmPanel(false)}
-        onPauseMainPlayer={() => playerRef.current?.pause()}
-        onBgmSaved={handleBgmSaved}
-        onBgmStatusChange={(en) => setBgmEnabledHint(en)}
-        onToast={showToast}
+        isOpen={showBgmPanel} isDryPreview={bundle.mode === 'dry-preview'} mainPlayerIsPlaying={isPlaying}
+        onClose={() => setShowBgmPanel(false)} onPauseMainPlayer={() => playerRef.current?.pause()}
+        onBgmSaved={handleBgmSaved} onBgmStatusChange={(en) => setBgmEnabledHint(en)}
+        onRemixingChange={setBgmRemixing} onToast={showToast}
       />
 
       {wsMode && showExportModal && activeEdition && (

@@ -275,6 +275,7 @@ def stage_preview_bundle(
     fps: int,
     mode_name: str,
     avatar_override: str | None = None,
+    public_root_override: Path | None = None,
 ) -> tuple[Path, Path, str, Path]:
     """
     Persistently stage chapter WAVs & visual media into isolated `<public_root>/<preview_key>/`
@@ -286,7 +287,7 @@ def stage_preview_bundle(
     """
     from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
 
-    public_root = resolve_project_public_root(proj_dir, out_dir, slug)
+    public_root = public_root_override.resolve() if public_root_override else resolve_project_public_root(proj_dir, out_dir, slug)
     preview_rel = resolve_preview_key(slug, proj_dir, public_root=public_root)
     preview_pub_dir = public_root / preview_rel
     preview_pub_dir.mkdir(parents=True, exist_ok=True)

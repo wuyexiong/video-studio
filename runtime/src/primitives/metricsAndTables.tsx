@@ -311,7 +311,7 @@ export const PrimitiveMatrixCompare: React.FC<{ scene: StudioScene }> = ({ scene
                             borderRadius: 999,
                             background: itemActive ? pal.fg : pal.bg,
                             border: `1px solid ${pal.border}`,
-                            color: itemActive && col.tone !== 'neutral' ? '#141416' : pal.fg,
+                            color: itemActive ? '#141416' : pal.fg,
                             fontFamily: TOKENS.fontMono,
                             fontSize: 16,
                             fontWeight: 800,

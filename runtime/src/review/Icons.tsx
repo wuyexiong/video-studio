@@ -388,3 +388,21 @@ export const IconMessageSquare: React.FC<IconProps> = (p) => (
     <path d="M3 3.2H13C13.6 3.2 14 3.6 14 4.2V10.5C14 11.1 13.6 11.5 13 11.5H6.5L3.2 13.8V11.5H3C2.4 11.5 2 11.1 2 10.5V4.2C2 3.6 2.4 3.2 3 3.2Z" />
   </BaseIcon>
 );
+
+export const IconSpinner: React.FC<IconProps> = ({ size = 13, className }) => (
+  <BaseIcon size={size} className={className ? `vs-spin ${className}` : 'vs-spin'}>
+    <circle cx="8" cy="8" r="5.5" strokeOpacity="0.24" />
+    <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" />
+  </BaseIcon>
+);
+
+export const IconAvatarBear: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M4.6 4.7A1.9 1.9 0 1 1 2.7 7.1" />
+    <path d="M11.4 4.7A1.9 1.9 0 1 0 13.3 7.1" />
+    <circle cx="8" cy="8.7" r="4.8" />
+    <circle cx="6.3" cy="8.1" r="0.65" fill="currentColor" stroke="none" />
+    <circle cx="9.7" cy="8.1" r="0.65" fill="currentColor" stroke="none" />
+    <path d="M7.1 10.3Q8 11.1 8.9 10.3" />
+  </BaseIcon>
+);

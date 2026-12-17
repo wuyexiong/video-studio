@@ -1007,6 +1007,44 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
                 self.assertEqual(rmx_obj["mode"], "preview")
                 self.assertNotEqual(rmx_obj["bundleVersion"], ver_before)
                 self.assertTrue(any(f.endswith(".wav") for f in rmx_obj.get("chapterAudioFiles", [])))
+
+                st_prog, body_prog, _ = _req("GET", "/api/bgm/remix-progress")
+                self.assertEqual(st_prog, 200)
+                prog_obj = json.loads(body_prog)
+                self.assertTrue(prog_obj["ok"])
+                self.assertFalse(prog_obj["active"])
+                self.assertEqual(prog_obj["phase"], "done")
+                self.assertEqual(prog_obj["percent"], 100)
+                self.assertGreaterEqual(prog_obj["chapterTotal"], 1)
+
+                # 6. POST /api/project/avatar one-click toggle + legacy preview_bundle auto-heal on open_project
+                fake_avatar_dir = Path(self.tmp.name) / "fake_bear_pack"
+                fake_avatar_dir.mkdir(parents=True, exist_ok=True)
+                # Minimal 1x1 transparent PNG
+                min_png = base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+                )
+                (fake_avatar_dir / "idle.png").write_bytes(min_png)
+                (fake_avatar_dir / "talk.png").write_bytes(min_png)
+
+                with mock.patch.dict(os.environ, {"VSTUDIO_DEFAULT_AVATAR": str(fake_avatar_dir)}, clear=False):
+                    st_av_off, body_av_off, _ = _req("POST", "/api/project/avatar", {"enabled": False})
+                    self.assertEqual(st_av_off, 200)
+                    av_off_obj = json.loads(body_av_off)
+                    self.assertTrue(av_off_obj["ok"])
+                    self.assertFalse(av_off_obj["avatarEnabled"])
+                    self.assertIs(json.loads(self.zh_file.read_text(encoding="utf-8"))["avatar"], False)
+                    _, b_off_raw, _ = _req("GET", "/api/bundle")
+                    self.assertNotIn("avatar", json.loads(b_off_raw)["chapters"][0])
+
+                    st_av_on, body_av_on, _ = _req("POST", "/api/project/avatar", {"enabled": True})
+                    self.assertEqual(st_av_on, 200)
+                    av_on_obj = json.loads(body_av_on)
+                    self.assertTrue(av_on_obj["ok"])
+                    self.assertTrue(av_on_obj["avatarEnabled"])
+                    self.assertEqual(json.loads(self.zh_file.read_text(encoding="utf-8"))["avatar"], "default")
+                    _, b_on_raw, _ = _req("GET", "/api/bundle")
+                    self.assertTrue(json.loads(b_on_raw)["chapters"][0]["avatar"]["enabled"])
             finally:
                 server.shutdown()
                 server.server_close()

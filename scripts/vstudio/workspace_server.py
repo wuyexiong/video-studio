@@ -38,6 +38,7 @@ from .project_editor import (
     import_project_asset,
     rebuild_dry_preview_bundle,
     safe_slug_name,
+    set_project_avatar_visibility,
 )
 from .review_server import _MAX_NOTES_BODY_BYTES, _RANGE_RE, _atomic_write_text, _guess_mime, _read_json_safe
 from .studio_daemon import (
@@ -633,6 +634,13 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             return
         if not ctx:
             self._send_json({"ok": False, "error": "No active project open"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        if req_path == "/api/project/avatar":
+            try:
+                self._send_json(set_project_avatar_visibility(ctx["projFile"], ctx["outDir"], bool(payload.get("enabled", True))))
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
 
         if req_path == "/api/workspace/switch-edition":

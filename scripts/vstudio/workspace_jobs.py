@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .avatar import resolve_avatar_config
 from .bgm_library import clamp_bgm_duck_db, clamp_bgm_gain_db
 from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable
 from .mlx_audio_daemon import get_mlx_audio_daemon_status
@@ -22,6 +23,7 @@ from .project_editor import (
     EditHistoryStore,
     compute_file_sha256,
     discover_project_dir,
+    fast_patch_preview_bundle,
     rebuild_dry_preview_bundle,
     resolve_preview_paths,
 )
@@ -547,6 +549,14 @@ class WorkspaceState:
                 except Exception as exc:
                     bundle_err = str(exc)
                     print(f"[vstudio-workspace] Failed to build dry-preview bundle for {proj_file}: {exc}", file=sys.stderr, flush=True)
+            elif chosen.get("hasPreviewBundle"):
+                try:
+                    if resolve_avatar_config(proj_obj, proj_dir=proj_dir) is not None:
+                        pub_dir = resolve_preview_paths(proj_dir, out_dir, slug)["previewPubDir"]
+                        if pub_dir.is_dir() and not any(pub_dir.glob("avatar_*")):
+                            fast_patch_preview_bundle(proj_obj, proj_dir, out_dir, slug)
+                except Exception:
+                    pass
 
             self.active_project_dir = proj_dir
             self.active_edition_id = chosen["editionId"]

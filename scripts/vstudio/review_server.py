@@ -445,12 +445,25 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if parsed.path != "/api/notes":
             identity = self.state.load_identity()
             proj_dir, proj_file = self.state.resolve_project_context(identity)
-            handle_bgm_http_post(
+            if parsed.path == "/api/project/avatar":
+                if not proj_file:
+                    self._send_json({"ok": False, "error": "No active project JSON found"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    from .project_editor import set_project_avatar_visibility
+
+                    self._send_json(set_project_avatar_visibility(proj_file, self.state.out_dir, bool(payload.get("enabled", True))))
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if handle_bgm_http_post(
                 self, parsed.path, payload,
                 active_proj_dir=proj_dir,
                 active_proj_file=proj_file,
                 active_out_dir=self.state.out_dir,
-            )
+            ):
+                return
+            self._send_json({"ok": False, "error": "Not Found"}, status=HTTPStatus.NOT_FOUND)
             return
 
         notes = payload.get("notes")

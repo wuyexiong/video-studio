@@ -5,6 +5,7 @@ import { StudioFullVideo, type StudioPreviewProps } from '../../Root';
 import type { EditionSummary, ProjectSummary, RawProjectJson } from '../desktopBridge';
 import {
   IconArrowLeft,
+  IconAvatarBear,
   IconDownload,
   IconLayers,
   IconMaximize,
@@ -14,6 +15,7 @@ import {
   IconSidebar,
   IconSkipBack,
   IconSkipForward,
+  IconSpinner,
   IconVolume,
   IconVolumeMute,
 } from '../Icons';
@@ -62,6 +64,8 @@ interface TimelineStudioPageProps {
   activeEdition: EditionSummary | null;
   initialFrame: number;
   previewHud: boolean;
+  avatarEnabled?: boolean;
+  avatarToggling?: boolean;
   effectiveReviewSubMode: ReviewSubtitleMode;
   hasReviewText: boolean;
   exportSubtitlesEnabled: boolean;
@@ -78,6 +82,7 @@ interface TimelineStudioPageProps {
   onReturnToReview: (lastFrame: number) => void;
   onSwitchEdition: (editionId: string) => void;
   onToggleHud: () => void;
+  onToggleAvatar?: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
   onSelectRate: (rate: number) => void;
   onToggleMute: () => void;
@@ -102,6 +107,8 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   activeEdition,
   initialFrame,
   previewHud,
+  avatarEnabled = false,
+  avatarToggling = false,
   effectiveReviewSubMode,
   hasReviewText,
   exportSubtitlesEnabled,
@@ -118,6 +125,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   onReturnToReview,
   onSwitchEdition,
   onToggleHud,
+  onToggleAvatar,
   onSelectSubMode,
   onSelectRate,
   onToggleMute,
@@ -605,6 +613,18 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
           >
             HUD:{previewHud ? '开' : '关'}
           </button>
+          {onToggleAvatar && (
+            <button
+              type="button"
+              className={`rv-btn ${avatarToggling || avatarEnabled ? 'active' : 'ghost'} ${avatarToggling ? 'is-loading' : ''}`}
+              onClick={onToggleAvatar}
+              disabled={avatarToggling}
+              title="一键显示 / 隐藏画面中的小熊 IP 形象（同步更新工程配置与 V3 轨道）"
+            >
+              {avatarToggling ? <IconSpinner size={12} /> : <IconAvatarBear size={12} />}
+              小熊:{avatarEnabled ? '开' : '关'}
+            </button>
+          )}
           <ReviewSubModeToggle
             mode={effectiveReviewSubMode}
             hasReviewText={hasReviewText}

@@ -358,6 +358,28 @@ export interface SaveProjectBgmResponse {
   message?: string;
 }
 
+export interface BgmRemixProgressResponse {
+  ok: boolean;
+  active: boolean;
+  phase: 'idle' | 'saving' | 'loading_engine' | 'mixing_chapter' | 'mastering_bundle' | 'done' | 'error' | string;
+  percent: number;
+  stepLabel: string;
+  chapterCurrent: number;
+  chapterTotal: number;
+  elapsedMs: number;
+}
+
+export interface SetProjectAvatarResponse {
+  ok: boolean;
+  avatarEnabled: boolean;
+  rawAvatar: unknown;
+  packName: string;
+  sourceHash: string;
+  bundleVersion: string;
+  lintWarnings: string[];
+  history?: EditHistoryStatus;
+}
+
 export interface VStudioDesktopAPI {
   isDesktop: boolean;
   platform: string;
@@ -554,6 +576,12 @@ export const workspaceApi = {
     apiJson<SaveProjectBgmResponse>('/api/project/bgm', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  getBgmRemixProgress: () => apiJson<BgmRemixProgressResponse>('/api/bgm/remix-progress'),
+  setProjectAvatar: (enabled: boolean) =>
+    apiJson<SetProjectAvatarResponse>('/api/project/avatar', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
     }),
 
   listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),

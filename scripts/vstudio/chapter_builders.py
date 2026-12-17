@@ -389,6 +389,7 @@ def build_chapters_passthrough_mode(
     cache_dir: Path,
     fps: int = 30,
     proj_dir: Path | None = None,
+    on_chapter_done=None,
 ) -> list[dict]:
     """
     Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
@@ -547,15 +548,14 @@ def build_chapters_passthrough_mode(
             )
             sf.write(str(ch_wav), out_arr, sr, subtype="PCM_16")
 
-        chapters_out.append({
-            "chapterIndex": ch_i + 1,
-            "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
-            "chapterStartOffsetSec": round(total_samples_acc / float(sr), 3),
-            "chapterDurationSec": ch_dur,
-            "audioAbsPath": str(ch_wav),
-            "scenes": scenes_payload,
-            "captions": captions_payload,
-        })
+        ch_obj = {
+            "chapterIndex": ch_i + 1, "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
+            "chapterStartOffsetSec": round(total_samples_acc / float(sr), 3), "chapterDurationSec": ch_dur,
+            "audioAbsPath": str(ch_wav), "scenes": scenes_payload, "captions": captions_payload,
+        }
+        chapters_out.append(ch_obj)
+        if on_chapter_done is not None:
+            on_chapter_done(ch_obj)
         total_samples_acc += len(ch_arr)
 
     total_global_sec = round(total_samples_acc / float(sr), 3)

@@ -590,3 +590,59 @@ def apply_undo_or_redo(proj_file: Path, out_dir: Path, direction: str = "undo") 
         "dirtyTts": compute_dirty_tts_clauses(restored_proj, read_json_dict(paths["bundlePath"])),
         "source": restored_proj,
     }
+
+
+def set_project_avatar_visibility(proj_file: Path, out_dir: Path, enabled: bool) -> dict[str, Any]:
+    """Atomically toggle Little Bear IP (`avatar`) on/off in `video_project*.json` and hot-patch preview bundle in <50ms."""
+    proj_file, proj_dir, out_dir = proj_file.resolve(), proj_file.resolve().parent, out_dir.resolve()
+    orig_raw_text = proj_file.read_text(encoding="utf-8")
+    proj = json.loads(orig_raw_text)
+    slug = str(proj.get("slug") or proj_file.stem)
+
+    mutated = copy.deepcopy(proj)
+    prev_av = mutated.get("avatar")
+    if enabled:
+        if isinstance(prev_av, dict):
+            next_av: Any = {**prev_av, "enabled": True}
+        else:
+            next_av = "default"
+        mutated["avatar"] = next_av
+        av_cfg = resolve_avatar_config(mutated, proj_dir=proj_dir)
+        if not av_cfg:
+            raise ValueError(
+                "未检测到全局默认小熊 IP 素材包，请在 .vstudio.local.json 中配置 \"default_avatar\" 目录路径"
+            )
+    else:
+        if isinstance(prev_av, dict):
+            next_av = {**prev_av, "enabled": False}
+        else:
+            next_av = False
+        mutated["avatar"] = next_av
+        av_cfg = None
+
+    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
+    tmp_p.write_text(new_raw_text, encoding="utf-8")
+    tmp_p.replace(proj_file)
+
+    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+        orig_raw_text, new_hash, "显示小熊 IP" if enabled else "隐藏小熊 IP"
+    )
+    paths = resolve_preview_paths(proj_dir, out_dir, slug)
+    existing_identity = read_json_dict(paths["studioPropsPath"])
+    patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+    if patched is None and not paths["bundlePath"].is_file():
+        patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
+
+    return {
+        "ok": True,
+        "avatarEnabled": bool(av_cfg),
+        "rawAvatar": mutated["avatar"],
+        "packName": str((av_cfg or {}).get("packName") or ""),
+        "sourceHash": new_hash,
+        "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
+        "lintWarnings": lint_warnings,
+        "history": hist_status,
+    }

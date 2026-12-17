@@ -28,6 +28,43 @@ from .config import (
 
 
 _SFX_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
+_BGM_PCM_CACHE: dict[tuple[str, int, int, int], np.ndarray] = {}
+_MAX_CACHED_BGM_SAMPLES = 20 * 60 * 48000
+
+
+def _load_or_slice_bgm_mono(bgm_file: Path, sr: int, start_sec: float, n_len: int) -> np.ndarray:
+    """Decode BGM once into a bounded 2-track RAM cache and slice chapter windows with seamless loop wrap."""
+    st = bgm_file.stat()
+    cache_key = (str(bgm_file), int(st.st_size), int(st.st_mtime_ns), int(sr))
+    full_pcm = _BGM_PCM_CACHE.get(cache_key)
+    if full_pcm is None and st.st_size <= 80 * 1024 * 1024:
+        decoded = _decode_audio_mono_f32(bgm_file, sr=sr)
+        if 0 < len(decoded) <= _MAX_CACHED_BGM_SAMPLES:
+            if len(_BGM_PCM_CACHE) >= 2:
+                _BGM_PCM_CACHE.pop(next(iter(_BGM_PCM_CACHE)), None)
+            _BGM_PCM_CACHE[cache_key] = decoded
+            full_pcm = decoded
+    if full_pcm is not None and len(full_pcm) > 0:
+        total_n = len(full_pcm)
+        start_idx = int(round(max(0.0, float(start_sec)) * sr)) % total_n
+        if start_idx + n_len <= total_n:
+            return full_pcm[start_idx : start_idx + n_len].astype(np.float32, copy=True)
+        head = full_pcm[start_idx:]
+        rem = n_len - len(head)
+        q, r = divmod(rem, total_n)
+        parts = [head]
+        if q > 0:
+            parts.extend([full_pcm] * q)
+        if r > 0:
+            parts.append(full_pcm[:r])
+        return np.concatenate(parts).astype(np.float32, copy=True)
+    dur_sec = (n_len / float(sr)) + 0.15
+    bgm = _decode_audio_mono_f32(bgm_file, sr=sr, start_sec=max(0.0, float(start_sec)), duration_sec=dur_sec, loop=True)
+    if len(bgm) == 0:
+        return bgm
+    if len(bgm) < n_len:
+        bgm = np.tile(bgm, int(np.ceil(n_len / float(len(bgm)))))
+    return bgm[:n_len].astype(np.float32, copy=True)
 
 
 def resolve_pause_scale(proj: dict, ch: dict | None = None, sc: dict | None = None) -> float:
@@ -247,17 +284,13 @@ def render_ducked_bgm_track(
     n_len = len(voice_mono)
     if n_len <= 0:
         return None
-    dur_sec = (n_len / float(sr)) + 0.15
     try:
-        bgm = _decode_audio_mono_f32(bgm_file, sr=sr, start_sec=max(0.0, float(chapter_start_sec)), duration_sec=dur_sec, loop=True)
+        bgm = _load_or_slice_bgm_mono(bgm_file, sr=sr, start_sec=float(chapter_start_sec), n_len=n_len)
     except Exception as exc:
         print(f"[BGM Warn] Failed decoding BGM {bgm_file.name} ({exc}); continuing without music bed.")
         return None
     if len(bgm) == 0:
         return None
-    if len(bgm) < n_len:
-        bgm = np.tile(bgm, int(np.ceil(n_len / float(len(bgm)))))
-    bgm = bgm[:n_len].astype(np.float32)
 
     rms = float(np.sqrt(np.mean(bgm * bgm))) + 1e-8
     base_gain_db = float(cfg.get("gain_db", -28.0))

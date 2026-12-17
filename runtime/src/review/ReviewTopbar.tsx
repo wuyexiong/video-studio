@@ -4,6 +4,7 @@ import type { EditionSummary, ProjectSummary } from './desktopBridge';
 import {
   IconActivity,
   IconArrowLeft,
+  IconAvatarBear,
   IconBrandMark,
   IconCheck,
   IconDiff,
@@ -15,6 +16,7 @@ import {
   IconLayers,
   IconMusic,
   IconPlay,
+  IconSpinner,
 } from './Icons';
 import { ReviewSubModeToggle } from './ReviewControls';
 import { formatTimecode } from './timelineIndex';
@@ -29,8 +31,11 @@ interface ReviewTopbarProps {
   viewMode: 'full' | 'diff' | 'storyboard';
   changedSceneCount: number;
   previewHud: boolean;
+  avatarEnabled: boolean;
+  avatarToggling?: boolean;
   bgmEnabled: boolean;
   bgmPanelOpen: boolean;
+  bgmRemixing?: boolean;
   effectiveReviewSubMode: ReviewSubtitleMode;
   hasReviewText: boolean;
   exportSubtitlesEnabled: boolean;
@@ -43,6 +48,7 @@ interface ReviewTopbarProps {
   onSwitchEdition: (editionId: string) => void;
   onSelectViewMode: (mode: 'full' | 'diff' | 'storyboard') => void;
   onToggleHud: () => void;
+  onToggleAvatar: () => void;
   onToggleBgmPanel: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
   onOpenProjectDir: () => void;
@@ -62,8 +68,11 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   viewMode,
   changedSceneCount,
   previewHud,
+  avatarEnabled,
+  avatarToggling = false,
   bgmEnabled,
   bgmPanelOpen,
+  bgmRemixing = false,
   effectiveReviewSubMode,
   hasReviewText,
   exportSubtitlesEnabled,
@@ -76,6 +85,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   onSwitchEdition,
   onSelectViewMode,
   onToggleHud,
+  onToggleAvatar,
   onToggleBgmPanel,
   onSelectSubMode,
   onOpenProjectDir,
@@ -166,12 +176,22 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
           </button>
           <button
             type="button"
-            className={`rv-btn ${bgmPanelOpen || bgmEnabled ? 'active' : 'ghost'}`}
+            className={`rv-btn ${avatarToggling || avatarEnabled ? 'active' : 'ghost'} ${avatarToggling ? 'is-loading' : ''}`}
+            onClick={onToggleAvatar}
+            disabled={avatarToggling}
+            title="一键显示 / 隐藏画面中的小熊 IP 形象（同步写回工程配置并即时热刷新预览）"
+          >
+            {avatarToggling ? <IconSpinner size={12} /> : <IconAvatarBear size={12} />}
+            小熊:{avatarEnabled ? '开' : '关'}
+          </button>
+          <button
+            type="button"
+            className={`rv-btn ${bgmRemixing || bgmPanelOpen || bgmEnabled ? 'active' : 'ghost'}`}
             onClick={onToggleBgmPanel}
             title="打开 BGM 曲库试听、音量闪避调节与秒级预览重混面板"
           >
-            <IconMusic size={12} />
-            BGM:{bgmEnabled ? '开' : '关'}
+            {bgmRemixing ? <IconSpinner size={12} /> : <IconMusic size={12} />}
+            {bgmRemixing ? 'BGM:重混中' : `BGM:${bgmEnabled ? '开' : '关'}`}
           </button>
           <ReviewSubModeToggle
             mode={effectiveReviewSubMode}
