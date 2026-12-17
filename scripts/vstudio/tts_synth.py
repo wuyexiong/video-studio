@@ -353,18 +353,22 @@ def synth_and_align_clause(
     n_units = max(1, count_units(clean_tts))
     sr = 48000
 
+    is_cache_only = bool(getattr(aligner, "cache_only", False))
     if wav_cache.exists() and json_cache.exists():
         try:
             meta = json.loads(json_cache.read_text(encoding="utf-8"))
             cached_wav, cached_sr = sf.read(str(wav_cache), dtype="float32")
+            if is_cache_only and len(cached_wav) > 0:
+                return wav_cache, float(meta["duration"]), meta.get("chars", []), vid, eff_preset
             ok, reason = is_healthy_clause_audio(cached_wav, cached_sr, meta.get("chars", []), n_units, expected_text=clean_tts)
             if ok:
                 return wav_cache, float(meta["duration"]), meta["chars"], vid, eff_preset
             print(f"[VoiceClone Guard] Purging unhealthy cached clause ({reason}): {clean_tts}")
         except Exception:
             pass
-        wav_cache.unlink(missing_ok=True)
-        json_cache.unlink(missing_ok=True)
+        if not is_cache_only:
+            wav_cache.unlink(missing_ok=True)
+            json_cache.unlink(missing_ok=True)
 
     if hasattr(aligner, "ensure_ready"):
         aligner.ensure_ready()
@@ -568,6 +572,7 @@ def synth_and_align_group(
     g_meta_path = cache_dir / f"group_{g_key}.json"
     sr = 48000
 
+    is_cache_only = bool(getattr(aligner, "cache_only", False))
     if g_meta_path.exists():
         try:
             g_meta = json.loads(g_meta_path.read_text(encoding="utf-8"))
@@ -578,8 +583,12 @@ def synth_and_align_group(
                     out_cached = []
                     break
                 cw, csr = sf.read(str(wp), dtype="float32")
-                ok_g, _ = is_healthy_clause_audio(cw, csr, item["chars"], max(1, count_units(norm_list[idx])), expected_text=norm_list[idx])
-                if not ok_g:
+                if not is_cache_only:
+                    ok_g, _ = is_healthy_clause_audio(cw, csr, item["chars"], max(1, count_units(norm_list[idx])), expected_text=norm_list[idx])
+                    if not ok_g:
+                        out_cached = []
+                        break
+                elif len(cw) == 0:
                     out_cached = []
                     break
                 out_cached.append((wp, float(item["duration"]), item["chars"], vid, eff_preset))

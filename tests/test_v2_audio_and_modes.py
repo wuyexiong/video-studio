@@ -1022,6 +1022,85 @@ class TestV2AudioAndModes(unittest.TestCase):
             self.assertAlmostEqual(fq1, 220.0, delta=8.0)
             self.assertAlmostEqual(fq2, 660.0, delta=8.0)
 
+    def test_bgm_remix_falls_back_from_uncached_group_to_cached_clauses_and_preserves_best_of_n_cache(self) -> None:
+        from unittest import mock
+        import soundfile as sf
+        from vstudio import chapter_builders as cb, config, text_norm, tts_synth
+
+        with tempfile.TemporaryDirectory() as td:
+            proj_dir = Path(td) / "proj"
+            cache_dir = Path(td) / "cache"
+            bgm_dir = proj_dir / "assets" / "bgm"
+            bgm_dir.mkdir(parents=True)
+            cache_dir.mkdir(parents=True)
+            ref_wav = Path(td) / "ref_en.wav"
+            sr = 48000
+            t = np.arange(int(1.0 * sr), dtype=np.float32) / sr
+            sf.write(str(ref_wav), (0.15 * np.sin(2 * np.pi * 200.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+            sf.write(str(bgm_dir / "bed.wav"), (0.22 * np.sin(2 * np.pi * 330.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+
+            fake_reg = {
+                "default_voice": "english",
+                "voices": {
+                    "english": {
+                        "gpt_weights": "g.ckpt",
+                        "sovits_weights": "s.pth",
+                        "presets": {"en": {"ref_audio_path": str(ref_wav), "prompt_text": "Reference English line.", "prompt_lang": "en"}},
+                    }
+                },
+            }
+
+            # Pre-populate ONLY individual clause cache files (no group_*.json) — mimicking a group that fell back during --preview!
+            # Clause 2 intentionally has ultra-low energy (simulating a best-of-N fallback candidate that must NOT be purged in cache_only mode!)
+            clauses_txt = ["First clause cached.", "Second best of N clause."]
+            created_files: list[Path] = []
+            for idx, txt in enumerate(clauses_txt):
+                clean_tts = text_norm.normalize_tts_text(txt, lang="en")
+                weight_sig = f"english|g.ckpt|s.pth|{ref_wav.name}|"
+                key = config.sha256_str(f"v8_seeded_clause|{weight_sig}|en|1.000|{clean_tts}")
+                wp = cache_dir / f"clause_{key}.wav"
+                jp = cache_dir / f"clause_{key}.json"
+                sig = (0.12 * np.sin(2 * np.pi * 260.0 * t)).astype(np.float32) if idx == 0 else (0.0005 * np.sin(2 * np.pi * 260.0 * t)).astype(np.float32)
+                sf.write(str(wp), sig, sr, subtype="PCM_16")
+                jp.write_text(
+                    json.dumps({"duration": 1.0, "chars": [{"text": clean_tts, "start": 0.0, "end": 1.0}], "voice": "english", "preset": "en"}),
+                    encoding="utf-8",
+                )
+                created_files.extend([wp, jp])
+
+            proj = {
+                "slug": "bgm_group_fallback_demo",
+                "title": "BGM Group Fallback",
+                "default_voice": "english",
+                "default_preset": "en",
+                "fps": 30,
+                "speed_factor": 1.0,
+                "bgm": {"enabled": True, "file": "assets/bgm/bed.wav", "gain_db": -28.0, "duck_db": -7.0},
+                "chapters": [
+                    {
+                        "title": "Ch 1",
+                        "scenes": [
+                            {
+                                "id": "ch1_s1",
+                                "primitive": "chapter_card",
+                                "sfx": False,
+                                "clauses": clauses_txt,
+                                "data": {"mode": "flash_stamp", "eyebrow": "CH 01", "headline": "Fallback"},
+                            }
+                        ],
+                    }
+                ],
+            }
+
+            with mock.patch.object(cb, "load_voice_registry", return_value=fake_reg):
+                chapters = cb.build_chapters_clone_mode(
+                    proj, cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+            self.assertEqual(len(chapters), 1)
+            self.assertTrue(Path(chapters[0]["audioAbsPath"]).is_file())
+            for f in created_files:
+                self.assertTrue(f.is_file(), f"Cache-only remix must never delete cached file {f.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

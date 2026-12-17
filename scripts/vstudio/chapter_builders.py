@@ -115,6 +115,8 @@ class TTSCacheMissError(RuntimeError):
 class _CacheOnlyTTSRuntime:
     """Guard runtime ensuring BGM-only remixes 100% skip TTS synthesis and MLX forced alignment."""
 
+    cache_only: bool = True
+
     def ensure_ready(self) -> None:
         raise TTSCacheMissError("TTS synthesis is forbidden during cached audio-only BGM remix.")
 
@@ -197,17 +199,16 @@ def build_chapters_clone_mode(
             )
             for grp_indices, grp_texts, v0, p0 in planned_groups:
                 if len(grp_indices) >= 2:
-                    grp_res = synth_and_align_group(
-                        grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
-                    )
+                    try:
+                        grp_res = synth_and_align_group(grp_texts, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt)
+                    except TTSCacheMissError:
+                        grp_res = None
                     if grp_res and len(grp_res) == len(grp_indices):
                         for k_pos, orig_i in enumerate(grp_indices):
                             synthed_clauses[orig_i] = grp_res[k_pos]
                         continue
                 for orig_i, single_t in zip(grp_indices, grp_texts):
-                    synthed_clauses[orig_i] = synth_and_align_clause(
-                        single_t, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt
-                    )
+                    synthed_clauses[orig_i] = synth_and_align_clause(single_t, p0, speed, cache_dir, tts_rt, voice=v0, reg=reg, asr_engine=tts_rt)
 
             for c_idx, cl in enumerate(clauses_in):
                 tts_txt = cl.get("tts_text") or cl["display_text"]
