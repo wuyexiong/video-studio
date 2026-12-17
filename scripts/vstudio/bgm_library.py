@@ -18,6 +18,16 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from .bgm_segments import (
+    DEFAULT_BGM_CROSSFADE_SEC,
+    apply_cli_bgm_overrides_impl,
+    build_saved_bgm_entry,
+    clamp_bgm_crossfade_sec,
+    enrich_bgm_segments,
+    extract_project_chapters_for_bgm,
+    format_normalized_bgm_summary,
+    parse_raw_bgm_segments,
+)
 from .config import FFMPEG, SKILL_ROOT, find_banned_bgm_reason, sha256_str
 
 
@@ -161,47 +171,20 @@ def apply_cli_bgm_overrides(
     bgm_gain_db: float | None = None, bgm_duck_db: float | None = None,
 ) -> None:
     """Apply in-memory CLI BGM overrides (`--bgm`, `--no-bgm`, `--bgm-gain-db`, `--bgm-duck-db`) without mutating disk JSON."""
-    has_bgm_arg = bgm is not None and str(bgm).strip() != ""
-    if no_bgm and has_bgm_arg:
-        raise ValueError("Choose either --bgm or --no-bgm, not both.")
-    if no_bgm:
-        proj["bgm"] = None
-        return
-
-    cur = proj.get("bgm")
-    if has_bgm_arg:
-        b_str = str(bgm).strip()
-        if b_str.lower() in _DISABLE_TOKENS:
-            proj["bgm"] = None
-            return
-        cfg = dict(cur) if isinstance(cur, dict) else {}
-        cfg["enabled"] = True
-        cfg["file"] = b_str
-        cfg.setdefault("gain_db", DEFAULT_BGM_GAIN_DB)
-        cfg.setdefault("duck_db", DEFAULT_BGM_DUCK_DB)
-        cur = cfg
-        proj["bgm"] = cur
-
-    if bgm_gain_db is not None or bgm_duck_db is not None:
-        if isinstance(cur, str) and cur.strip() and cur.strip().lower() not in _DISABLE_TOKENS:
-            cur = {"enabled": True, "file": cur.strip(), "gain_db": DEFAULT_BGM_GAIN_DB, "duck_db": DEFAULT_BGM_DUCK_DB}
-        elif cur is None and bgm is None:
-            cur = None
-        if isinstance(cur, dict):
-            cur = dict(cur)
-            if bgm_gain_db is not None:
-                cur["gain_db"] = clamp_bgm_gain_db(bgm_gain_db)
-            if bgm_duck_db is not None:
-                cur["duck_db"] = clamp_bgm_duck_db(bgm_duck_db)
-            proj["bgm"] = cur
+    apply_cli_bgm_overrides_impl(
+        proj, bgm=bgm, no_bgm=no_bgm, bgm_gain_db=bgm_gain_db, bgm_duck_db=bgm_duck_db,
+        default_gain_db=DEFAULT_BGM_GAIN_DB, default_duck_db=DEFAULT_BGM_DUCK_DB,
+        clamp_gain_fn=clamp_bgm_gain_db, clamp_duck_fn=clamp_bgm_duck_db,
+    )
 
 
-def normalize_bgm_config(raw_bgm: Any, proj_dir: Path | None = None) -> dict[str, Any]:
-    """Normalize project `bgm` field (None | bool | str | dict) into a predictable UI/API structure."""
+def normalize_bgm_config(raw_bgm: Any, proj_dir: Path | None = None, total_chapters: int | None = None) -> dict[str, Any]:
+    """Normalize project `bgm` field (None | bool | str | dict, single or segments[]) into a predictable UI/API structure."""
     enabled, file_ref = False, ""
     gain_db, duck_db = DEFAULT_BGM_GAIN_DB, DEFAULT_BGM_DUCK_DB
     mute_scenes: list[str] = []
-    fade_in_sec, fade_out_sec = 0.8, 1.2
+    fade_in_sec, fade_out_sec, crossfade_sec = 0.8, 1.2, DEFAULT_BGM_CROSSFADE_SEC
+    segments: list[dict[str, Any]] = []
 
     if isinstance(raw_bgm, str):
         s = raw_bgm.strip()
@@ -212,9 +195,17 @@ def normalize_bgm_config(raw_bgm: Any, proj_dir: Path | None = None) -> dict[str
         file_ref = str(raw_bgm.get("file") or raw_bgm.get("name") or "").strip()
         if file_ref.lower() in _DISABLE_TOKENS:
             file_ref = ""
-        enabled = (raw_bgm.get("enabled") is not False) and bool(file_ref)
         gain_db = clamp_bgm_gain_db(raw_bgm.get("gain_db"), DEFAULT_BGM_GAIN_DB)
         duck_db = clamp_bgm_duck_db(raw_bgm.get("duck_db"), DEFAULT_BGM_DUCK_DB)
+        crossfade_sec = clamp_bgm_crossfade_sec(raw_bgm.get("crossfade_sec", raw_bgm.get("crossfadeSec")))
+        parsed_segs = parse_raw_bgm_segments(
+            raw_bgm, default_gain_db=gain_db, default_duck_db=duck_db,
+            clamp_gain_fn=clamp_bgm_gain_db, clamp_duck_fn=clamp_bgm_duck_db, total_chapters=total_chapters,
+        )
+        segments = enrich_bgm_segments(parsed_segs, proj_dir=proj_dir, resolve_file_fn=resolve_bgm_file_light)
+        if not file_ref and segments:
+            file_ref = segments[0]["file"]
+        enabled = (raw_bgm.get("enabled") is not False) and bool(file_ref or segments)
         raw_mutes = raw_bgm.get("mute_scenes")
         if isinstance(raw_mutes, list):
             seen_m: set[str] = set()
@@ -232,25 +223,21 @@ def normalize_bgm_config(raw_bgm: Any, proj_dir: Path | None = None) -> dict[str
             pass
 
     resolved = resolve_bgm_file_light(file_ref, proj_dir=proj_dir) if file_ref else None
+    mode = "segments" if segments else "single"
+    any_exists = any(s["exists"] for s in segments) if segments else bool(resolved and resolved.is_file())
     return {
-        "enabled": enabled, "file": file_ref, "gain_db": gain_db, "duck_db": duck_db,
+        "enabled": enabled, "mode": mode, "file": file_ref, "gain_db": gain_db, "duck_db": duck_db,
+        "crossfade_sec": crossfade_sec, "segments": segments,
         "mute_scenes": mute_scenes, "fade_in_sec": round(fade_in_sec, 2), "fade_out_sec": round(fade_out_sec, 2),
         "resolvedPath": str(resolved) if resolved else "",
         "resolvedName": resolved.name if resolved else (Path(file_ref).name if file_ref else ""),
-        "exists": bool(resolved and resolved.is_file()),
+        "exists": any_exists,
     }
 
 
-def format_active_bgm_summary(raw_bgm: Any, proj_dir: Path | None = None) -> str | None:
+def format_active_bgm_summary(raw_bgm: Any, proj_dir: Path | None = None, total_chapters: int | None = None) -> str | None:
     """Format post-export BGM telemetry summary line when BGM is active and resolved."""
-    norm = normalize_bgm_config(raw_bgm, proj_dir=proj_dir)
-    if not norm["enabled"] or not norm["exists"]:
-        return None
-    mutes_str = ",".join(norm["mute_scenes"]) if norm["mute_scenes"] else "none"
-    return (
-        f"==> [BGM Mix] track={norm['resolvedName']} | "
-        f"gain_db={norm['gain_db']:.1f} dB | duck_db={norm['duck_db']:.1f} dB | mute_scenes={mutes_str}"
-    )
+    return format_normalized_bgm_summary(normalize_bgm_config(raw_bgm, proj_dir=proj_dir, total_chapters=total_chapters))
 
 
 def probe_audio_duration_sec(audio_path: Path) -> float:
@@ -430,11 +417,15 @@ def scan_bgm_library(
 
     shared_dir = get_primary_shared_bgm_dir(ensure_exists=False)
     proj_bgm_dir = str((proj_dir.resolve() / "assets" / "bgm")) if proj_dir else ""
+    chapters_meta = extract_project_chapters_for_bgm(proj)
     return {
         "ok": True, "sharedDir": str(shared_dir), "sharedDirExists": shared_dir.is_dir(),
         "projectBgmDir": proj_bgm_dir,
-        "currentBgm": normalize_bgm_config(proj.get("bgm") if isinstance(proj, dict) else None, proj_dir=proj_dir),
-        "scenes": _extract_project_scenes_for_bgm(proj), "tracks": tracks,
+        "currentBgm": normalize_bgm_config(
+            proj.get("bgm") if isinstance(proj, dict) else None,
+            proj_dir=proj_dir, total_chapters=len(chapters_meta) or None,
+        ),
+        "chapters": chapters_meta, "scenes": _extract_project_scenes_for_bgm(proj), "tracks": tracks,
     }
 
 
@@ -657,34 +648,13 @@ def save_project_bgm_config(
     proj = json.loads(orig_raw_text)
     slug = str(proj.get("slug") or proj_file.stem)
 
-    enabled = bool(payload.get("enabled", True))
-    file_ref = str(payload.get("file") or "").strip()
-    if file_ref.lower() in _DISABLE_TOKENS:
-        file_ref = ""
-    if file_ref:
-        banned = find_banned_bgm_reason(file_ref)
-        if banned:
-            raise ValueError(f"[Audio Hygiene] {banned}")
-    if enabled and not file_ref:
-        enabled = False
-
-    gain_db = clamp_bgm_gain_db(payload.get("gain_db", payload.get("gainDb")), DEFAULT_BGM_GAIN_DB)
-    duck_db = clamp_bgm_duck_db(payload.get("duck_db", payload.get("duckDb")), DEFAULT_BGM_DUCK_DB)
-    raw_mutes = payload.get("mute_scenes", payload.get("muteScenes"))
-    mute_scenes: list[str] = []
-    if isinstance(raw_mutes, list):
-        seen_m: set[str] = set()
-        for m in raw_mutes:
-            sid = str(m or "").strip()
-            if sid and sid not in seen_m:
-                seen_m.add(sid)
-                mute_scenes.append(sid)
-
+    total_ch = max(1, len(extract_project_chapters_for_bgm(proj)))
     mutated = copy.deepcopy(proj)
-    prev_bgm = mutated.get("bgm")
-    new_bgm: dict[str, Any] = dict(prev_bgm) if isinstance(prev_bgm, dict) else {}
-    new_bgm.pop("name", None)
-    new_bgm.update({"enabled": enabled, "file": file_ref, "gain_db": gain_db, "duck_db": duck_db, "mute_scenes": mute_scenes})
+    new_bgm, label_track = build_saved_bgm_entry(
+        mutated.get("bgm"), payload, total_chapters=total_ch,
+        default_gain_db=DEFAULT_BGM_GAIN_DB, default_duck_db=DEFAULT_BGM_DUCK_DB,
+        find_banned_fn=find_banned_bgm_reason, clamp_gain_fn=clamp_bgm_gain_db, clamp_duck_fn=clamp_bgm_duck_db,
+    )
     mutated["bgm"] = new_bgm
     if mutated.get("ambient_bed") is True:
         mutated["ambient_bed"] = False
@@ -697,7 +667,6 @@ def save_project_bgm_config(
     tmp_p.write_text(new_raw_text, encoding="utf-8")
     tmp_p.replace(proj_file)
 
-    label_track = Path(file_ref).name if (enabled and file_ref) else "关闭"
     hist_status = EditHistoryStore(out_dir, slug).record_before_write(
         orig_raw_text, new_hash, f"更新 BGM ({label_track})"
     )
@@ -718,8 +687,8 @@ def save_project_bgm_config(
             remix_res["mode"] = str(patched_meta.get("mode") or "")
 
     return {
-        "ok": True, "bgm": normalize_bgm_config(mutated["bgm"], proj_dir=proj_dir), "rawBgm": mutated["bgm"],
-        "sourceHash": new_hash, "lintWarnings": lint_warnings, "history": hist_status, **remix_res,
+        "ok": True, "bgm": normalize_bgm_config(mutated["bgm"], proj_dir=proj_dir, total_chapters=total_ch),
+        "rawBgm": mutated["bgm"], "sourceHash": new_hash, "lintWarnings": lint_warnings, "history": hist_status, **remix_res,
     }
 
 

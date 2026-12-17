@@ -233,7 +233,12 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
       if (sc) {
         return {
           key: sc.sceneId,
-          label: resolved.kind === 'bgm' ? `全片 BGM (${sc.sceneId})` : `${sc.sceneId} · ${sc.primitive}`,
+          label:
+            resolved.kind === 'bgm'
+              ? resolved.clip.segmentIndex !== undefined
+                ? `BGM 段${resolved.clip.segmentIndex} (${sc.sceneId})`
+                : `全片 BGM (${sc.sceneId})`
+              : `${sc.sceneId} · ${sc.primitive}`,
           sceneId: sc.sceneId,
           base: {
             key: sc.sceneId,
@@ -957,11 +962,27 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
           <div className="nle-insp-card">
             <div className="nle-insp-sec-title">
               <span>背景音乐与闪避参数</span>
-              <span>{resolved.clip.kind === 'bgm' ? 'BGM 音轨' : '环境底噪'}</span>
+              <span>
+                {resolved.clip.kind === 'bgm'
+                  ? resolved.clip.segmentIndex !== undefined
+                    ? `BGM 接力 · 段${resolved.clip.segmentIndex}`
+                    : 'BGM 音轨'
+                  : '环境底噪'}
+              </span>
             </div>
             <div className="nle-kv-grid">
               <span className="nle-kv-k">音频来源</span>
               <span className="nle-kv-v">{resolved.clip.filePath}</span>
+              {resolved.clip.fromChapter !== undefined && resolved.clip.toChapter !== undefined && (
+                <>
+                  <span className="nle-kv-k">生效章节</span>
+                  <span className="nle-kv-v">
+                    {resolved.clip.fromChapter === resolved.clip.toChapter
+                      ? `Ch${String(resolved.clip.fromChapter).padStart(2, '0')}`
+                      : `Ch${String(resolved.clip.fromChapter).padStart(2, '0')} – Ch${String(resolved.clip.toChapter).padStart(2, '0')}`}
+                  </span>
+                </>
+              )}
               <span className="nle-kv-k">基础增益</span>
               <span className="nle-kv-v">{resolved.clip.gainDb} dB</span>
               <span className="nle-kv-k">人声闪避</span>
@@ -969,6 +990,7 @@ export const TimelineClipInspector: React.FC<TimelineClipInspectorProps> = React
               <span className="nle-kv-k">淡入 / 淡出</span>
               <span className="nle-kv-v">
                 {resolved.clip.fadeInSec}s / {resolved.clip.fadeOutSec}s
+                {resolved.clip.crossfadeSec !== undefined ? ` (段间过渡 ${resolved.clip.crossfadeSec}s)` : ''}
               </span>
               <span className="nle-kv-k">循环模式</span>
               <span className="nle-kv-v">{resolved.clip.loop ? '自动循环铺满全片' : '单次播放'}</span>

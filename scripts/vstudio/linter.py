@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .bgm_library import MAX_BGM_DUCK_DB, MAX_BGM_GAIN_DB, MIN_BGM_DUCK_DB, MIN_BGM_GAIN_DB, resolve_bgm_file_light
+from .bgm_segments import extract_project_chapters_for_bgm, validate_bgm_config_for_lint
 from .config import EMOJI_RE, NUMBER_CHARS, SKILL_ROOT, VALID_PRIMITIVES, VOICE_CLONE_ROOT, find_banned_bgm_reason, find_banned_sfx_reason
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, is_chinese_video_project, resolve_avatar_config
 from .schema_validator import PRIMITIVE_ALLOWED_KEYS, validate_scene_data_schema
@@ -591,28 +592,13 @@ def lint_project(
     if bgm_ban_err:
         banned_sfx_errors.append(f"[Banned BGM] Project bgm={raw_bgm!r}: {bgm_ban_err}")
     elif raw_bgm and not isinstance(raw_bgm, bool):
-        bgm_dict = {"file": raw_bgm} if isinstance(raw_bgm, str) else (raw_bgm if isinstance(raw_bgm, dict) else None)
-        if bgm_dict and bgm_dict.get("enabled") is not False:
-            bgm_ref = str(bgm_dict.get("file") or bgm_dict.get("name") or "").strip()
-            if bgm_ref and bgm_ref.lower() not in ("none", "off", "false", "mute", "silent"):
-                if resolve_bgm_file_light(bgm_ref, proj_dir=proj_dir) is None:
-                    warnings.append(
-                        f"[BGM Missing] bgm.enabled is true but file {bgm_ref!r} was not found in project assets/bgm "
-                        f"or shared BGM library; runtime will degrade gracefully to pure voiceover."
-                    )
-            elif not bgm_ref:
-                warnings.append(
-                    "[BGM Missing] bgm.enabled is true but bgm.file is empty; runtime will degrade gracefully to pure voiceover."
-                )
-            for gk, lo_b, hi_b in (("gain_db", MIN_BGM_GAIN_DB, MAX_BGM_GAIN_DB), ("duck_db", MIN_BGM_DUCK_DB, MAX_BGM_DUCK_DB)):
-                gval = bgm_dict.get(gk)
-                if gval is not None and not isinstance(gval, bool):
-                    try:
-                        gf = float(gval)
-                        if gf < lo_b or gf > hi_b:
-                            warnings.append(f"[BGM Range] bgm.{gk}={gval} is outside {lo_b}..{hi_b} dB and will be clamped.")
-                    except (TypeError, ValueError):
-                        warnings.append(f"[BGM Range] bgm.{gk}={gval!r} is not a valid number and will use default.")
+        warnings.extend(
+            validate_bgm_config_for_lint(
+                raw_bgm, proj_dir=proj_dir, total_chapters=max(1, len(extract_project_chapters_for_bgm(proj))),
+                resolve_file_fn=resolve_bgm_file_light,
+                min_gain=MIN_BGM_GAIN_DB, max_gain=MAX_BGM_GAIN_DB, min_duck=MIN_BGM_DUCK_DB, max_duck=MAX_BGM_DUCK_DB,
+            )
+        )
 
     avatar_cfg = resolve_avatar_config(proj, proj_dir=proj_dir, avatar_override=avatar_override)
     available_avatar_moods = set(avatar_cfg["availableMoods"]) if avatar_cfg else set()

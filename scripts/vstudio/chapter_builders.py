@@ -13,11 +13,11 @@ from .voice_registry import load_voice_registry
 from .text_norm import count_units, extract_clause_review_text, normalize_project_clauses, normalize_tts_text
 from .audio_guards import ensure_comma_pauses
 from .audio_fx import (
-    bgm_cache_fingerprint,
     build_chapter_fx_hash_payload,
     master_or_load_voice_stem,
     mix_chapter_audio_fx,
     parse_sfx_cue,
+    prepare_chapter_bgm_runtime,
     resolve_pause_scale,
 )
 from .tts_synth import (
@@ -148,7 +148,8 @@ def build_chapters_clone_mode(
     enable_ambient_bed = bool(proj.get("ambient_bed", False))
     auto_mood_presets = bool(proj.get("auto_mood_presets", False))
     bgm_cfg = proj.get("bgm")
-    bgm_fp = bgm_cache_fingerprint(bgm_cfg, proj_dir)
+    total_active_ch = max(1, sum(1 for c in chapters_in if any(not bool(s.get("disabled")) for s in c.get("scenes", []))))
+    seg_elapsed_samples: dict[int, int] = {}
     default_sfx_gain_db = float(proj["sfx_gain_db"]) if proj.get("sfx_gain_db") is not None else None
 
     for ch_idx, ch in enumerate(chapters_in):
@@ -279,12 +280,16 @@ def build_chapters_clone_mode(
             fps=fps,
         )
 
-        ch_start_sec_est = round(total_samples_acc / float(sr), 3)
+        active_ch_num = len(chapters_out) + 1
+        eff_bgm, bgm_fp, ch_bgm_start_sec, bgm_seg_idx = prepare_chapter_bgm_runtime(
+            bgm_cfg, proj_dir=proj_dir, chapter_number=active_ch_num, total_chapters=total_active_ch,
+            total_samples_acc=total_samples_acc, seg_elapsed_samples=seg_elapsed_samples, sr=sr,
+        )
         ch_hash_payload = build_chapter_fx_hash_payload(
             proj=proj, ch=ch, scenes_in=scenes_in, scenes_payload=scenes_payload,
             reg=reg, default_voice=default_voice, fps=fps, speed_default=speed_default,
             enable_ambient_bed=enable_ambient_bed, enable_group_tts=enable_group_tts,
-            bgm_fp=bgm_fp, ch_start_sec_est=ch_start_sec_est,
+            bgm_fp=bgm_fp, ch_start_sec_est=ch_bgm_start_sec,
             default_sfx_gain_db=default_sfx_gain_db, proj_dir=proj_dir,
             resolve_clause_pause_fn=_resolve_clause_pause_override,
         )
@@ -297,14 +302,16 @@ def build_chapters_clone_mode(
                 pad_fn=_pad_audio_to_video_frames,
             )
             mix = mix_chapter_audio_fx(
-                norm_v=norm_v, sfx_list=sfx_list, bgm_cfg=bgm_cfg,
-                enable_ambient_bed=enable_ambient_bed, chapter_start_sec=ch_start_sec_est,
+                norm_v=norm_v, sfx_list=sfx_list, bgm_cfg=eff_bgm,
+                enable_ambient_bed=enable_ambient_bed, chapter_start_sec=ch_bgm_start_sec,
                 scenes_payload=scenes_payload, sr=sr, proj_dir=proj_dir,
-                is_first_chapter=(ch_idx == 0), is_last_chapter=(ch_idx == len(chapters_in) - 1),
+                is_first_chapter=(active_ch_num == 1), is_last_chapter=(active_ch_num == total_active_ch),
             )
             sf.write(str(ch_wav), mix, sr, subtype="PCM_16")
 
         real_info = sf.info(str(ch_wav))
+        if bgm_seg_idx is not None:
+            seg_elapsed_samples[bgm_seg_idx] = seg_elapsed_samples.get(bgm_seg_idx, 0) + real_info.frames
         ch_start_offset = round(total_samples_acc / float(real_info.samplerate), 3)
         ch_dur = round(real_info.frames / float(real_info.samplerate), 3)
         if scenes_payload:
@@ -532,21 +539,27 @@ def build_chapters_passthrough_mode(
                 **extract_scene_avatar_fields(sc),
             })
 
-        bgm_cfg = proj.get("bgm")
-        bgm_fp = bgm_cache_fingerprint(bgm_cfg, proj_dir)
-        bgm_sig = f"|bgm={json.dumps(bgm_fp, sort_keys=True)}" if bgm_fp else ""
+        if ch_i == 0:
+            pt_seg_elapsed: dict[int, int] = {}
+        eff_bgm, bgm_fp, ch_bgm_start_sec, bgm_seg_idx = prepare_chapter_bgm_runtime(
+            proj.get("bgm"), proj_dir=proj_dir, chapter_number=ch_i + 1, total_chapters=len(chapters_in),
+            total_samples_acc=total_samples_acc, seg_elapsed_samples=pt_seg_elapsed, sr=sr,
+        )
+        bgm_sig = f"|bgm={json.dumps(bgm_fp, sort_keys=True)}|off={ch_bgm_start_sec}" if bgm_fp else ""
         ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}{bgm_sig}')}.wav"
         if not ch_wav.exists():
             out_arr = (
                 mix_chapter_audio_fx(
-                    norm_v=ch_arr, sfx_list=[], bgm_cfg=bgm_cfg, enable_ambient_bed=False,
-                    chapter_start_sec=round(total_samples_acc / float(sr), 3), scenes_payload=scenes_payload,
+                    norm_v=ch_arr, sfx_list=[], bgm_cfg=eff_bgm, enable_ambient_bed=False,
+                    chapter_start_sec=ch_bgm_start_sec, scenes_payload=scenes_payload,
                     sr=sr, proj_dir=proj_dir, is_first_chapter=(ch_i == 0), is_last_chapter=(ch_i == len(chapters_in) - 1),
                 )
                 if bgm_fp
                 else ch_arr
             )
             sf.write(str(ch_wav), out_arr, sr, subtype="PCM_16")
+        if bgm_seg_idx is not None:
+            pt_seg_elapsed[bgm_seg_idx] = pt_seg_elapsed.get(bgm_seg_idx, 0) + len(ch_arr)
 
         ch_obj = {
             "chapterIndex": ch_i + 1, "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
@@ -572,39 +585,26 @@ def _format_srt_timestamp(sec: float) -> str:
     return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
 
 
-def export_srt(chapters: list[dict], out_srt: Path) -> None:
-    lines = []
-    idx = 1
+def _write_srt_rows(chapters: list[dict], out_srt: Path, *, use_review: bool = False) -> None:
+    lines, idx = [], 1
     for ch in chapters:
         off = ch["chapterStartOffsetSec"]
         for cap in ch["captions"]:
-            lines.append(
-                f"{idx}\n{_format_srt_timestamp(off + cap['start'])} --> {_format_srt_timestamp(off + cap['end'])}\n{cap['displayText']}\n"
-            )
+            txt = (str(cap.get("reviewText") or "").strip() or cap["displayText"]) if use_review else cap["displayText"]
+            lines.append(f"{idx}\n{_format_srt_timestamp(off + cap['start'])} --> {_format_srt_timestamp(off + cap['end'])}\n{txt}\n")
             idx += 1
     out_srt.write_text("\n".join(lines), encoding="utf-8")
+
+
+def export_srt(chapters: list[dict], out_srt: Path) -> None:
+    _write_srt_rows(chapters, out_srt, use_review=False)
 
 
 def export_review_srt(chapters: list[dict], out_srt: Path) -> Path | None:
     """Export companion reference-translation SRT (e.g. `<slug>.zh.srt`) when clauses carry `reviewText`."""
-    has_review = any(
-        str(cap.get("reviewText") or "").strip()
-        for ch in chapters
-        for cap in ch.get("captions", [])
-    )
-    if not has_review:
+    if not any(str(cap.get("reviewText") or "").strip() for ch in chapters for cap in ch.get("captions", [])):
         return None
-    lines = []
-    idx = 1
-    for ch in chapters:
-        off = ch["chapterStartOffsetSec"]
-        for cap in ch["captions"]:
-            txt = str(cap.get("reviewText") or "").strip() or cap["displayText"]
-            lines.append(
-                f"{idx}\n{_format_srt_timestamp(off + cap['start'])} --> {_format_srt_timestamp(off + cap['end'])}\n{txt}\n"
-            )
-            idx += 1
-    out_srt.write_text("\n".join(lines), encoding="utf-8")
+    _write_srt_rows(chapters, out_srt, use_review=True)
     return out_srt
 
 

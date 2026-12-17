@@ -9,6 +9,7 @@ import { isAvatarVisibleOnScene } from '../../core/AvatarOverlay';
 import { hasDistinctPhoneticTts, hasEnglishText } from '../../core/reviewHud';
 import type { RawProjectJson } from '../desktopBridge';
 import type { ReviewNoteEntry } from '../timelineIndex';
+import { buildNleBgmClips } from './nleBgmModel';
 
 export type NleTrackId =
   | 'markers'
@@ -253,6 +254,10 @@ export interface NleBgmClip {
   loop: boolean;
   muteScenes: string[];
   muteFrameSpans: NleBgmMuteSpan[];
+  segmentIndex?: number;
+  fromChapter?: number;
+  toChapter?: number;
+  crossfadeSec?: number;
   startFrame: number;
   endFrame: number;
   startSec: number;
@@ -1207,98 +1212,20 @@ export function buildNleTimelineModel(
   // Sort SFX cues chronologically so external label spacing & navigation are deterministic
   sfxClips.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
 
-  // A3 BGM & Ambient Bed — mirrors scripts/vstudio/audio_fx.py:249-367
+  // A3 BGM & Ambient Bed — mirrors scripts/vstudio/audio_fx.py & bgm_segments.py
   const sceneById = new Map(videoClips.map((v) => [v.sceneId, v]));
   if (hasRawProject && !isPassthroughMode) {
-    const rawBgm = rawProject?.bgm;
-    let resolvedBgm = false;
-    if (typeof rawBgm === 'string' || (typeof rawBgm === 'object' && rawBgm !== null)) {
-      const bObj = typeof rawBgm === 'string' ? { file: rawBgm } : (rawBgm as Record<string, any>);
-      const isEnabled = bObj.enabled !== false;
-      const bgmFile = isEnabled ? String(bObj.file || bObj.path || '').trim() : '';
-      if (bgmFile) {
-        resolvedBgm = true;
-        const rawGain = bObj.gain_db !== undefined ? Number(bObj.gain_db) : -28;
-        const rawDuck = bObj.duck_db !== undefined ? Number(bObj.duck_db) : -7;
-        const rawFadeIn = bObj.fade_in_sec !== undefined ? Number(bObj.fade_in_sec) : 0.8;
-        const rawFadeOut = bObj.fade_out_sec !== undefined ? Number(bObj.fade_out_sec) : 1.2;
-        const safeGainDb = Number.isFinite(rawGain) ? rawGain : -28;
-        const safeDuckDb = Number.isFinite(rawDuck) ? rawDuck : -7;
-        const safeFadeInSec = Number.isFinite(rawFadeIn) ? rawFadeIn : 0.8;
-        const safeFadeOutSec = Number.isFinite(rawFadeOut) ? rawFadeOut : 1.2;
-        const loop = bObj.loop !== undefined ? Boolean(bObj.loop) : true;
-        const muteScenes: string[] = Array.isArray(bObj.mute_scenes)
-          ? bObj.mute_scenes.map((x: unknown) => String(x || '').trim()).filter(Boolean)
-          : [];
-        const rawLead = bObj.mute_lead_sec !== undefined ? Number(bObj.mute_lead_sec) : 0.85;
-        const muteLeadSec = Number.isFinite(rawLead) ? Math.max(0, Math.min(3.0, rawLead)) : 0.85;
-        const muteFrameSpans: NleBgmMuteSpan[] = [];
-        for (const sid of muteScenes) {
-          const vClip = sceneById.get(sid);
-          if (!vClip) continue;
-          const mStart = Math.max(0, vClip.startFrame - Math.round(muteLeadSec * fps));
-          const mEnd = Math.min(totalFrames, vClip.endFrame);
-          if (mEnd > mStart) {
-            muteFrameSpans.push({ sceneId: sid, startFrame: mStart, endFrame: mEnd });
-          }
-        }
-        muteFrameSpans.sort((a, b) => a.startFrame - b.startFrame);
-
-        const bgmId = 'bgm_main';
-        const assetKey = `bgm:${bgmFile}`;
-        bgmClips.push({
-          id: bgmId,
-          assetKey,
-          kind: 'bgm',
-          label: basenameOf(bgmFile),
-          filePath: bgmFile,
-          gainDb: safeGainDb,
-          duckDb: safeDuckDb,
-          fadeInSec: safeFadeInSec,
-          fadeOutSec: safeFadeOutSec,
-          loop,
-          muteScenes,
-          muteFrameSpans,
-          startFrame: 0,
-          endFrame: totalFrames,
-          startSec: 0,
-          endSec: totalDurationSec,
-          durationSec: Number(totalDurationSec.toFixed(2)),
-        });
-        registerAsset(
-          assetKey,
-          'audio',
-          `BGM · ${basenameOf(bgmFile)}`,
-          bgmFile,
-          `${safeGainDb} dB · 人声闪避 ${safeDuckDb} dB${muteScenes.length ? ` · ${muteScenes.length}幕静音` : ''}`,
-          bgmId,
-          0,
-          { kind: 'bgm', id: bgmId }
-        );
-      }
-    }
-    if (!resolvedBgm && rawProject?.ambient_bed) {
-      const ambId = 'bgm_ambient_bed';
-      bgmClips.push({
-        id: ambId,
-        assetKey: 'bgm:ambient_bed',
-        kind: 'ambient_bed',
-        label: 'Ambient Bed (柔和环境音床)',
-        filePath: 'procedural://ambient_bed',
-        gainDb: -32,
-        duckDb: 0,
-        fadeInSec: 0.45,
-        fadeOutSec: 0.45,
-        loop: true,
-        muteScenes: [],
-        muteFrameSpans: [],
-        startFrame: 0,
-        endFrame: totalFrames,
-        startSec: 0,
-        endSec: totalDurationSec,
-        durationSec: Number(totalDurationSec.toFixed(2)),
-      });
-    }
+    bgmClips.push(
+      ...buildNleBgmClips({
+        rawProject,
+        chapters,
+        videoClips,
+        fps,
+        totalFrames,
+        totalDurationSec,
+        registerAsset,
+      })
+    );
   }
 
   // Disabled scenes in Media Pool

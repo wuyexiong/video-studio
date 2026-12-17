@@ -776,6 +776,119 @@ export const DESKTOP_EXTRA_STYLES = `
   color: #D4D4D4;
 }
 
+.vs-bgm-seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.vs-bgm-seg-card {
+  border: 1px solid #222222;
+  border-left: 2px solid #2E2E2E;
+  background: #070707;
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.vs-bgm-seg-card:hover {
+  border-color: #3A3A3A;
+  background: #0D0D0D;
+}
+.vs-bgm-seg-card.active {
+  border-color: #444444;
+  border-left-color: #FFFFFF;
+  background: #111111;
+}
+.vs-bgm-seg-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.vs-bgm-seg-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: "SF Mono", "Geist Mono", Menlo, monospace;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1A1A1A;
+  border: 1px solid #303030;
+  color: #EDEDED;
+  flex-shrink: 0;
+}
+.vs-bgm-seg-card.active .vs-bgm-seg-badge {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+  color: #000000;
+}
+.vs-bgm-ch-select {
+  background: #000000;
+  border: 1px solid #2A2A2A;
+  color: #EDEDED;
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-family: "SF Mono", "Geist Mono", Menlo, monospace;
+  outline: none;
+}
+.vs-bgm-ch-select:focus {
+  border-color: #666666;
+}
+.vs-bgm-cov-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+}
+.vs-bgm-cov-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid #222222;
+  background: #080808;
+  color: #666666;
+  font-size: 10px;
+  font-family: "SF Mono", "Geist Mono", Menlo, monospace;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  overflow: hidden;
+}
+.vs-bgm-cov-cell.covered-0 {
+  background: #141414;
+  border-color: #3D3D3D;
+  color: #EDEDED;
+}
+.vs-bgm-cov-cell.covered-1 {
+  background: #1C1C1C;
+  border-color: #555555;
+  color: #FFFFFF;
+}
+.vs-bgm-cov-cell.covered-2 {
+  background: #111111;
+  border-color: #484848;
+  color: #D4D4D4;
+}
+.vs-bgm-cov-cell.overlap {
+  border-color: rgba(245, 166, 35, 0.65);
+  color: var(--amber);
+}
+.vs-bgm-track-seg-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  font-family: "SF Mono", "Geist Mono", Menlo, monospace;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #FFFFFF;
+  color: #000000;
+  flex-shrink: 0;
+}
+
 @keyframes vsSpin {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }

@@ -791,7 +791,10 @@ export const ReviewApp: React.FC = () => {
     if (typeof raw === 'string') return Boolean(raw.trim() && !['none', 'off', 'false'].includes(raw.trim().toLowerCase()));
     if (raw && typeof raw === 'object') {
       const rec = raw as Record<string, unknown>;
-      return rec.enabled !== false && Boolean(String(rec.file || rec.name || '').trim());
+      const hasSeg =
+        Array.isArray(rec.segments) &&
+        rec.segments.some((s) => typeof s === 'string' ? Boolean(s.trim()) : Boolean(s && typeof s === 'object' && String((s as Record<string, unknown>).file || '').trim()));
+      return rec.enabled !== false && (hasSeg || Boolean(String(rec.file || rec.name || '').trim()));
     }
     return false;
   }, [bgmEnabledHint, editorState?.source?.bgm]);
@@ -1591,7 +1594,7 @@ export const ReviewApp: React.FC = () => {
       <BgmStudioPanel
         isOpen={showBgmPanel} isDryPreview={bundle.mode === 'dry-preview'} mainPlayerIsPlaying={isPlaying}
         onClose={() => setShowBgmPanel(false)} onPauseMainPlayer={() => playerRef.current?.pause()}
-        onBgmSaved={handleBgmSaved} onBgmStatusChange={(en) => setBgmEnabledHint(en)}
+        onBgmSaved={handleBgmSaved} onBgmStatusChange={setBgmEnabledHint}
         onRemixingChange={setBgmRemixing} onToast={showToast}
       />
 

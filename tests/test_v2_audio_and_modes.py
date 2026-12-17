@@ -842,6 +842,186 @@ class TestV2AudioAndModes(unittest.TestCase):
             voice_masters = list(cache_dir.glob("voice_master_01_*.wav"))
             self.assertEqual(len(voice_masters), 1)
 
+    def test_multi_segment_bgm_relay_hygiene_lint_save_and_chapter_cache_isolation(self) -> None:
+        from unittest import mock
+        import soundfile as sf
+        from vstudio import audio_fx, bgm_library, bgm_segments, chapter_builders as cb, linter
+
+        with tempfile.TemporaryDirectory() as td:
+            proj_dir = Path(td) / "proj"
+            out_dir = Path(td) / "out"
+            cache_dir = out_dir / ".vstudio_cache"
+            bgm_dir = proj_dir / "assets" / "bgm"
+            bgm_dir.mkdir(parents=True)
+            cache_dir.mkdir(parents=True)
+
+            sr = 48000
+            t_2s = np.arange(int(2.0 * sr), dtype=np.float32) / sr
+            # Track A: 220 Hz tone; Track B: 660 Hz tone; Track C: 440 Hz tone
+            sf.write(str(bgm_dir / "track_a.wav"), (0.28 * np.sin(2 * np.pi * 220.0 * t_2s)).astype(np.float32), sr, subtype="PCM_16")
+            sf.write(str(bgm_dir / "track_b.wav"), (0.28 * np.sin(2 * np.pi * 660.0 * t_2s)).astype(np.float32), sr, subtype="PCM_16")
+            sf.write(str(bgm_dir / "track_c.wav"), (0.28 * np.sin(2 * np.pi * 440.0 * t_2s)).astype(np.float32), sr, subtype="PCM_16")
+
+            # 1. Default auto-partitioning for 2 tracks across 5 chapters
+            self.assertEqual(bgm_segments.compute_default_chapter_ranges(2, 5), [(1, 3), (4, 5)])
+            self.assertEqual(bgm_segments.compute_default_chapter_ranges(2, 6), [(1, 4), (5, 6)])
+            self.assertEqual(bgm_segments.compute_default_chapter_ranges(2, 1), [(1, 1), (1, 1)])
+
+            # 2. Banned filename inside segments[] is hard-blocked in lint_project & save_project_bgm_config
+            base_proj = {
+                "slug": "bgm_multi_demo",
+                "title": "Multi-Track BGM Demo",
+                "default_voice": "english",
+                "fps": 30,
+                "speed_factor": 1.0,
+                "bgm": {
+                    "enabled": True,
+                    "gain_db": -28.0,
+                    "duck_db": -7.0,
+                    "crossfade_sec": 1.6,
+                    "mute_scenes": ["ch2_s1"],
+                    "segments": [
+                        {"file": "assets/bgm/track_a.wav", "from_chapter": 1, "to_chapter": 2, "gain_db": -26.0},
+                        {"file": "assets/bgm/track_b.wav", "from_chapter": 3, "to_chapter": 3, "gain_db": -29.5},
+                    ],
+                },
+                "chapters": [
+                    {"title": "Act 1", "scenes": [{"id": "ch1_s1", "primitive": "chapter_card", "sfx": False, "clauses": ["First act."], "data": {"mode": "flash_stamp", "eyebrow": "CH 01", "headline": "Act 1"}}]},
+                    {"title": "Act 2", "scenes": [{"id": "ch2_s1", "primitive": "chapter_card", "sfx": False, "clauses": ["Second act."], "data": {"mode": "flash_stamp", "eyebrow": "CH 02", "headline": "Act 2"}}]},
+                    {"title": "Act 3", "scenes": [{"id": "ch3_s1", "primitive": "chapter_card", "sfx": False, "clauses": ["Third act."], "data": {"mode": "flash_stamp", "eyebrow": "CH 03", "headline": "Act 3"}}]},
+                ],
+            }
+            proj_banned = copy.deepcopy(base_proj)
+            proj_banned["bgm"]["segments"][1]["file"] = "glitch_bad_track.mp3"
+            with self.assertRaises(ValueError) as ctx_ban:
+                linter.lint_project(proj_banned, strict_sync=False, proj_dir=proj_dir)
+            self.assertIn("Banned BGM", str(ctx_ban.exception))
+
+            # 3. Overlap & missing track warnings in lint_project
+            proj_overlap = copy.deepcopy(base_proj)
+            proj_overlap["bgm"]["segments"][1]["from_chapter"] = 2
+            proj_overlap["bgm"]["segments"][1]["file"] = "missing_seg_track.mp3"
+            warns = linter.lint_project(proj_overlap, strict_sync=False, proj_dir=proj_dir)
+            self.assertTrue(any("[BGM Segment]" in w for w in warns), f"Expected overlap warning, got {warns}")
+            self.assertTrue(any("[BGM Missing]" in w for w in warns), f"Expected missing warning, got {warns}")
+
+            # 4. Summary & library API scan + save_project_bgm_config round-trip (segments -> single -> segments)
+            summary = bgm_library.format_active_bgm_summary(base_proj["bgm"], proj_dir=proj_dir, total_chapters=3)
+            self.assertIsNotNone(summary)
+            self.assertIn("2 segments", summary or "")
+            self.assertIn("[Ch1-2] track_a.wav (-26.0dB)", summary or "")
+            self.assertIn("[Ch3] track_b.wav (-29.5dB)", summary or "")
+
+            lib = bgm_library.scan_bgm_library(proj_dir=proj_dir, proj=base_proj)
+            self.assertEqual(len(lib["chapters"]), 3)
+            self.assertEqual(lib["currentBgm"]["mode"], "segments")
+            self.assertEqual(len(lib["currentBgm"]["segments"]), 2)
+
+            proj_file = proj_dir / "video_project.json"
+            proj_file.write_text(json.dumps(base_proj, ensure_ascii=False, indent=2), encoding="utf-8")
+            saved_seg = bgm_library.save_project_bgm_config(
+                proj_file,
+                out_dir,
+                {
+                    "enabled": True,
+                    "mode": "segments",
+                    "gain_db": -28.0,
+                    "duck_db": -7.0,
+                    "crossfade_sec": 2.0,
+                    "mute_scenes": ["ch2_s1"],
+                    "segments": [
+                        {"file": "assets/bgm/track_a.wav", "from_chapter": 1, "to_chapter": 2, "gain_db": -27.0},
+                        {"file": "assets/bgm/track_b.wav", "from_chapter": 3, "to_chapter": 3, "gain_db": -30.0},
+                    ],
+                },
+            )
+            self.assertEqual(saved_seg["bgm"]["mode"], "segments")
+            self.assertEqual(len(saved_seg["bgm"]["segments"]), 2)
+            self.assertEqual(saved_seg["bgm"]["crossfade_sec"], 2.0)
+
+            saved_single = bgm_library.save_project_bgm_config(
+                proj_file, out_dir, {"enabled": True, "mode": "single", "file": "assets/bgm/track_b.wav", "gain_db": -29.0, "duck_db": -7.0, "mute_scenes": []}
+            )
+            self.assertEqual(saved_single["bgm"]["mode"], "single")
+            self.assertEqual(saved_single["bgm"]["segments"], [])
+            self.assertNotIn("segments", saved_single["rawBgm"])
+
+            # 5. CLI --bgm override clears segments; --bgm-gain-db propagates into segments
+            p_cli = copy.deepcopy(base_proj)
+            bgm_library.apply_cli_bgm_overrides(p_cli, bgm_gain_db=-24.0)
+            self.assertEqual(p_cli["bgm"]["segments"][0]["gain_db"], -24.0)
+            self.assertEqual(p_cli["bgm"]["segments"][1]["gain_db"], -24.0)
+            bgm_library.apply_cli_bgm_overrides(p_cli, bgm="assets/bgm/track_c.wav")
+            self.assertNotIn("segments", p_cli["bgm"])
+            self.assertEqual(p_cli["bgm"]["file"], "assets/bgm/track_c.wav")
+
+            # 6. Multi-chapter clone build: Track A on Ch1-2, Track B on Ch3; replacing Track A leaves Ch3 cached!
+            clause_wav = cache_dir / "clause_stub.wav"
+            sf.write(str(clause_wav), np.zeros(int(1.2 * sr), dtype=np.float32), sr, subtype="PCM_16")
+
+            def _fake_single(text, preset, speed, cdir, rt, voice=None, reg=None, asr_engine=None):
+                return (clause_wav, 1.2, [{"text": text, "start": 0.0, "end": 1.2}], voice or "english", preset or "en")
+
+            fake_reg = {"default_voice": "english", "voices": {"english": {"gpt_weights": "g.ckpt", "sovits_weights": "s.pth"}}}
+            with (
+                mock.patch.object(cb, "load_voice_registry", return_value=fake_reg),
+                mock.patch.object(cb, "synth_and_align_clause", side_effect=_fake_single),
+            ):
+                ch_first = cb.build_chapters_clone_mode(
+                    copy.deepcopy(base_proj), cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                wav_ch1_a = Path(ch_first[0]["audioAbsPath"])
+                wav_ch3_a = Path(ch_first[2]["audioAbsPath"])
+                ch3_mtime_before = wav_ch3_a.stat().st_mtime_ns
+
+                # Verify spectral peak: Ch1 carries 220 Hz (track_a) and Ch3 carries 660 Hz (track_b)
+                sig1, _ = sf.read(str(wav_ch1_a), dtype="float32")
+                sig3, _ = sf.read(str(wav_ch3_a), dtype="float32")
+                f1 = float(np.fft.rfftfreq(len(sig1), 1.0 / sr)[int(np.argmax(np.abs(np.fft.rfft(sig1))))])
+                f3 = float(np.fft.rfftfreq(len(sig3), 1.0 / sr)[int(np.argmax(np.abs(np.fft.rfft(sig3))))])
+                self.assertAlmostEqual(f1, 220.0, delta=8.0)
+                self.assertAlmostEqual(f3, 660.0, delta=8.0)
+
+                # Replace Track A (Ch1-2) with Track C -> Ch1 changes hash, Ch3 hits exact cache untouched!
+                proj_swap = copy.deepcopy(base_proj)
+                proj_swap["bgm"]["segments"][0]["file"] = "assets/bgm/track_c.wav"
+                ch_second = cb.build_chapters_clone_mode(
+                    proj_swap, cache_dir, speed_default=1.0, fps=30, proj_dir=proj_dir, forbid_tts_synth=True
+                )
+                self.assertNotEqual(Path(ch_second[0]["audioAbsPath"]).name, wav_ch1_a.name)
+                self.assertEqual(Path(ch_second[2]["audioAbsPath"]).name, wav_ch3_a.name)
+                self.assertEqual(wav_ch3_a.stat().st_mtime_ns, ch3_mtime_before)
+
+            # 7. Single-chapter intra-split mode mixes Track A (first half) -> Track B (second half)
+            silent_v = np.zeros(int(4.0 * sr), dtype=np.float32)
+            split_bgm = audio_fx.render_ducked_bgm_track(
+                voice_mono=silent_v,
+                bgm_cfg={
+                    "enabled": True,
+                    "crossfade_sec": 0.4,
+                    "segments": [
+                        {"file": "assets/bgm/track_a.wav", "gain_db": -24.0},
+                        {"file": "assets/bgm/track_b.wav", "gain_db": -24.0},
+                    ],
+                },
+                chapter_start_sec=0.0,
+                scenes_payload=[],
+                sr=sr,
+                proj_dir=proj_dir,
+                is_first_chapter=True,
+                is_last_chapter=True,
+                chapter_number=1,
+                total_chapters=1,
+            )
+            self.assertIsNotNone(split_bgm)
+            assert split_bgm is not None
+            first_q = split_bgm[int(0.5 * sr) : int(1.5 * sr)]
+            last_q = split_bgm[int(2.5 * sr) : int(3.5 * sr)]
+            fq1 = float(np.fft.rfftfreq(len(first_q), 1.0 / sr)[int(np.argmax(np.abs(np.fft.rfft(first_q))))])
+            fq2 = float(np.fft.rfftfreq(len(last_q), 1.0 / sr)[int(np.argmax(np.abs(np.fft.rfft(last_q))))])
+            self.assertAlmostEqual(fq1, 220.0, delta=8.0)
+            self.assertAlmostEqual(fq2, 660.0, delta=8.0)
+
 
 if __name__ == "__main__":
     unittest.main()

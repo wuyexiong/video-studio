@@ -427,7 +427,7 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
     const totalF = model.totalFrames;
     if (!energies.length || totalF <= 0) return;
 
-    const muteSpans = model.bgmClips[0]?.muteFrameSpans || [];
+    const muteSpans = model.bgmClips.flatMap((c) => c.muteFrameSpans || []);
     const safePx = Math.max(0.1, pxPerSec);
     if (muteSpans.length > 0) {
       ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
@@ -447,6 +447,11 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
       const contentX = scrollLeft + sx;
       const fCenter = Math.floor((contentX / safePx) * model.fps);
       if (fCenter < 0 || fCenter >= totalF) continue;
+      const covered = model.bgmClips.some((c) => fCenter >= c.startFrame && fCenter <= c.endFrame);
+      if (!covered) {
+        started = false;
+        continue;
+      }
       const isMutedSpan = muteSpans.some((ms) => fCenter >= ms.startFrame && fCenter <= ms.endFrame);
       let y: number;
       if (isMutedSpan) {
@@ -1069,6 +1074,14 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
                   {model.bgmClips.map((bg) => {
                     const left = frameToPx(bg.startFrame);
                     const width = Math.max(20, frameToPx(bg.endFrame - bg.startFrame));
+                    const segPrefix =
+                      bg.segmentIndex !== undefined
+                        ? bg.fromChapter !== undefined && bg.toChapter !== undefined
+                          ? bg.fromChapter === bg.toChapter
+                            ? `[段${bg.segmentIndex}·Ch${bg.fromChapter}] `
+                            : `[段${bg.segmentIndex}·Ch${bg.fromChapter}-${bg.toChapter}] `
+                          : `[段${bg.segmentIndex}] `
+                        : '';
                     return (
                       <div
                         key={bg.id}
@@ -1077,10 +1090,13 @@ export const TimelineMultiTrack: React.FC<TimelineMultiTrackProps> = React.memo(
                         }`}
                         style={{ left, width }}
                         onClick={(e) => handleClipClick(e, { kind: 'bgm', id: bg.id }, bg.startFrame, bg.endFrame)}
-                        title={`BGM: ${bg.filePath} (${bg.gainDb}dB · Duck ${bg.duckDb}dB)`}
+                        title={`BGM ${segPrefix}${bg.filePath} (${bg.gainDb}dB · Duck ${bg.duckDb}dB)`}
                       >
-                        <div className="nle-clip-row" style={{ position: 'sticky', left: 10, maxWidth: 320 }}>
-                          <span className="nle-clip-title">{bg.label}</span>
+                        <div className="nle-clip-row" style={{ position: 'sticky', left: 10, maxWidth: 360 }}>
+                          <span className="nle-clip-title">
+                            {segPrefix}
+                            {bg.label}
+                          </span>
                           <span className="nle-clip-dur">
                             {bg.gainDb}dB · Duck {bg.duckDb}dB
                           </span>

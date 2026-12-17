@@ -311,11 +311,33 @@ export interface BgmTrackItem {
   source?: string;
 }
 
+export interface BgmSegmentItem {
+  file: string;
+  from_chapter: number;
+  to_chapter: number;
+  gain_db: number;
+  duck_db?: number;
+  resolvedPath?: string;
+  resolvedName?: string;
+  exists?: boolean;
+}
+
+export interface BgmChapterOption {
+  index: number;
+  title: string;
+  sceneCount: number;
+  firstSceneId?: string;
+  lastSceneId?: string;
+}
+
 export interface BgmNormalizedConfig {
   enabled: boolean;
+  mode?: 'single' | 'segments';
   file: string;
   gain_db: number;
   duck_db: number;
+  crossfade_sec?: number;
+  segments?: BgmSegmentItem[];
   mute_scenes: string[];
   fade_in_sec: number;
   fade_out_sec: number;
@@ -337,6 +359,7 @@ export interface BgmLibraryResponse {
   sharedDirExists: boolean;
   projectBgmDir: string;
   currentBgm: BgmNormalizedConfig;
+  chapters?: BgmChapterOption[];
   scenes: BgmSceneOption[];
   tracks: BgmTrackItem[];
 }
@@ -567,9 +590,18 @@ export const workspaceApi = {
     }),
   saveProjectBgm: (payload: {
     enabled: boolean;
+    mode?: 'single' | 'segments';
     file: string;
     gain_db: number;
     duck_db: number;
+    crossfade_sec?: number;
+    segments?: Array<{
+      file: string;
+      from_chapter: number;
+      to_chapter: number;
+      gain_db: number;
+      duck_db?: number;
+    }>;
     mute_scenes: string[];
     remixPreview?: boolean;
   }) =>

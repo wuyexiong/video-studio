@@ -829,7 +829,7 @@ def main(argv: list[str] | None = None):
             ], check=True)
 
         total_dur_sec = float(chapters[0]["globalTotalDurationSec"])
-        bgm_summary = format_active_bgm_summary(proj.get("bgm"), proj_dir=proj_dir)
+        bgm_summary = format_active_bgm_summary(proj.get("bgm"), proj_dir=proj_dir, total_chapters=len(chapters) or None)
         if bgm_summary:
             print(bgm_summary)
         print(f"==> Finished {out_suffix} Master Video ({total_dur_sec}s): {final_mp4}")

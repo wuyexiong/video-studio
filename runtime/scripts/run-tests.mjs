@@ -1636,3 +1636,94 @@ test('NLE Batch 3 regressions: windowed ruler ticks, 16:9 fit box, audio asset c
   const loopBandRule = runtime.TIMELINE_STUDIO_STYLES.match(/\.nle-loop-band\s*\{[^}]*\}/);
   assert.ok(loopBandRule && /#FFFFFF/i.test(loopBandRule[0]), '.nle-loop-band must use monochrome white accent');
 });
+
+test('NLE multi-segment BGM chapter-relay builds per-segment clips, chapter-aligned spans, scoped mute spans, and single-chapter split', () => {
+  const mkCh = (idx, startSec, durSec, sceneId) => ({
+    fps: 30,
+    chapterIndex: idx,
+    totalChapters: 3,
+    chapterTitle: `Chapter ${idx}`,
+    chapterStartOffsetSec: startSec,
+    chapterDurationSec: durSec,
+    globalTotalDurationSec: 30,
+    audioFile: `preview_bgm/chap_0${idx}.wav`,
+    waveform: Array.from({ length: durSec * 30 }, () => [0.35]),
+    scenes: [
+      {
+        id: sceneId,
+        primitive: 'chapter_card',
+        start: 0,
+        end: durSec,
+        duration: durSec,
+        data: {},
+        clauses: [{ sceneId, clauseIndex: 0, displayText: `Ch ${idx}`, ttsText: `Ch ${idx}`, start: 0.2, end: durSec - 0.5, chars: [] }],
+      },
+    ],
+    captions: [],
+  });
+  const chapters3 = [mkCh(1, 0, 10, 'ch1_s1'), mkCh(2, 10, 10, 'ch2_s1'), mkCh(3, 20, 10, 'ch3_s1')];
+  const rawMulti = {
+    slug: 'bgm_multi_nle',
+    bgm: {
+      enabled: true,
+      gain_db: -28,
+      duck_db: -7,
+      crossfade_sec: 1.6,
+      mute_scenes: ['ch2_s1'],
+      segments: [
+        { file: 'Chris Zabriskie - Is That You or Are You You.mp3', from_chapter: 1, to_chapter: 2, gain_db: -28 },
+        { file: 'Chris Zabriskie - The Temperature of the Air On the Bow of the Kaleetan.mp3', from_chapter: 3, to_chapter: 3, gain_db: -29.5 },
+      ],
+    },
+    chapters: [
+      { title: 'Ch1', scenes: [{ id: 'ch1_s1', primitive: 'chapter_card', clauses: ['Ch 1'] }] },
+      { title: 'Ch2', scenes: [{ id: 'ch2_s1', primitive: 'chapter_card', clauses: ['Ch 2'] }] },
+      { title: 'Ch3', scenes: [{ id: 'ch3_s1', primitive: 'chapter_card', clauses: ['Ch 3'] }] },
+    ],
+  };
+
+  const m3 = runtime.buildNleTimelineModel(chapters3, rawMulti, {}, {}, '');
+  assert.equal(m3.bgmClips.length, 2);
+  assert.equal(m3.bgmClips[0].segmentIndex, 1);
+  assert.equal(m3.bgmClips[0].fromChapter, 1);
+  assert.equal(m3.bgmClips[0].toChapter, 2);
+  assert.equal(m3.bgmClips[0].startFrame, 0);
+  assert.equal(m3.bgmClips[0].endFrame, 600);
+  assert.equal(m3.bgmClips[0].gainDb, -28);
+  assert.equal(m3.bgmClips[0].muteFrameSpans.length, 1);
+
+  assert.equal(m3.bgmClips[1].segmentIndex, 2);
+  assert.equal(m3.bgmClips[1].fromChapter, 3);
+  assert.equal(m3.bgmClips[1].toChapter, 3);
+  assert.equal(m3.bgmClips[1].startFrame, 600);
+  assert.equal(m3.bgmClips[1].endFrame, 900);
+  assert.equal(m3.bgmClips[1].gainDb, -29.5);
+  assert.equal(m3.bgmClips[1].crossfadeSec, 1.6);
+  assert.equal(m3.bgmClips[1].muteFrameSpans.length, 0);
+  assert.ok(m3.mediaAssets.some((a) => a.key.includes('Is That You or Are You You')));
+  assert.ok(m3.mediaAssets.some((a) => a.key.includes('Kaleetan')));
+
+  // Single-chapter 2-track split evenly spans 0..150 and 150..300
+  const m1 = runtime.buildNleTimelineModel(
+    [mkCh(1, 0, 10, 'ch1_s1')],
+    {
+      ...rawMulti,
+      bgm: {
+        enabled: true,
+        segments: [
+          { file: 'track_a.mp3', gain_db: -28 },
+          { file: 'track_b.mp3', gain_db: -29.5 },
+        ],
+      },
+      chapters: [{ title: 'Only', scenes: [{ id: 'ch1_s1', primitive: 'chapter_card', clauses: ['Only'] }] }],
+    },
+    {},
+    {},
+    ''
+  );
+  assert.equal(m1.bgmClips.length, 2);
+  assert.equal(m1.bgmClips[0].startFrame, 0);
+  assert.equal(m1.bgmClips[0].endFrame, 150);
+  assert.equal(m1.bgmClips[1].startFrame, 150);
+  assert.equal(m1.bgmClips[1].endFrame, 300);
+});

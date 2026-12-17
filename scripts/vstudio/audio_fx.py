@@ -11,10 +11,17 @@ from scipy import signal
 
 from .bgm_library import (
     BGM_AUDIO_EXTS,
+    DEFAULT_BGM_DUCK_DB,
+    DEFAULT_BGM_GAIN_DB,
     clamp_bgm_duck_db,
     clamp_bgm_gain_db,
     list_shared_bgm_dirs,
     resolve_bgm_file_light,
+)
+from .bgm_segments import (
+    clamp_bgm_crossfade_sec,
+    has_raw_bgm_segments,
+    resolve_chapter_bgm_plan,
 )
 from .config import (
     BANNED_SFX_EXACT,
@@ -185,12 +192,59 @@ def resolve_bgm_file(raw_ref: str, proj_dir: Path | None = None) -> Path | None:
     return resolve_bgm_file_light(raw_ref, proj_dir=proj_dir)
 
 
-def bgm_cache_fingerprint(bgm_cfg, proj_dir: Path | None) -> dict | None:
+def _file_stat_sig(raw_file: str, proj_dir: Path | None) -> str | None:
+    resolved = resolve_bgm_file(raw_file, proj_dir=proj_dir)
+    if resolved and resolved.is_file():
+        st = resolved.stat()
+        return f"{resolved}|{st.st_size}|{st.st_mtime_ns}"
+    return None
+
+
+def bgm_cache_fingerprint(
+    bgm_cfg,
+    proj_dir: Path | None,
+    *,
+    chapter_number: int | None = None,
+    total_chapters: int | None = None,
+) -> dict | None:
     if not bgm_cfg:
         return None
     cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (dict(bgm_cfg) if isinstance(bgm_cfg, dict) else None)
     if not cfg or cfg.get("enabled") is False:
         return None
+    if has_raw_bgm_segments(cfg) and cfg.get("_mode") not in ("segments", "intra_chapter_split"):
+        plan = resolve_chapter_bgm_plan(
+            cfg,
+            chapter_number=chapter_number or 1,
+            total_chapters=total_chapters or 1,
+            clamp_gain_fn=clamp_bgm_gain_db,
+            clamp_duck_fn=clamp_bgm_duck_db,
+            default_gain_db=DEFAULT_BGM_GAIN_DB,
+            default_duck_db=DEFAULT_BGM_DUCK_DB,
+        )
+        if not plan:
+            return None
+        cfg = dict(plan)
+
+    if cfg.get("_mode") == "intra_chapter_split" and isinstance(cfg.get("segments"), list):
+        seg_fps = [
+            {
+                "file": str(s["file"]),
+                "gain_db": clamp_bgm_gain_db(s.get("gain_db")),
+                "_resolved": _file_stat_sig(str(s["file"]), proj_dir),
+            }
+            for s in cfg["segments"]
+        ]
+        out_fp: dict = {
+            "_mode": "intra_chapter_split",
+            "segments": seg_fps,
+            "duck_db": clamp_bgm_duck_db(cfg.get("duck_db")),
+            "crossfade_sec": clamp_bgm_crossfade_sec(cfg.get("crossfade_sec")),
+        }
+        if isinstance(cfg.get("mute_scenes"), list):
+            out_fp["mute_scenes"] = [str(x) for x in cfg["mute_scenes"] if str(x or "").strip()]
+        return out_fp
+
     raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
     if not raw_file or raw_file.lower() in ("none", "off", "false", "mute", "silent"):
         return None
@@ -199,13 +253,41 @@ def bgm_cache_fingerprint(bgm_cfg, proj_dir: Path | None) -> dict | None:
     cfg["duck_db"] = clamp_bgm_duck_db(cfg.get("duck_db"))
     if "mute_scenes" in cfg and isinstance(cfg.get("mute_scenes"), list):
         cfg["mute_scenes"] = [str(x) for x in cfg["mute_scenes"] if str(x or "").strip()]
-    resolved = resolve_bgm_file(raw_file, proj_dir=proj_dir)
-    if resolved and resolved.is_file():
-        st = resolved.stat()
-        cfg["_resolved"] = f"{resolved}|{st.st_size}|{st.st_mtime_ns}"
-    else:
-        cfg["_resolved"] = None
+    cfg["_resolved"] = _file_stat_sig(raw_file, proj_dir)
     return cfg
+
+
+def prepare_chapter_bgm_runtime(
+    bgm_cfg: dict | str | None,
+    *,
+    proj_dir: Path | None,
+    chapter_number: int,
+    total_chapters: int,
+    total_samples_acc: int,
+    seg_elapsed_samples: dict[int, int],
+    sr: int,
+) -> tuple[dict | str | None, dict | None, float, int | None]:
+    """Resolve per-chapter BGM plan, cache fingerprint, and segment-local start offset (0.0 on new segment)."""
+    if not bgm_cfg:
+        return None, None, round(total_samples_acc / float(sr), 3), None
+    if not has_raw_bgm_segments(bgm_cfg):
+        fp = bgm_cache_fingerprint(bgm_cfg, proj_dir)
+        return bgm_cfg, fp, round(total_samples_acc / float(sr), 3), (0 if fp else None)
+    plan = resolve_chapter_bgm_plan(
+        bgm_cfg,
+        chapter_number=chapter_number,
+        total_chapters=total_chapters,
+        clamp_gain_fn=clamp_bgm_gain_db,
+        clamp_duck_fn=clamp_bgm_duck_db,
+        default_gain_db=DEFAULT_BGM_GAIN_DB,
+        default_duck_db=DEFAULT_BGM_DUCK_DB,
+    )
+    if not plan:
+        return None, None, 0.0, None
+    seg_idx = int(plan.get("_segment_index", 0))
+    fp = bgm_cache_fingerprint(plan, proj_dir)
+    offset_sec = round(seg_elapsed_samples.get(seg_idx, 0) / float(sr), 3)
+    return plan, fp, offset_sec, (seg_idx if fp else None)
 
 
 def make_warm_sfx(
@@ -254,6 +336,37 @@ def make_warm_sfx(
     return (signal.sosfilt(sos, noise) * (np.sin(np.pi * (t / dur)) ** 1.7) * 0.050).astype(np.float32)
 
 
+def _render_normalized_bgm_slice(
+    raw_file: str,
+    *,
+    start_sec: float,
+    n_len: int,
+    gain_db: float,
+    sr: int,
+    proj_dir: Path | None,
+) -> np.ndarray | None:
+    bgm_file = resolve_bgm_file(raw_file, proj_dir=proj_dir)
+    if bgm_file is None:
+        print(f"[BGM Warn] BGM file not found ({raw_file!r}); continuing without music bed.")
+        return None
+    try:
+        bgm = _load_or_slice_bgm_mono(bgm_file, sr=sr, start_sec=float(start_sec), n_len=n_len)
+    except Exception as exc:
+        print(f"[BGM Warn] Failed decoding BGM {bgm_file.name} ({exc}); continuing without music bed.")
+        return None
+    if len(bgm) == 0:
+        return None
+    rms = float(np.sqrt(np.mean(bgm * bgm))) + 1e-8
+    target_rms = float(10.0 ** (max(-48.0, min(-12.0, float(gain_db))) / 20.0))
+    return np.clip(bgm * (target_rms / rms), -0.35, 0.35).astype(np.float32)
+
+
+def _cosine_ramp(n: int, fade_in: bool) -> np.ndarray:
+    t = np.linspace(0.0, 1.0, max(1, n), dtype=np.float32)
+    curve = (0.5 * (1.0 - np.cos(np.pi * t))).astype(np.float32)
+    return curve if fade_in else (1.0 - curve)
+
+
 def render_ducked_bgm_track(
     voice_mono: np.ndarray,
     bgm_cfg: dict | str | None,
@@ -263,39 +376,77 @@ def render_ducked_bgm_track(
     proj_dir: Path | None = None,
     is_first_chapter: bool = False,
     is_last_chapter: bool = False,
+    chapter_number: int | None = None,
+    total_chapters: int | None = None,
 ) -> np.ndarray | None:
-    """Decode continuous looped BGM slice aligned to chapter_start_sec with voice ducking & twist drops."""
+    """Decode continuous looped BGM slice (single or chapter-relay segments[]) with voice ducking & twist drops."""
     if not bgm_cfg:
         return None
-    cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (bgm_cfg if isinstance(bgm_cfg, dict) else None)
+    cfg = {"file": bgm_cfg} if isinstance(bgm_cfg, str) else (dict(bgm_cfg) if isinstance(bgm_cfg, dict) else None)
     if not cfg or cfg.get("enabled") is False:
-        return None
-    raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
-    if not raw_file or raw_file.lower() in ("none", "off", "false", "mute", "silent"):
         return None
     banned_reason = find_banned_bgm_reason(cfg)
     if banned_reason:
         raise ValueError(f"[Banned BGM] {banned_reason}")
-    bgm_file = resolve_bgm_file(raw_file, proj_dir=proj_dir)
-    if bgm_file is None:
-        print(f"[BGM Warn] BGM file not found ({raw_file!r}); continuing without music bed.")
-        return None
+    if has_raw_bgm_segments(cfg) and cfg.get("_mode") not in ("segments", "intra_chapter_split"):
+        plan = resolve_chapter_bgm_plan(
+            cfg,
+            chapter_number=chapter_number or 1,
+            total_chapters=total_chapters or 1,
+            clamp_gain_fn=clamp_bgm_gain_db,
+            clamp_duck_fn=clamp_bgm_duck_db,
+            default_gain_db=DEFAULT_BGM_GAIN_DB,
+            default_duck_db=DEFAULT_BGM_DUCK_DB,
+        )
+        if not plan:
+            return None
+        cfg = plan
 
     n_len = len(voice_mono)
     if n_len <= 0:
         return None
-    try:
-        bgm = _load_or_slice_bgm_mono(bgm_file, sr=sr, start_sec=float(chapter_start_sec), n_len=n_len)
-    except Exception as exc:
-        print(f"[BGM Warn] Failed decoding BGM {bgm_file.name} ({exc}); continuing without music bed.")
-        return None
-    if len(bgm) == 0:
-        return None
 
-    rms = float(np.sqrt(np.mean(bgm * bgm))) + 1e-8
-    base_gain_db = float(cfg.get("gain_db", -28.0))
-    target_rms = float(10.0 ** (max(-48.0, min(-12.0, base_gain_db)) / 20.0))
-    bgm = np.clip(bgm * (target_rms / rms), -0.35, 0.35).astype(np.float32)
+    if cfg.get("_mode") == "intra_chapter_split" and isinstance(cfg.get("segments"), list):
+        segs = cfg["segments"]
+        k = len(segs)
+        bgm = np.zeros(n_len, dtype=np.float32)
+        cf_sec = clamp_bgm_crossfade_sec(cfg.get("crossfade_sec"))
+        part_len = max(1, n_len // k)
+        cf_half = min(part_len // 3, int(round((cf_sec * 0.5) * sr)))
+        any_loaded = False
+        for idx, seg in enumerate(segs):
+            base_s0 = idx * part_len
+            base_s1 = n_len if idx == k - 1 else (idx + 1) * part_len
+            s0 = max(0, base_s0 - (cf_half if idx > 0 else 0))
+            s1 = min(n_len, base_s1 + (cf_half if idx < k - 1 else 0))
+            if s1 <= s0:
+                continue
+            piece = _render_normalized_bgm_slice(
+                str(seg["file"]), start_sec=0.0, n_len=s1 - s0,
+                gain_db=float(seg.get("gain_db", cfg.get("gain_db", -28.0))), sr=sr, proj_dir=proj_dir,
+            )
+            if piece is None:
+                continue
+            any_loaded = True
+            ov = min(len(piece) // 2, cf_half * 2)
+            if idx > 0 and ov > 1:
+                piece[:ov] *= _cosine_ramp(ov, fade_in=True)
+            if idx < k - 1 and ov > 1:
+                piece[-ov:] *= _cosine_ramp(ov, fade_in=False)
+            bgm[s0:s1] += piece
+        if not any_loaded:
+            return None
+        bgm = np.clip(bgm, -0.35, 0.35).astype(np.float32)
+    else:
+        raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
+        if not raw_file or raw_file.lower() in ("none", "off", "false", "mute", "silent"):
+            return None
+        bgm = _render_normalized_bgm_slice(
+            raw_file, start_sec=float(chapter_start_sec), n_len=n_len,
+            gain_db=float(cfg.get("gain_db", -28.0)), sr=sr, proj_dir=proj_dir,
+        )
+        if bgm is None:
+            return None
 
     duck_db = float(cfg.get("duck_db", -7.0))
     if duck_db < -0.1:
@@ -343,12 +494,30 @@ def render_ducked_bgm_track(
                 mask[s1:r_out1] = np.minimum(mask[s1:r_out1], np.linspace(0.0, 1.0, r_out1 - s1, dtype=np.float32))
         bgm *= mask
 
-    fade_in_s = float(cfg.get("fade_in_sec", 0.8)) if is_first_chapter else 0.04
-    fade_out_s = float(cfg.get("fade_out_sec", 1.2)) if is_last_chapter else 0.04
+    half_cf = max(0.04, clamp_bgm_crossfade_sec(cfg.get("crossfade_sec")) * 0.5)
+    is_seg_start = bool(cfg.get("_is_segment_start", is_first_chapter))
+    is_seg_end = bool(cfg.get("_is_segment_end", is_last_chapter))
+    has_prev_seg = bool(cfg.get("_has_prev_segment", False))
+    has_next_seg = bool(cfg.get("_has_next_segment", False))
+
+    if is_first_chapter:
+        fade_in_s = float(cfg.get("fade_in_sec", 0.8))
+    elif is_seg_start:
+        fade_in_s = half_cf if has_prev_seg else float(cfg.get("fade_in_sec", 0.8))
+    else:
+        fade_in_s = 0.04
+
+    if is_last_chapter:
+        fade_out_s = float(cfg.get("fade_out_sec", 1.2))
+    elif is_seg_end:
+        fade_out_s = half_cf if has_next_seg else float(cfg.get("fade_out_sec", 1.2))
+    else:
+        fade_out_s = 0.04
+
     fi_n = min(n_len // 4, max(1, int(fade_in_s * sr)))
     fo_n = min(n_len // 4, max(1, int(fade_out_s * sr)))
-    bgm[:fi_n] *= np.linspace(0.0, 1.0, fi_n, dtype=np.float32)
-    bgm[-fo_n:] *= np.linspace(1.0, 0.0, fo_n, dtype=np.float32)
+    bgm[:fi_n] *= _cosine_ramp(fi_n, fade_in=True) if fade_in_s >= 0.1 else np.linspace(0.0, 1.0, fi_n, dtype=np.float32)
+    bgm[-fo_n:] *= _cosine_ramp(fo_n, fade_in=False) if fade_out_s >= 0.1 else np.linspace(1.0, 0.0, fo_n, dtype=np.float32)
     return bgm
 
 
@@ -363,6 +532,8 @@ def mix_chapter_audio_fx(
     proj_dir: Path | None,
     is_first_chapter: bool,
     is_last_chapter: bool,
+    chapter_number: int | None = None,
+    total_chapters: int | None = None,
 ) -> np.ndarray:
     """Layer ducked BGM (or optional legacy ambient bed) and aligned SFX cues onto mastered narration."""
     n_len = len(norm_v)
@@ -376,6 +547,8 @@ def mix_chapter_audio_fx(
         proj_dir=proj_dir,
         is_first_chapter=is_first_chapter,
         is_last_chapter=is_last_chapter,
+        chapter_number=chapter_number,
+        total_chapters=total_chapters,
     )
     if bgm_track is not None:
         mix = mix + bgm_track

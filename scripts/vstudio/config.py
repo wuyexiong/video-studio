@@ -695,8 +695,12 @@ def find_banned_sfx_reason(raw_sfx) -> str | None:
 
 
 def find_banned_bgm_reason(raw_bgm) -> str | None:
-    """Return an error reason if raw_bgm references a banned harsh/glitch/static/white-noise/buzzer file, else None."""
-    for candidate in _extract_sfx_cue_names(raw_bgm):
+    """Return an error reason if raw_bgm (single or segments[]) references a banned harsh/glitch/static/white-noise/buzzer file."""
+    candidates = list(_extract_sfx_cue_names(raw_bgm))
+    if isinstance(raw_bgm, dict) and isinstance(raw_bgm.get("segments"), list):
+        for seg in raw_bgm["segments"]:
+            candidates.extend(_extract_sfx_cue_names(seg))
+    for candidate in candidates:
         p = Path(candidate)
         base_name = p.name
         stem = p.stem if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac") else base_name

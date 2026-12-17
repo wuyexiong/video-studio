@@ -3,6 +3,7 @@ import {
   formatBytes,
   getDesktopBridge,
   workspaceApi,
+  type BgmChapterOption,
   type BgmNormalizedConfig,
   type BgmRemixProgressResponse,
   type BgmSceneOption,
@@ -35,10 +36,23 @@ interface BgmStudioPanelProps {
   onToast: (msg: string) => void;
 }
 
+interface DraftBgmSegment {
+  file: string;
+  from_chapter: number;
+  to_chapter: number;
+  gain_db: number;
+}
+
 const GAIN_PRESETS: Array<{ value: number; label: string }> = [
   { value: -31, label: '-31 极轻' },
   { value: -28, label: '-28 纪录片标准' },
   { value: -25, label: '-25 动感' },
+];
+
+const CROSSFADE_PRESETS: Array<{ value: number; label: string }> = [
+  { value: 0.8, label: '0.8s' },
+  { value: 1.6, label: '1.6s 标准' },
+  { value: 2.4, label: '2.4s 柔缓' },
 ];
 
 function formatAudioSec(sec: number): string {
@@ -46,6 +60,34 @@ function formatAudioSec(sec: number): string {
   const mm = String(Math.floor(s / 60)).padStart(2, '0');
   const ss = String(s % 60).padStart(2, '0');
   return `${mm}:${ss}`;
+}
+
+function clampGain(v: number): number {
+  return Math.round(Math.max(-48, Math.min(-12, v)) * 2) / 2;
+}
+
+function computeDefaultTwoSplit(totalChapters: number): [number, number] {
+  const n = Math.max(1, totalChapters);
+  if (n <= 1) return [1, 1];
+  const splitAt = Math.max(1, Math.min(n - 1, Math.round(n * 0.67)));
+  return [splitAt, splitAt + 1];
+}
+
+function findDefaultDuoTracks(loadedTracks: BgmTrackItem[]): [BgmTrackItem, BgmTrackItem] | null {
+  const first = loadedTracks.find((t) => /is that you or are you you/i.test(t.fileName));
+  const second = loadedTracks.find((t) => /temperature of the air on the bow of the kaleetan/i.test(t.fileName));
+  if (first && second) return [first, second];
+  return null;
+}
+
+function deriveChaptersList(rawChapters: BgmChapterOption[] | undefined, scenes: BgmSceneOption[]): BgmChapterOption[] {
+  if (Array.isArray(rawChapters) && rawChapters.length > 0) return rawChapters;
+  const maxCh = scenes.reduce((acc, sc) => Math.max(acc, Number(sc.chapterIndex) || 1), 1);
+  return Array.from({ length: maxCh }, (_, idx) => ({
+    index: idx + 1,
+    title: `Chapter ${idx + 1}`,
+    sceneCount: scenes.filter((s) => s.chapterIndex === idx + 1).length,
+  }));
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -76,12 +118,17 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
 
   const [loadingLib, setLoadingLib] = useState<boolean>(false);
   const [tracks, setTracks] = useState<BgmTrackItem[]>([]);
+  const [chapters, setChapters] = useState<BgmChapterOption[]>([]);
   const [scenes, setScenes] = useState<BgmSceneOption[]>([]);
   const [sharedDir, setSharedDir] = useState<string>('');
   const [hadInitialBgmFile, setHadInitialBgmFile] = useState<boolean>(false);
 
   const [enabled, setEnabled] = useState<boolean>(false);
+  const [bgmMode, setBgmMode] = useState<'single' | 'segments'>('single');
   const [selectedFile, setSelectedFile] = useState<string>('');
+  const [segments, setSegments] = useState<DraftBgmSegment[]>([]);
+  const [activeSegIdx, setActiveSegIdx] = useState<number>(0);
+  const [crossfadeSec, setCrossfadeSec] = useState<number>(1.6);
   const [gainDb, setGainDb] = useState<number>(-28.0);
   const [duckDb, setDuckDb] = useState<number>(-7.0);
   const [muteScenes, setMuteScenes] = useState<string[]>([]);
@@ -99,10 +146,15 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   // Inline track audition state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onBgmStatusChangeRef = useRef(onBgmStatusChange);
+  onBgmStatusChangeRef.current = onBgmStatusChange;
+  const prevIsOpenRef = useRef<boolean>(false);
   const [auditionTrackId, setAuditionTrackId] = useState<string>('');
   const [auditionPlaying, setAuditionPlaying] = useState<boolean>(false);
   const [auditionCurSec, setAuditionCurSec] = useState<number>(0);
   const [auditionDurSec, setAuditionDurSec] = useState<number>(0);
+
+  const totalChapters = Math.max(1, chapters.length);
 
   const stopAudition = useCallback(() => {
     const el = audioRef.current;
@@ -116,29 +168,96 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     setAuditionPlaying(false);
   }, []);
 
-  const applyLoadedConfig = useCallback(
-    (cfg: BgmNormalizedConfig, loadedTracks: BgmTrackItem[], loadedScenes: BgmSceneOption[]) => {
-      setEnabled(Boolean(cfg.enabled));
-      const hasFile = Boolean(cfg.file);
-      setHadInitialBgmFile(hasFile);
-      if (hasFile) {
-        setSelectedFile(cfg.file);
-      } else if (loadedTracks.length > 0) {
-        setSelectedFile(loadedTracks[0].file);
-      } else {
-        setSelectedFile('');
+  const buildInitialTwoSegments = useCallback(
+    (
+      loadedTracks: BgmTrackItem[],
+      nChapters: number,
+      baseGain: number,
+      preferredFirst?: string
+    ): DraftBgmSegment[] => {
+      const [splitEnd, splitNext] = computeDefaultTwoSplit(nChapters);
+      const duo = findDefaultDuoTracks(loadedTracks);
+      if (duo && (!preferredFirst || preferredFirst === duo[0].file || preferredFirst === duo[0].fileName)) {
+        return [
+          { file: duo[0].file, from_chapter: 1, to_chapter: splitEnd, gain_db: -28.0 },
+          { file: duo[1].file, from_chapter: splitNext, to_chapter: Math.max(1, nChapters), gain_db: -29.5 },
+        ];
       }
-      setGainDb(Number.isFinite(cfg.gain_db) ? cfg.gain_db : -28.0);
-      setDuckDb(Number.isFinite(cfg.duck_db) ? cfg.duck_db : -7.0);
+      const firstFile = preferredFirst || duo?.[0].file || loadedTracks[0]?.file || '';
+      const secondCandidate =
+        (duo && duo[1].file !== firstFile ? duo[1] : undefined) ||
+        loadedTracks.find((t) => t.file !== firstFile && t.fileName !== firstFile) ||
+        loadedTracks[0];
+      const secondFile = secondCandidate?.file || firstFile;
+      return [
+        { file: firstFile, from_chapter: 1, to_chapter: splitEnd, gain_db: baseGain },
+        {
+          file: secondFile,
+          from_chapter: splitNext,
+          to_chapter: Math.max(1, nChapters),
+          gain_db: /kaleetan/i.test(secondFile) ? -29.5 : baseGain,
+        },
+      ];
+    },
+    []
+  );
+
+  const applyLoadedConfig = useCallback(
+    (
+      cfg: BgmNormalizedConfig,
+      loadedTracks: BgmTrackItem[],
+      loadedChapters: BgmChapterOption[],
+      loadedScenes: BgmSceneOption[]
+    ) => {
+      const nCh = Math.max(1, loadedChapters.length);
+      const loadedSegs = Array.isArray(cfg.segments) ? cfg.segments.filter((s) => Boolean(s?.file)) : [];
+      const hasSegs = loadedSegs.length > 0;
+      const hasFile = Boolean(cfg.file) || hasSegs;
+      setEnabled(Boolean(cfg.enabled));
+      setHadInitialBgmFile(hasFile);
+      const baseGain = Number.isFinite(cfg.gain_db) ? cfg.gain_db : -28.0;
+      const baseDuck = Number.isFinite(cfg.duck_db) ? cfg.duck_db : -7.0;
+      setGainDb(baseGain);
+      setDuckDb(baseDuck);
+      setCrossfadeSec(Number.isFinite(cfg.crossfade_sec) ? Number(cfg.crossfade_sec) : 1.6);
+
+      if (hasSegs) {
+        setBgmMode('segments');
+        setSegments(
+          loadedSegs.map((s) => ({
+            file: s.file,
+            from_chapter: Math.max(1, Math.min(nCh, Number(s.from_chapter) || 1)),
+            to_chapter: Math.max(1, Math.min(nCh, Number(s.to_chapter) || nCh)),
+            gain_db: Number.isFinite(s.gain_db) ? s.gain_db : baseGain,
+          }))
+        );
+        setActiveSegIdx(0);
+        setSelectedFile(loadedSegs[0].file);
+      } else {
+        setBgmMode('single');
+        const duo = findDefaultDuoTracks(loadedTracks);
+        if (cfg.file) {
+          setSelectedFile(cfg.file);
+        } else if (duo) {
+          setSelectedFile(duo[0].file);
+        } else if (loadedTracks.length > 0) {
+          setSelectedFile(loadedTracks[0].file);
+        } else {
+          setSelectedFile('');
+        }
+        setSegments([]);
+        setActiveSegIdx(0);
+      }
+
       if (hasFile || (Array.isArray(cfg.mute_scenes) && cfg.mute_scenes.length > 0)) {
         setMuteScenes(Array.isArray(cfg.mute_scenes) ? cfg.mute_scenes : []);
       } else {
         const chapterCardIds = loadedScenes.filter((s) => s.primitive === 'chapter_card').map((s) => s.id);
         setMuteScenes(chapterCardIds);
       }
-      onBgmStatusChange?.(Boolean(cfg.enabled));
+      onBgmStatusChangeRef.current?.(Boolean(cfg.enabled));
     },
-    [onBgmStatusChange]
+    []
   );
 
   const loadLibrary = useCallback(
@@ -148,11 +267,15 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
       try {
         const res = await workspaceApi.getBgmLibrary();
         if (res.ok) {
-          setTracks(res.tracks || []);
-          setScenes(res.scenes || []);
+          const loadedTracks = res.tracks || [];
+          const loadedScenes = res.scenes || [];
+          const loadedChapters = deriveChaptersList(res.chapters, loadedScenes);
+          setTracks(loadedTracks);
+          setScenes(loadedScenes);
+          setChapters(loadedChapters);
           setSharedDir(res.sharedDir || '');
           if (!keepDraft) {
-            applyLoadedConfig(res.currentBgm, res.tracks || [], res.scenes || []);
+            applyLoadedConfig(res.currentBgm, loadedTracks, loadedChapters, loadedScenes);
           }
         }
       } catch (err) {
@@ -170,18 +293,19 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   );
 
   useEffect(() => {
-    if (isOpen) {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+    if (isOpen && !wasOpen) {
       setRemixStage('idle');
       setRemixSnap(null);
       setRemixDoneText('');
       setRemixElapsedSec(0);
       void loadLibrary(false);
-    } else {
+    } else if (!isOpen && wasOpen) {
       stopAudition();
     }
   }, [isOpen, loadLibrary, stopAudition]);
 
-  // Live 100ms elapsed timer + 160ms backend progress polling during preview remix
   useEffect(() => {
     if (!remixing) return;
     const t0 = performance.now();
@@ -198,7 +322,7 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
           setRemixSnap(snap);
         }
       } catch {
-        // Older workspace daemon without /api/bgm/remix-progress falls back to smooth time curve
+        // Older daemon fallback
       }
     };
     void pollProgress();
@@ -213,7 +337,6 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     };
   }, [remixing]);
 
-  // Pause inline BGM audition immediately if user resumes the main Remotion video player
   useEffect(() => {
     if (mainPlayerIsPlaying && auditionPlaying) {
       stopAudition();
@@ -239,16 +362,115 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, remixing, savingOnly, importing, onClose, stopAudition]);
 
+  const defaultDuo = useMemo(() => findDefaultDuoTracks(tracks), [tracks]);
+
   const handleToggleEnabled = (nextVal: boolean) => {
     setEnabled(nextVal);
     if (nextVal) {
-      if (!selectedFile && tracks.length > 0) {
-        setSelectedFile(tracks[0].file);
+      if (bgmMode === 'single' && !selectedFile && tracks.length > 0) {
+        setSelectedFile((defaultDuo?.[0] || tracks[0]).file);
+      }
+      if (bgmMode === 'segments' && segments.length === 0) {
+        setSegments(buildInitialTwoSegments(tracks, totalChapters, gainDb, selectedFile));
+        setActiveSegIdx(0);
       }
       if (!hadInitialBgmFile && muteScenes.length === 0) {
         const chapterCards = scenes.filter((s) => s.primitive === 'chapter_card').map((s) => s.id);
         if (chapterCards.length > 0) setMuteScenes(chapterCards);
       }
+    }
+  };
+
+  const handleSwitchMode = (nextMode: 'single' | 'segments') => {
+    setBgmMode(nextMode);
+    if (nextMode === 'segments') {
+      if (segments.length === 0) {
+        setSegments(buildInitialTwoSegments(tracks, totalChapters, gainDb, selectedFile));
+        setActiveSegIdx(0);
+      }
+      setEnabled(true);
+    } else {
+      if (!selectedFile && segments[0]?.file) {
+        setSelectedFile(segments[0].file);
+      }
+    }
+  };
+
+  const handleApplyDefaultDuo = () => {
+    if (!defaultDuo) return;
+    const [splitEnd, splitNext] = computeDefaultTwoSplit(totalChapters);
+    setBgmMode('segments');
+    setEnabled(true);
+    setCrossfadeSec(1.6);
+    setSegments([
+      { file: defaultDuo[0].file, from_chapter: 1, to_chapter: splitEnd, gain_db: -28.0 },
+      { file: defaultDuo[1].file, from_chapter: splitNext, to_chapter: totalChapters, gain_db: -29.5 },
+    ]);
+    setSelectedFile(defaultDuo[0].file);
+    setActiveSegIdx(0);
+    onToast('已套用默认双曲分章接力（Is That You or Are You You → Kaleetan）');
+  };
+
+  const updateSegment = (idx: number, patch: Partial<DraftBgmSegment>) => {
+    setSegments((prev) =>
+      prev.map((seg, i) => {
+        if (i !== idx) return seg;
+        const next = { ...seg, ...patch };
+        next.from_chapter = Math.max(1, Math.min(totalChapters, next.from_chapter));
+        next.to_chapter = Math.max(1, Math.min(totalChapters, next.to_chapter));
+        if (patch.from_chapter !== undefined && next.to_chapter < next.from_chapter) {
+          next.to_chapter = next.from_chapter;
+        } else if (patch.to_chapter !== undefined && next.from_chapter > next.to_chapter) {
+          next.from_chapter = next.to_chapter;
+        }
+        next.gain_db = clampGain(next.gain_db);
+        return next;
+      })
+    );
+  };
+
+  const handleAddSegment = () => {
+    const maxSegs = Math.max(2, totalChapters);
+    if (segments.length >= maxSegs) return;
+    const last = segments[segments.length - 1];
+    const nextFrom = last ? Math.min(totalChapters, last.to_chapter + 1) : 1;
+    const usedFiles = new Set(segments.map((s) => s.file));
+    const nextTrack =
+      tracks.find((t) => !usedFiles.has(t.file) && !usedFiles.has(t.fileName)) ||
+      defaultDuo?.[1] ||
+      tracks[0];
+    const nextFile = nextTrack?.file || '';
+    const nextSeg: DraftBgmSegment = {
+      file: nextFile,
+      from_chapter: nextFrom,
+      to_chapter: totalChapters,
+      gain_db: /kaleetan/i.test(nextFile) ? -29.5 : gainDb,
+    };
+    setSegments((prev) => [...prev, nextSeg]);
+    setActiveSegIdx(segments.length);
+    setEnabled(true);
+  };
+
+  const handleRemoveSegment = (idx: number) => {
+    if (segments.length <= 1) return;
+    setSegments((prev) => prev.filter((_, i) => i !== idx));
+    setActiveSegIdx((cur) => Math.max(0, Math.min(cur >= idx ? cur - 1 : cur, segments.length - 2)));
+  };
+
+  const assignTrackFromLibrary = (track: BgmTrackItem) => {
+    setEnabled(true);
+    if (bgmMode === 'segments') {
+      if (segments.length === 0) {
+        const init = buildInitialTwoSegments(tracks, totalChapters, gainDb, track.file);
+        init[0].file = track.file;
+        setSegments(init);
+        setActiveSegIdx(0);
+      } else {
+        const targetIdx = Math.max(0, Math.min(activeSegIdx, segments.length - 1));
+        updateSegment(targetIdx, { file: track.file });
+      }
+    } else {
+      setSelectedFile(track.file);
     }
   };
 
@@ -333,6 +555,18 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     }
   };
 
+  const applyImportedTrack = (imported: BgmTrackItem, nextTracks: BgmTrackItem[]) => {
+    setTracks(nextTracks);
+    setEnabled(true);
+    if (bgmMode === 'segments' && segments.length > 0) {
+      const targetIdx = Math.max(0, Math.min(activeSegIdx, segments.length - 1));
+      updateSegment(targetIdx, { file: imported.file });
+    } else {
+      setSelectedFile(imported.file);
+    }
+    onToast(`已导入曲库：${imported.fileName}`);
+  };
+
   const handleImportClick = async () => {
     setErrMsg('');
     if (desktop) {
@@ -342,10 +576,7 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
         setImporting(true);
         const res = await workspaceApi.importBgmPath(picked, importScope);
         if (res.ok && res.imported) {
-          setTracks(res.tracks || []);
-          setSelectedFile(res.imported.file);
-          setEnabled(true);
-          onToast(`已导入曲库：${res.imported.fileName}`);
+          applyImportedTrack(res.imported, res.tracks || []);
         }
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
@@ -374,10 +605,7 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
         ? await workspaceApi.importBgmPath(nativePath, importScope)
         : await workspaceApi.importBgmBase64(f.name, await fileToBase64(f), importScope);
       if (res.ok && res.imported) {
-        setTracks(res.tracks || []);
-        setSelectedFile(res.imported.file);
-        setEnabled(true);
-        onToast(`已导入曲库：${res.imported.fileName}`);
+        applyImportedTrack(res.imported, res.tracks || []);
       }
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
@@ -395,9 +623,24 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   };
 
   const handleSubmit = async (remixPreview: boolean) => {
-    if (enabled && !selectedFile.trim()) {
-      setErrMsg('请先选择或导入一首背景音乐曲目，或将 BGM 开关设为关闭');
-      return;
+    const cleanSegments = segments
+      .map((s) => ({
+        file: s.file.trim(),
+        from_chapter: Math.max(1, Math.min(totalChapters, s.from_chapter)),
+        to_chapter: Math.max(1, Math.min(totalChapters, Math.max(s.from_chapter, s.to_chapter))),
+        gain_db: clampGain(s.gain_db),
+      }))
+      .filter((s) => Boolean(s.file));
+
+    if (enabled) {
+      if (bgmMode === 'segments' && cleanSegments.length === 0) {
+        setErrMsg('请至少为 1 个分段选择背景音乐曲目，或将 BGM 开关设为关闭');
+        return;
+      }
+      if (bgmMode === 'single' && !selectedFile.trim()) {
+        setErrMsg('请先选择或导入一首背景音乐曲目，或将 BGM 开关设为关闭');
+        return;
+      }
     }
     stopAudition();
     setErrMsg('');
@@ -412,14 +655,29 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
       setSavingOnly(true);
     }
     try {
-      const res = await workspaceApi.saveProjectBgm({
-        enabled,
-        file: selectedFile.trim(),
-        gain_db: gainDb,
-        duck_db: duckDb,
-        mute_scenes: muteScenes,
-        remixPreview,
-      });
+      const payload =
+        bgmMode === 'segments'
+          ? {
+              enabled,
+              mode: 'segments' as const,
+              file: cleanSegments[0]?.file || '',
+              gain_db: cleanSegments[0]?.gain_db ?? gainDb,
+              duck_db: duckDb,
+              crossfade_sec: crossfadeSec,
+              segments: cleanSegments,
+              mute_scenes: muteScenes,
+              remixPreview,
+            }
+          : {
+              enabled,
+              mode: 'single' as const,
+              file: selectedFile.trim(),
+              gain_db: gainDb,
+              duck_db: duckDb,
+              mute_scenes: muteScenes,
+              remixPreview,
+            };
+      const res = await workspaceApi.saveProjectBgm(payload);
       onBgmStatusChange?.(Boolean(res.bgm?.enabled));
       if (remixPreview) {
         setRemixStage('reloading');
@@ -455,11 +713,28 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     [selectedFile, tracks]
   );
 
+  // Chapter coverage diagnostics for multi-segment mode
+  const chapterCoverage = useMemo(() => {
+    if (bgmMode !== 'segments') return { cells: [], coveredCount: 0, overlapChapters: [] as number[], uncoveredChapters: [] as number[] };
+    const cells = chapters.map((ch) => {
+      const owners: number[] = [];
+      segments.forEach((seg, sIdx) => {
+        if (seg.file && ch.index >= seg.from_chapter && ch.index <= seg.to_chapter) {
+          owners.push(sIdx);
+        }
+      });
+      return { chapterIndex: ch.index, title: ch.title, owners };
+    });
+    const coveredCount = cells.filter((c) => c.owners.length > 0).length;
+    const overlapChapters = cells.filter((c) => c.owners.length > 1).map((c) => c.chapterIndex);
+    const uncoveredChapters = cells.filter((c) => c.owners.length === 0).map((c) => c.chapterIndex);
+    return { cells, coveredCount, overlapChapters, uncoveredChapters };
+  }, [bgmMode, chapters, segments]);
+
   if (!isOpen) return null;
 
   const busy = remixing || savingOnly || importing || remixStage === 'done';
 
-  // Compute monotonic visual progress & step index for the pinned progress card
   const fallbackPct = Math.min(84, Math.round(14 + 70 * (1 - Math.exp(-remixElapsedSec / 2.2))));
   const backendPct = remixSnap?.percent || 0;
   const displayPct =
@@ -498,11 +773,39 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
       ? '正在复用配音缓存并重混章节闪避音轨…'
       : '正在封装连续预览主音轨 (M4A)…';
 
+  const renderTrackOptions = (currentVal: string) => {
+    const unlisted = Boolean(currentVal && !tracks.some((t) => t.file === currentVal || t.fileName === currentVal));
+    return (
+      <>
+        <option value="">— 请选择 BGM 曲目 —</option>
+        {unlisted && <option value={currentVal}>{currentVal} (工程当前引用)</option>}
+        {projectTracks.length > 0 && (
+          <optgroup label="当前工程曲库 (assets/bgm)">
+            {projectTracks.map((t) => (
+              <option key={t.id} value={t.file}>
+                {t.fileName} ({formatAudioSec(t.durationSec)})
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {sharedTracks.length > 0 && (
+          <optgroup label="全局共享曲库 (_shared_audio/bgm)">
+            {sharedTracks.map((t) => (
+              <option key={t.id} value={t.file}>
+                {t.fileName} ({formatAudioSec(t.durationSec)})
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="vs-modal-backdrop" onClick={() => !busy && (stopAudition(), onClose())}>
       <div
         className="vs-modal"
-        style={{ width: 'min(580px, 94vw)', maxHeight: 'min(680px, 88vh)' }}
+        style={{ width: 'min(620px, 94vw)', maxHeight: 'min(700px, 88vh)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <audio
@@ -560,44 +863,293 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
         <div
           className="vs-modal-body"
           style={{
-            gap: 12,
+            gap: 11,
             opacity: remixing || remixStage === 'done' ? 0.56 : 1,
             pointerEvents: busy ? 'none' : 'auto',
             transition: 'opacity 0.16s ease',
           }}
         >
-          {/* 1. Master Enable Toggle */}
-          <div
-            className="vs-me-card"
-            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: '9px 12px' }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: '#FFFFFF' }}>启用工程背景音乐 (bgm.enabled)</span>
-              <span style={{ fontSize: 11, color: '#888888' }}>
-                开关或切歌仅重混章节音轨，100% 复用现有配音与录屏缓存
-              </span>
+          {/* 1. Master Enable Toggle + Single vs Multi-Segment Relay Mode */}
+          <div className="vs-me-card" style={{ gap: 9, padding: '9px 12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: '#FFFFFF' }}>启用工程背景音乐 (bgm.enabled)</span>
+                <span style={{ fontSize: 11, color: '#888888' }}>
+                  开关、切歌或双曲接力仅重混章节音轨，100% 复用现有配音与录屏缓存
+                </span>
+              </div>
+              <div className="vs-edition-pills">
+                <button
+                  type="button"
+                  className={`vs-ed-pill ${enabled ? 'active' : ''}`}
+                  onClick={() => handleToggleEnabled(true)}
+                  disabled={busy}
+                >
+                  开启 BGM
+                </button>
+                <button
+                  type="button"
+                  className={`vs-ed-pill ${!enabled ? 'active' : ''}`}
+                  onClick={() => handleToggleEnabled(false)}
+                  disabled={busy}
+                >
+                  关闭
+                </button>
+              </div>
             </div>
-            <div className="vs-edition-pills">
-              <button
-                type="button"
-                className={`vs-ed-pill ${enabled ? 'active' : ''}`}
-                onClick={() => handleToggleEnabled(true)}
-                disabled={busy}
-              >
-                开启 BGM
-              </button>
-              <button
-                type="button"
-                className={`vs-ed-pill ${!enabled ? 'active' : ''}`}
-                onClick={() => handleToggleEnabled(false)}
-                disabled={busy}
-              >
-                关闭
-              </button>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingTop: 8,
+                borderTop: '1px solid #1C1C1C',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11.5, color: '#A0A0A0' }}>编排模式</span>
+                <div className="vs-edition-pills">
+                  <button
+                    type="button"
+                    className={`vs-ed-pill ${bgmMode === 'single' ? 'active' : ''}`}
+                    onClick={() => handleSwitchMode('single')}
+                    disabled={busy}
+                  >
+                    单曲全片
+                  </button>
+                  <button
+                    type="button"
+                    className={`vs-ed-pill ${bgmMode === 'segments' ? 'active' : ''}`}
+                    onClick={() => handleSwitchMode('segments')}
+                    disabled={busy}
+                  >
+                    多曲分章接力
+                  </button>
+                </div>
+              </div>
+              {defaultDuo && (
+                <button
+                  type="button"
+                  className="rv-mini"
+                  onClick={handleApplyDefaultDuo}
+                  disabled={busy}
+                  title="自动配置默认双曲：前半/中段 Is That You or Are You You (-28dB) + 后半/尾声 Kaleetan (-29.5dB)"
+                >
+                  <IconMusic size={10} />
+                  一键默认双曲
+                </button>
+              )}
             </div>
           </div>
 
-          {/* 2. Track Selector + Audition List + Local Import */}
+          {/* 2. Multi-Track Chapter-Relay Segment Builder (segments mode) */}
+          {bgmMode === 'segments' && (
+            <div className="vs-me-card" style={{ gap: 9, opacity: enabled ? 1 : 0.62 }}>
+              <div className="vs-me-card-hdr" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <IconMusic size={13} />
+                  分章接力段落 ({segments.length} 段 · 覆盖 {chapterCoverage.coveredCount}/{totalChapters} 章)
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span style={{ fontSize: 10.5, color: '#888888' }}>段间过渡</span>
+                  <div className="vs-edition-pills">
+                    {CROSSFADE_PRESETS.map((cp) => (
+                      <button
+                        key={cp.value}
+                        type="button"
+                        className={`vs-ed-pill ${Math.abs(crossfadeSec - cp.value) < 0.05 ? 'active' : ''}`}
+                        onClick={() => setCrossfadeSec(cp.value)}
+                        disabled={busy}
+                      >
+                        {cp.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="rv-mini"
+                    onClick={handleAddSegment}
+                    disabled={busy || segments.length >= Math.max(2, totalChapters)}
+                    title="新增一段 BGM 接力曲目"
+                  >
+                    <IconPlus size={10} />
+                    添加段落
+                  </button>
+                </div>
+              </div>
+
+              {totalChapters > 1 && (
+                <div className="vs-bgm-cov-strip" title="各章节当前生效的 BGM 段落映射">
+                  {chapterCoverage.cells.map((cell) => {
+                    const isOverlap = cell.owners.length > 1;
+                    const primary = cell.owners[0];
+                    const cls = isOverlap
+                      ? 'overlap'
+                      : primary !== undefined
+                      ? `covered-${primary % 3}`
+                      : '';
+                    return (
+                      <div
+                        key={cell.chapterIndex}
+                        className={`vs-bgm-cov-cell ${cls}`}
+                        title={`Ch${String(cell.chapterIndex).padStart(2, '0')} · ${cell.title} (${
+                          isOverlap
+                            ? `重叠: 段${cell.owners.map((o) => o + 1).join('/')}`
+                            : primary !== undefined
+                            ? `段${primary + 1}`
+                            : '无 BGM'
+                        })`}
+                      >
+                        <span>Ch{cell.chapterIndex}</span>
+                        <span>{isOverlap ? '重叠' : primary !== undefined ? `段${primary + 1}` : '静'}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="vs-bgm-seg-list">
+                {segments.map((seg, idx) => {
+                  const isFocused = activeSegIdx === idx;
+                  return (
+                    <div
+                      key={`seg_${idx}`}
+                      className={`vs-bgm-seg-card ${isFocused ? 'active' : ''}`}
+                      onClick={() => setActiveSegIdx(idx)}
+                    >
+                      <div className="vs-bgm-seg-row">
+                        <span className="vs-bgm-seg-badge">段{idx + 1}</span>
+                        <select
+                          className="vs-select"
+                          style={{ flex: '1 1 220px', minWidth: 0 }}
+                          value={seg.file}
+                          onChange={(e) => {
+                            updateSegment(idx, { file: e.target.value });
+                            if (e.target.value) setEnabled(true);
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          disabled={busy}
+                        >
+                          {renderTrackOptions(seg.file)}
+                        </select>
+                        {segments.length > 1 && (
+                          <button
+                            type="button"
+                            className="rv-mini"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemoveSegment(idx);
+                            }}
+                            disabled={busy}
+                            title="移除该段落"
+                          >
+                            <IconX size={10} />
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        className="vs-bgm-seg-row"
+                        style={{ justifyContent: 'space-between' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {totalChapters > 1 ? (
+                            <>
+                              <span style={{ fontSize: 11, color: '#888888' }}>章节范围</span>
+                              <select
+                                className="vs-bgm-ch-select"
+                                value={seg.from_chapter}
+                                onChange={(e) => updateSegment(idx, { from_chapter: Number(e.target.value) })}
+                                disabled={busy}
+                              >
+                                {chapters.map((ch) => (
+                                  <option key={ch.index} value={ch.index}>
+                                    Ch{String(ch.index).padStart(2, '0')}
+                                  </option>
+                                ))}
+                              </select>
+                              <span style={{ fontSize: 11, color: '#666666' }}>—</span>
+                              <select
+                                className="vs-bgm-ch-select"
+                                value={seg.to_chapter}
+                                onChange={(e) => updateSegment(idx, { to_chapter: Number(e.target.value) })}
+                                disabled={busy}
+                              >
+                                {chapters.map((ch) => (
+                                  <option key={ch.index} value={ch.index}>
+                                    Ch{String(ch.index).padStart(2, '0')}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          ) : (
+                            <span className="vs-budget-pill">单章工程：自动按段均分并平滑过渡</span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span style={{ fontSize: 11, color: '#888888' }}>音量</span>
+                          <button
+                            type="button"
+                            className="rv-mini"
+                            style={{ padding: '1px 6px' }}
+                            onClick={() => updateSegment(idx, { gain_db: seg.gain_db - 0.5 })}
+                            disabled={busy || seg.gain_db <= -48}
+                            title="降低 0.5 dB"
+                          >
+                            -
+                          </button>
+                          <span
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: '#FFFFFF',
+                              fontFamily: '"SF Mono", Menlo, monospace',
+                              minWidth: 54,
+                              textAlign: 'center',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {seg.gain_db.toFixed(1)} dB
+                          </span>
+                          <button
+                            type="button"
+                            className="rv-mini"
+                            style={{ padding: '1px 6px' }}
+                            onClick={() => updateSegment(idx, { gain_db: seg.gain_db + 0.5 })}
+                            disabled={busy || seg.gain_db >= -12}
+                            title="提高 0.5 dB"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {(chapterCoverage.overlapChapters.length > 0 || chapterCoverage.uncoveredChapters.length > 0) &&
+                totalChapters > 1 && (
+                  <div style={{ fontSize: 11, color: '#A0A0A0', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                    {chapterCoverage.overlapChapters.length > 0 && (
+                      <span style={{ color: 'var(--amber)' }}>
+                        章节重叠：Ch{chapterCoverage.overlapChapters.join(', Ch')}（按靠前段落生效）
+                      </span>
+                    )}
+                    {chapterCoverage.uncoveredChapters.length > 0 && (
+                      <span>未覆盖章节：Ch{chapterCoverage.uncoveredChapters.join(', Ch')}（保持纯人声）</span>
+                    )}
+                  </div>
+                )}
+            </div>
+          )}
+
+          {/* 3. Track Library + Inline Audition + Local Import */}
           <div className="vs-me-card" style={{ gap: 9 }}>
             <div className="vs-me-card-hdr">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -645,36 +1197,23 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
               </div>
             </div>
 
-            <select
-              className="vs-select"
-              value={selectedFile}
-              onChange={(e) => {
-                setSelectedFile(e.target.value);
-                if (e.target.value) setEnabled(true);
-              }}
-              disabled={busy}
-            >
-              <option value="">— 请选择 BGM 曲目 —</option>
-              {hasCustomUnlistedFile && <option value={selectedFile}>{selectedFile} (工程当前引用)</option>}
-              {projectTracks.length > 0 && (
-                <optgroup label="当前工程曲库 (assets/bgm)">
-                  {projectTracks.map((t) => (
-                    <option key={t.id} value={t.file}>
-                      {t.fileName} ({formatAudioSec(t.durationSec)})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {sharedTracks.length > 0 && (
-                <optgroup label="全局共享曲库 (_shared_audio/bgm)">
-                  {sharedTracks.map((t) => (
-                    <option key={t.id} value={t.file}>
-                      {t.fileName} ({formatAudioSec(t.durationSec)})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+            {bgmMode === 'single' ? (
+              <select
+                className="vs-select"
+                value={selectedFile}
+                onChange={(e) => {
+                  setSelectedFile(e.target.value);
+                  if (e.target.value) setEnabled(true);
+                }}
+                disabled={busy}
+              >
+                {hasCustomUnlistedFile ? renderTrackOptions(selectedFile) : renderTrackOptions('')}
+              </select>
+            ) : (
+              <div style={{ fontSize: 11, color: '#888888' }}>
+                点击下方曲目将直接指派给当前选中的「段{Math.min(activeSegIdx + 1, Math.max(1, segments.length))}」；点击播放键试听原曲
+              </div>
+            )}
 
             {tracks.length === 0 ? (
               <div
@@ -695,20 +1234,31 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
             ) : (
               <div className="vs-bgm-track-list">
                 {tracks.map((track) => {
+                  const assignedSegNums =
+                    bgmMode === 'segments'
+                      ? segments
+                          .map((s, idx) =>
+                            s.file === track.file || (track.scope === 'shared' && s.file === track.fileName)
+                              ? idx + 1
+                              : 0
+                          )
+                          .filter((n) => n > 0)
+                      : [];
                   const isSelected =
-                    selectedFile === track.file ||
-                    (track.scope === 'shared' && selectedFile === track.fileName);
+                    bgmMode === 'segments'
+                      ? assignedSegNums.length > 0
+                      : selectedFile === track.file || (track.scope === 'shared' && selectedFile === track.fileName);
                   const isThisAudition = auditionTrackId === track.id;
-                  const effDur = Math.max(1, isThisAudition && auditionDurSec > 0 ? auditionDurSec : track.durationSec || 1);
+                  const effDur = Math.max(
+                    1,
+                    isThisAudition && auditionDurSec > 0 ? auditionDurSec : track.durationSec || 1
+                  );
 
                   return (
                     <div
                       key={track.id}
                       className={`vs-bgm-track-row ${isSelected ? 'selected' : ''}`}
-                      onClick={() => {
-                        setSelectedFile(track.file);
-                        setEnabled(true);
-                      }}
+                      onClick={() => assignTrackFromLibrary(track)}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto' }}>
@@ -756,6 +1306,11 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {assignedSegNums.map((sn) => (
+                            <span key={sn} className="vs-bgm-track-seg-pill">
+                              段{sn}
+                            </span>
+                          ))}
                           <span className="vs-budget-pill">{track.scope === 'project' ? '工程' : '全局'}</span>
                           <span
                             style={{
@@ -767,7 +1322,7 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
                           >
                             {formatAudioSec(track.durationSec)} · {formatBytes(track.sizeBytes)}
                           </span>
-                          {isSelected && (
+                          {bgmMode === 'single' && isSelected && (
                             <span style={{ color: 'var(--emerald-text)', display: 'inline-flex' }}>
                               <IconCheck size={12} />
                             </span>
@@ -809,40 +1364,42 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
             )}
           </div>
 
-          {/* 3. Gain, Voice Ducking & Twist Mute Scenes */}
+          {/* 4. Gain (single mode), Voice Ducking & Twist Mute Scenes */}
           <div className="vs-me-card" style={{ gap: 10, opacity: enabled ? 1 : 0.62 }}>
-            <div className="vs-me-field">
-              <div className="vs-me-label-row">
-                <span>基准音量 (gain_db)</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  {GAIN_PRESETS.map((gp) => (
-                    <button
-                      key={gp.value}
-                      type="button"
-                      className={`vs-ed-pill ${Math.abs(gainDb - gp.value) < 0.26 ? 'active' : ''}`}
-                      style={{ border: '1px solid #262626' }}
-                      onClick={() => setGainDb(gp.value)}
-                      disabled={busy}
-                    >
-                      {gp.label}
-                    </button>
-                  ))}
-                  <span style={{ color: '#FFFFFF', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>
-                    {gainDb.toFixed(1)} dB
-                  </span>
+            {bgmMode === 'single' && (
+              <div className="vs-me-field">
+                <div className="vs-me-label-row">
+                  <span>基准音量 (gain_db)</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    {GAIN_PRESETS.map((gp) => (
+                      <button
+                        key={gp.value}
+                        type="button"
+                        className={`vs-ed-pill ${Math.abs(gainDb - gp.value) < 0.26 ? 'active' : ''}`}
+                        style={{ border: '1px solid #262626' }}
+                        onClick={() => setGainDb(gp.value)}
+                        disabled={busy}
+                      >
+                        {gp.label}
+                      </button>
+                    ))}
+                    <span style={{ color: '#FFFFFF', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>
+                      {gainDb.toFixed(1)} dB
+                    </span>
+                  </div>
                 </div>
+                <input
+                  type="range"
+                  className="vs-bgm-range"
+                  min={-48}
+                  max={-12}
+                  step={0.5}
+                  value={gainDb}
+                  onChange={(e) => setGainDb(Number(e.target.value))}
+                  disabled={busy}
+                />
               </div>
-              <input
-                type="range"
-                className="vs-bgm-range"
-                min={-48}
-                max={-12}
-                step={0.5}
-                value={gainDb}
-                onChange={(e) => setGainDb(Number(e.target.value))}
-                disabled={busy}
-              />
-            </div>
+            )}
 
             <div className="vs-me-field">
               <div className="vs-me-label-row">
