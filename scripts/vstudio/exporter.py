@@ -515,6 +515,8 @@ def main(argv: list[str] | None = None):
             foreground=args.foreground_studio,
             classic_studio=args.classic_studio,
         )
+        if args.write_handoff:
+            emit_handoff_if_requested(proj_path, out_dir, args.handoff_out)
         return
 
     # 1 + 2. Synthesize & align chapters while overlapping parallel Chrome web captures!

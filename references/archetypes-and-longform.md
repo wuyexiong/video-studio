@@ -35,3 +35,8 @@
   - End mid-thought continuation clauses with `，` and reserve `。` / `？` for completed thoughts (`build_video.py` injects `~205ms` micro-breaths on commas, `~530ms` resets on periods, and `750~875ms` studio-black suspense pauses on questions / `"但/不过/最关键"` pivots).
 - **Zero Throat-Clearing Openers**: Never open with *"大家好，今天我们来聊一聊..."*. Start at `0.0s` with a concrete conflict, counter-intuitive metric, or sharp visual.
 - **Rhetorical Questions & Contrast Pivots (`≥ 6%` of clauses)**: Drop short conversational questions (`"问题出在哪？"`, `"为什么差这么多？"`) before unveiling key insights.
+- **Mandatory Bilingual Two-Beat Outro Closure (`[Outro Hook Policy]`, enforced by `--lint-only`)**:
+  - **Penultimate Beat (Comment Question Hook)**: Close the final scene's takeaway with a sharp, topic-specific binary choice or personal-stakes question ending in `？` / `?`. Split `20+` char Chinese binary questions across 2 short breath clauses (`<= 18` units each, e.g. `"换作是你，你会先花七天做网页验真，"` + `"还是直接写原生 iOS？"`; EN `<= 16` words & `<= 90` chars, e.g. `"Would you validate on the web in seven days, or ship straight to iOS?"`) so subtitles never wrap — strictly ban hollow generic prompts (*"大家怎么看？"*, *"欢迎留言"*, *"What do you think?"*).
+  - **Final Beat (Fixed Sign-Off Slogan)**: Immediately follow the question hook with the exact fixed closing clause:
+    - **Chinese (`video_project_zh.json` / ZH)**: `"点个关注吧，下个视频见。"` (optional `avatarMood: "hello"` or `"approve"`).
+    - **English (`video_project_en.json`)**: `{ "text": "Subscribe, and see you in the next video.", "zh_text": "点个关注吧，下个视频见。" }`.

@@ -1159,6 +1159,122 @@ class TestV2AudioAndModes(unittest.TestCase):
             for f in created_files:
                 self.assertTrue(f.is_file(), f"Cache-only remix must never delete cached file {f.name}")
 
+    def test_bilingual_outro_two_beat_hook_linter_and_handoff(self) -> None:
+        # 1. Valid Chinese two-beat outro (concrete question hook + exact '点个关注吧，下个视频见。')
+        zh_proj = {
+            "slug": "outro_zh_demo",
+            "title": "结尾双拍测试",
+            "default_preset": "mix_crisp",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "第一章",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "chapter_card",
+                            "clauses": ["为什么独立开发者总在买量上踩坑？"],
+                            "data": {"headline": "买量陷阱"},
+                        },
+                        {
+                            "id": "ch1_s2",
+                            "primitive": "flow_3node",
+                            "clauses": [
+                                "真正长青的产品靠数据沉淀留住用户。",
+                                "换作是你，你会先做网页定金验真还是直接写原生应用？",
+                                "点个关注吧，下个视频见。",
+                            ],
+                            "data": {"nodes": [{"title": "切口"}, {"title": "验真"}, {"title": "复利"}]},
+                        },
+                    ],
+                }
+            ],
+        }
+        warns_zh_ok = bv.lint_project(copy.deepcopy(zh_proj))
+        self.assertFalse(any("[Outro Hook Policy]" in w for w in warns_zh_ok), warns_zh_ok)
+
+        # Missing or paraphrased ZH sign-off + missing question hook both flag [Outro Hook Policy]
+        zh_bad = copy.deepcopy(zh_proj)
+        zh_bad["chapters"][0]["scenes"][1]["clauses"] = [
+            "真正长青的产品靠数据沉淀留住用户。",
+            "记得点赞收藏我们下期再见。",
+        ]
+        warns_zh_bad = bv.lint_project(zh_bad)
+        outro_warns_zh = [w for w in warns_zh_bad if "[Outro Hook Policy]" in w]
+        self.assertEqual(len(outro_warns_zh), 2, outro_warns_zh)
+
+        # Generic hollow question ('大家怎么看？') is rejected
+        zh_hollow = copy.deepcopy(zh_proj)
+        zh_hollow["chapters"][0]["scenes"][1]["clauses"] = [
+            "真正长青的产品靠数据沉淀留住用户。",
+            "大家怎么看？",
+            "点个关注吧，下个视频见。",
+        ]
+        warns_zh_hollow = bv.lint_project(zh_hollow)
+        self.assertTrue(any("generic hollow question" in w for w in warns_zh_hollow), warns_zh_hollow)
+
+        # 2. Valid English two-beat outro (concrete question + fixed sign-off + zh_text) & handoff extraction
+        en_proj = {
+            "slug": "outro_en_demo",
+            "title": "Outro EN Demo",
+            "default_voice": "english",
+            "default_preset": "en",
+            "fps": 30,
+            "chapters": [
+                {
+                    "title": "Ch 1",
+                    "scenes": [
+                        {
+                            "id": "ch1_s1",
+                            "primitive": "spotlight_window_tour",
+                            "clauses": [{"text": "Look at the live storefront metrics.", "zh_text": "看实时商店指标。"}],
+                            "data": {"mode": "full_bleed_evidence", "imageFile": "./assets/shared/a.png"},
+                        },
+                        {
+                            "id": "ch1_s2",
+                            "primitive": "live_web_showcase",
+                            "clauses": [
+                                {"text": "Shell studios burn float to harvest anxiety once.", "zh_text": "买量壳公司把焦虑一次性收割。"},
+                                {"text": "Solo founders compound daily baseline trust.", "zh_text": "独立开发者靠每日基线沉淀信任。"},
+                                {
+                                    "text": "Would you validate on the web in seven days or build iOS first?",
+                                    "zh_text": "你会先花七天做网页验真，还是直接开发 iOS 版？",
+                                },
+                                {
+                                    "text": "Subscribe, and see you in the next video.",
+                                    "zh_text": "点个关注吧，下个视频见。",
+                                },
+                            ],
+                            "data": {"mode": "full_bleed", "videoFile": "./assets/en/cap_01.mp4"},
+                        },
+                    ],
+                }
+            ],
+        }
+        warns_en_ok = bv.lint_project(copy.deepcopy(en_proj), warn_missing_oov_dict=False)
+        self.assertFalse(any("[Outro Hook Policy]" in w for w in warns_en_ok), warns_en_ok)
+
+        # Mismatched zh_text on EN sign-off triggers warning
+        en_bad_zh = copy.deepcopy(en_proj)
+        en_bad_zh["chapters"][0]["scenes"][1]["clauses"][-1]["zh_text"] = "欢迎订阅下期见。"
+        warns_en_zh = bv.lint_project(en_bad_zh, warn_missing_oov_dict=False)
+        self.assertTrue(any("sign-off clause zh_text" in w for w in warns_en_zh), warns_en_zh)
+
+        # Opt-out flag outro_hook=False suppresses check cleanly
+        zh_optout = copy.deepcopy(zh_proj)
+        zh_optout["outro_hook"] = False
+        zh_optout["chapters"][0]["scenes"][1]["clauses"] = ["纯陈述句收尾。"]
+        self.assertFalse(any("[Outro Hook Policy]" in w for w in bv.lint_project(zh_optout)))
+
+        # Handoff generator keeps all 3 discussion + question clauses without sign-off displacing clause #1
+        with tempfile.TemporaryDirectory() as td:
+            p_en = Path(td) / "video_project_en.json"
+            p_en.write_text(json.dumps(en_proj, ensure_ascii=False, indent=2), encoding="utf-8")
+            md = bv.generate_handoff_markdown(proj_path=p_en)
+            self.assertIn("Shell studios burn float to harvest anxiety once.", md)
+            self.assertIn("Would you validate on the web in seven days or build iOS first?", md)
+            self.assertIn("固定收尾口播（已内建）", md)
+
 
 if __name__ == "__main__":
     unittest.main()

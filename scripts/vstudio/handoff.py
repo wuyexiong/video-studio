@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from .linter import audit_evidence_ratio
+from .linter import audit_evidence_ratio, is_outro_signoff_clause
 from .preview_review import has_distinct_phonetic_tts
 from .text_norm import normalize_project_clauses
 
@@ -326,7 +326,16 @@ def generate_handoff_markdown(
 
     lines.extend(["", "## 7. 结尾二元讨论原句锚点（供置顶投票评论严格呼应）"])
     if last_enabled_scene:
-        tail_clauses = (last_enabled_scene.get("clauses") or [])[-3:]
+        raw_tail = list(last_enabled_scene.get("clauses") or [])
+        signoff_clauses = [
+            cl for cl in raw_tail
+            if is_outro_signoff_clause(str(cl.get("display_text") or cl.get("tts_text") or ""))
+        ]
+        disc_clauses = [
+            cl for cl in raw_tail
+            if not is_outro_signoff_clause(str(cl.get("display_text") or cl.get("tts_text") or ""))
+        ]
+        tail_clauses = (disc_clauses or raw_tail)[-3:]
         lines.append(f"- **尾幕**: `{last_enabled_scene.get('id')}` (`{last_enabled_scene.get('primitive')}`)")
         for cl in tail_clauses:
             en_txt = str(cl.get("display_text") or "").strip()
@@ -334,6 +343,12 @@ def generate_handoff_markdown(
             lines.append(f"  - EN: {en_txt}")
             if zh_txt:
                 lines.append(f"    - ZH: {zh_txt}")
+        if signoff_clauses:
+            so_cl = signoff_clauses[-1]
+            so_en = str(so_cl.get("display_text") or "").strip()
+            so_zh = str(so_cl.get("zh_text") or "").strip()
+            so_pair = f"{so_en} / {so_zh}" if (so_en and so_zh and so_en != so_zh) else (so_en or so_zh)
+            lines.append(f"- **固定收尾口播（已内建）**: `{so_pair}`")
     else:
         lines.append("- *(无)*")
 

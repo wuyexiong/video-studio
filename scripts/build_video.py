@@ -88,6 +88,7 @@ from vstudio.text_norm import (
 )
 from vstudio.linter import (
     describe_primitives, audit_scene_canvas_copy, audit_evidence_ratio, format_evidence_telemetry,
+    OUTRO_SIGNOFF_ZH, OUTRO_SIGNOFF_EN, is_outro_signoff_clause, audit_outro_closure,
     _KNOWN_EN_VOCAB_CACHE, _WHISPER_EN_EQUIVALENTS, _get_known_english_vocab, _is_known_english_word,
     audit_bilingual_prosody, lint_project,
 )
@@ -212,6 +213,7 @@ __all__ = [
     "verbalize_zh_cardinal", "verbalize_en_cardinal",
     "normalize_tts_text",
     "audit_scene_canvas_copy", "audit_evidence_ratio", "format_evidence_telemetry",
+    "OUTRO_SIGNOFF_ZH", "OUTRO_SIGNOFF_EN", "is_outro_signoff_clause", "audit_outro_closure",
     "parse_script_review_timeline", "generate_handoff_markdown", "write_stage2_handoff",
     "sha256_str",
     "compute_runtime_source_hash",

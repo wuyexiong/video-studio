@@ -113,74 +113,22 @@ def audit_scene_canvas_copy(sc_id: str, prim: str, sc_data: dict) -> list[str]:
     PILL_KEYS = {"badge", "leftPill", "rightPill", "topPillTag", "clickedLabel", "primaryAction", "secondaryAction"}
     PILL_LIST_KEYS = {"pills", "badges", "syncPills", "rooms", "spokes", "leafNodes", "stepper", "subStepper", "metaPills", "gateChecks"}
     TITLE_KEYS = {
-        "title",
-        "headline",
-        "header",
-        "leftTitle",
-        "rightTitle",
-        "arch1Title",
-        "arch2Title",
-        "baseTitle",
-        "hubTitle",
-        "centerTitle",
-        "role",
-        "hudTitle",
-        "cardTitle",
-        "lockTitle",
-        "specTitle",
-        "appTitle",
-        "prodTitle",
-        "cleanVmTitle",
-        "manifestTitle",
+        "title", "headline", "header", "leftTitle", "rightTitle", "arch1Title", "arch2Title",
+        "baseTitle", "hubTitle", "centerTitle", "role", "hudTitle", "cardTitle", "lockTitle",
+        "specTitle", "appTitle", "prodTitle", "cleanVmTitle", "manifestTitle",
     }
     DETAIL_KEYS = {
-        "subtitle",
-        "subheadline",
-        "detail",
-        "note",
-        "metricLabel",
-        "hudSubtext",
-        "leftSub",
-        "rightSub",
-        "leftDetail",
-        "rightDetail",
-        "arch1Desc",
-        "arch2Desc",
-        "bottomCaption",
-        "failBanner",
-        "footerWarning",
+        "subtitle", "subheadline", "detail", "note", "metricLabel", "hudSubtext", "leftSub",
+        "rightSub", "leftDetail", "rightDetail", "arch1Desc", "arch2Desc", "bottomCaption",
+        "failBanner", "footerWarning",
     }
     SKIP_TOTAL_PRIMS = {"evidence_clip", "terminal_code_live", "skill_editor_spotlight"}
     IGNORE_KEYS = {
-        "videoFile",
-        "imageFile",
-        "secondaryImageFile",
-        "avatarFile",
-        "placeholderLabel",
-        "filePath",
-        "mode",
-        "objectFit",
-        "tone",
-        "topAccentTone",
-        "topAccentWord",
-        "color",
-        "icon",
-        "stepperStyle",
-        "taskIcon",
-        "cursorIcon",
-        "criteriaIcon",
-        "leftIcon",
-        "rightIcon",
-        "gaugeIcon",
-        "sourceIcon",
-        "targetIcon",
-        "avatarMonogram",
-        "id",
-        "status",
-        "kind",
-        "align",
-        "url",
-        "codeLines",
+        "videoFile", "imageFile", "secondaryImageFile", "avatarFile", "placeholderLabel",
+        "filePath", "mode", "objectFit", "tone", "topAccentTone", "topAccentWord", "color",
+        "icon", "stepperStyle", "taskIcon", "cursorIcon", "criteriaIcon", "leftIcon", "rightIcon",
+        "gaugeIcon", "sourceIcon", "targetIcon", "avatarMonogram", "id", "status", "kind",
+        "align", "url", "codeLines",
     }
 
     def _is_ignored_key(key: str) -> bool:
@@ -276,18 +224,10 @@ _KNOWN_EN_VOCAB_REASON: str = ""
 
 
 _WHISPER_EN_EQUIVALENTS: dict[str, tuple[str, ...]] = {
-    "claude": ("claude", "cloud", "claw", "claud"),
-    "anthropic": ("anthropic", "antropic", "entropic"),
-    "google": ("google", "谷歌"),
-    "apple": ("apple", "苹果"),
-    "mister": ("mister", "mr", "mrbeast"),
-    "doctor": ("doctor", "dr"),
-    "saas": ("saas", "sas"),
-    "paas": ("paas", "pas"),
-    "iaas": ("iaas", "ias"),
-    "nextjs": ("nextjs", "next"),
-    "nodejs": ("nodejs", "node"),
-    "vuejs": ("vuejs", "vue"),
+    "claude": ("claude", "cloud", "claw", "claud"), "anthropic": ("anthropic", "antropic", "entropic"),
+    "google": ("google", "谷歌"), "apple": ("apple", "苹果"), "mister": ("mister", "mr", "mrbeast"),
+    "doctor": ("doctor", "dr"), "saas": ("saas", "sas"), "paas": ("paas", "pas"), "iaas": ("iaas", "ias"),
+    "nextjs": ("nextjs", "next"), "nodejs": ("nodejs", "node"), "vuejs": ("vuejs", "vue"),
 }
 
 
@@ -527,17 +467,11 @@ def audit_evidence_ratio(proj: dict, min_ratio: float | None = None) -> dict:
 
     overall_ratio = (evidence_units / total_units) if total_units > 0 else 0.0
     return {
-        "target_ratio": target_ratio,
-        "has_real_evidence": evidence_scenes > 0,
-        "total_scenes": total_scenes,
-        "evidence_scenes": evidence_scenes,
-        "non_chapter_scenes": non_chapter_scenes,
-        "non_chapter_evidence_scenes": non_chapter_evidence_scenes,
-        "total_units": total_units,
-        "evidence_units": evidence_units,
-        "overall_ratio": overall_ratio,
-        "per_chapter": per_chapter,
-        "consecutive_abstract_runs": consecutive_abstract_runs,
+        "target_ratio": target_ratio, "has_real_evidence": evidence_scenes > 0,
+        "total_scenes": total_scenes, "evidence_scenes": evidence_scenes,
+        "non_chapter_scenes": non_chapter_scenes, "non_chapter_evidence_scenes": non_chapter_evidence_scenes,
+        "total_units": total_units, "evidence_units": evidence_units, "overall_ratio": overall_ratio,
+        "per_chapter": per_chapter, "consecutive_abstract_runs": consecutive_abstract_runs,
     }
 
 
@@ -561,6 +495,79 @@ def format_evidence_telemetry(report: dict) -> str:
         f"{report['non_chapter_evidence_scenes']}/{report['non_chapter_scenes']} non-chapter) | "
         f"Per-chapter: {' | '.join(ch_parts)} | Consecutive abstract runs: {run_str}"
     )
+
+
+OUTRO_SIGNOFF_ZH = "点个关注吧，下个视频见"
+OUTRO_SIGNOFF_EN = "Subscribe, and see you in the next video."
+_EN_OUTRO_SIGNOFF_RE = re.compile(
+    r"^(?:hit\s+|click\s+|tap\s+)?subscribe[,]?\s+and\s+(?:i['’]?ll\s+|we['’]?ll\s+)?see\s+you\s+in\s+the\s+next\s+(?:video|one)[.!?~]*$",
+    flags=re.IGNORECASE,
+)
+_HOLLOW_ZH_QUESTION_RE = re.compile(
+    r"^(?:大家|你们|你|各位|评论区)?(?:对此|对这事|觉得|认为)?(?:怎么看|觉得呢|怎么想|有什么看法|有啥看法|欢迎[在]?评论区留言)[呢吗呀啊？?\s。！!]*$"
+)
+_HOLLOW_EN_QUESTION_RE = re.compile(
+    r"^(?:what\s+do\s+you\s+(?:guys\s+)?think|thoughts|let\s+me\s+know\s+(?:what\s+you\s+think\s+)?in\s+the\s+comments|drop\s+a\s+comment(?:\s+below)?)[?!.\s]*$",
+    flags=re.IGNORECASE,
+)
+
+
+def is_zh_outro_signoff(text: str) -> bool:
+    cleaned = re.sub(r"[。！!.~～？?\s]+$", "", str(text or "").strip())
+    return re.sub(r"\s*[,，、]\s*", "，", cleaned) == OUTRO_SIGNOFF_ZH
+
+
+def is_en_outro_signoff(text: str) -> bool:
+    return bool(_EN_OUTRO_SIGNOFF_RE.match(re.sub(r"\s+", " ", str(text or "").strip())))
+
+
+def is_outro_signoff_clause(text: str) -> bool:
+    return is_zh_outro_signoff(text) or is_en_outro_signoff(text)
+
+
+def _clause_raw_text(cl) -> str:
+    return str(cl.get("display_text") or cl.get("text") or cl.get("tts_text") or "").strip() if isinstance(cl, dict) else str(cl or "").strip()
+
+
+def audit_outro_closure(proj: dict) -> list[str]:
+    """Verify the final enabled scene ends with (1) a concrete comment question hook + (2) the fixed sign-off CTA."""
+    enabled = [sc for ch in proj.get("chapters", []) for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
+    if not enabled or not enabled[-1].get("clauses"):
+        return []
+    last_sc = enabled[-1]
+    clauses = list(last_sc.get("clauses") or [])
+    sc_id, is_zh, warns = str(last_sc.get("id") or "?"), is_chinese_video_project(proj), []
+    last_cl = clauses[-1]
+    last_disp = _clause_raw_text(last_cl)
+    last_tts = str(last_cl.get("tts_text") or last_disp).strip() if isinstance(last_cl, dict) else last_disp
+
+    if is_zh:
+        has_signoff = is_zh_outro_signoff(last_disp) or is_zh_outro_signoff(last_tts)
+        if not has_signoff:
+            warns.append(f"[Outro Hook Policy] Final scene '{sc_id}' must end with the exact closing clause '{OUTRO_SIGNOFF_ZH}。' (got {last_disp!r}).")
+    else:
+        has_signoff = is_en_outro_signoff(last_disp) or is_en_outro_signoff(last_tts)
+        if not has_signoff:
+            warns.append(f"[Outro Hook Policy] Final scene '{sc_id}' must end with the fixed sign-off '{OUTRO_SIGNOFF_EN}' (with zh_text='{OUTRO_SIGNOFF_ZH}。'; got {last_disp!r}).")
+        elif isinstance(last_cl, dict) and any(isinstance(c, dict) and str(c.get("zh_text") or "").strip() for c in clauses):
+            last_zh = str(last_cl.get("zh_text") or "").strip()
+            if not is_zh_outro_signoff(last_zh):
+                warns.append(f"[Outro Hook Policy] Final scene '{sc_id}' sign-off clause zh_text must be '{OUTRO_SIGNOFF_ZH}。' (got {last_zh!r}).")
+
+    hook_pool = clauses[:-1][-2:] if has_signoff else clauses[-2:]
+    q_clauses = [
+        c for c in hook_pool
+        if "?" in _clause_raw_text(c) or "？" in _clause_raw_text(c)
+        or (isinstance(c, dict) and ("?" in str(c.get("tts_text") or "") or "？" in str(c.get("tts_text") or "")))
+    ]
+    if not q_clauses:
+        target_label, q_mark = (f"'{OUTRO_SIGNOFF_ZH}。'", "？") if is_zh else (f"'{OUTRO_SIGNOFF_EN}'", "?")
+        warns.append(f"[Outro Hook Policy] Final scene '{sc_id}' is missing a comment-triggering question hook ('{q_mark}') immediately before {target_label}.")
+    else:
+        q_disp = _clause_raw_text(q_clauses[-1])
+        if _HOLLOW_ZH_QUESTION_RE.match(q_disp) or _HOLLOW_EN_QUESTION_RE.match(q_disp):
+            warns.append(f"[Outro Hook Policy] Final scene '{sc_id}' uses a generic hollow question ({q_disp!r}); ask a concrete binary-choice or personal-stakes debate question instead.")
+    return warns
 
 
 def lint_project(
@@ -810,6 +817,10 @@ def lint_project(
                 f"{' -> '.join(run['scenes'])} ({', '.join(run['primitives'])}; ~{run['units']} spoken units). "
                 f"Break up abstract runs with real UI screenshots, dual_phone_compare, or live_web_showcase captures."
             )
+
+    outro_opt = proj.get("outro_hook")
+    if outro_opt is not False and (enabled_scenes_total >= 2 or outro_opt is True):
+        warnings.extend(audit_outro_closure(proj))
 
     if warn_missing_oov_dict and has_any_en_clause:
         oov_diag = get_english_vocab_diagnostic()
