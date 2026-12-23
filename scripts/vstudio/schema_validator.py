@@ -276,6 +276,7 @@ PRIMITIVE_SPECIFIC_KEYS: dict[str, set[str]] = {
         "subText",
         "blurZones",
         "focusBox",
+        "showFocusBox",
         "focusTag",
         "focusClause",
         "focusSequence",

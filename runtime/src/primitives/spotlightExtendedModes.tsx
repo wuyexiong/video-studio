@@ -85,7 +85,7 @@ export const SpotlightFullBleedEvidence: React.FC<SpotlightExtendedProps> = ({
           />
         ))}
 
-        {(d.focusBox || focusSeqLen > 0) && (
+        {d.showFocusBox === true && (d.focusBox || focusSeqLen > 0) && (
           <div
             style={{
               position: 'absolute',

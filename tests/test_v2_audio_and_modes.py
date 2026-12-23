@@ -222,6 +222,64 @@ class TestV2AudioAndModes(unittest.TestCase):
             self.assertIsNotNone(fp1)
             self.assertNotEqual(fp1, fp2)
 
+            # Long narrative scene (e.g. 26s twist scene) must cap BGM drop at 3.5s by default — never a 26s blackout!
+            long_total_sec = 26.0
+            long_n = int(long_total_sec * sr)
+            long_voice = np.zeros(long_n, dtype=np.float32)
+            long_scenes = [{"id": "ch3_s1", "start": 0.0, "end": 26.0}]
+            bgm_long = audio_fx.render_ducked_bgm_track(
+                voice_mono=long_voice,
+                bgm_cfg=dict(bgm_cfg, mute_scenes=["ch3_s1"], mute_lead_sec=0.85),
+                chapter_start_sec=0.0,
+                scenes_payload=long_scenes,
+                sr=sr,
+                proj_dir=proj_dir,
+                is_first_chapter=False,
+                is_last_chapter=False,
+            )
+            assert bgm_long is not None
+            rms_opening_drop = float(np.sqrt(np.mean(bgm_long[int(0.2 * sr) : int(3.2 * sr)] ** 2)))
+            rms_restored_body = float(np.sqrt(np.mean(bgm_long[int(5.5 * sr) : int(24.0 * sr)] ** 2)))
+            self.assertLess(rms_opening_drop, 1e-6)
+            self.assertGreater(rms_restored_body, 0.01)
+
+            # Explicit mute_max_sec=0 still honors intentional full-scene silence
+            bgm_full_mute = audio_fx.render_ducked_bgm_track(
+                voice_mono=long_voice,
+                bgm_cfg=dict(bgm_cfg, mute_scenes=["ch3_s1"], mute_max_sec=0),
+                chapter_start_sec=0.0,
+                scenes_payload=long_scenes,
+                sr=sr,
+                proj_dir=proj_dir,
+                is_first_chapter=False,
+                is_last_chapter=False,
+            )
+            assert bgm_full_mute is not None
+            self.assertLess(float(np.sqrt(np.mean(bgm_full_mute[int(5.5 * sr) : int(24.0 * sr)] ** 2))), 1e-6)
+
+            # Linter warns when mute_scenes targets a multi-clause narrative scene
+            lint_proj = {
+                "slug": "bgm_long_mute_test",
+                "title": "Test",
+                "bgm": {"file": "assets/bgm/bed.wav", "mute_scenes": ["ch3_s1"]},
+                "chapters": [
+                    {
+                        "title": "Twist",
+                        "scenes": [
+                            {
+                                "id": "ch3_s1",
+                                "primitive": "live_web_showcase",
+                                "clauses": ["First beat,", "Second beat,", "Third beat."],
+                                "data": {"videoFile": "assets/bgm/bed.wav"},
+                            }
+                        ],
+                    }
+                ],
+            }
+            from vstudio import linter
+            lint_warns = linter.lint_project(lint_proj, proj_dir=proj_dir)
+            self.assertTrue(any("[BGM Long-Scene Mute]" in w for w in lint_warns), lint_warns)
+
     def test_v2_scene_schemas_and_secondary_media_discovery(self) -> None:
         # 1. chapter_card flash_stamp
         self.assertEqual(

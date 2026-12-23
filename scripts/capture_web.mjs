@@ -90,12 +90,46 @@ const jpegQuality = Math.max(60, Math.min(100, Math.round(Number(spec.jpegQualit
 const dynamicPage = Boolean(spec.dynamicPage);
 const startY = Number(spec.startScrollY ?? 0);
 const endY = Number(spec.endScrollY ?? 720);
+const scrollKeyframes = Array.isArray(spec.scrollKeyframes) && spec.scrollKeyframes.length >= 2
+  ? [...spec.scrollKeyframes]
+      .map((kf) => ({ atRatio: Math.max(0, Math.min(1, Number(kf.atRatio ?? 0))), y: Number(kf.y ?? 0) }))
+      .sort((a, b) => a.atRatio - b.atRatio)
+  : null;
+const setupClicks = Array.isArray(spec.setupClicks) ? spec.setupClicks : [];
+const removeFixedPopupsWithText = Array.isArray(spec.removeFixedPopupsWithText) ? spec.removeFixedPopupsWithText : [];
+const freezeSelectors = Array.isArray(spec.freezeSelectors) ? spec.freezeSelectors : [];
+const hideBrokenImages = spec.hideBrokenImages !== false;
+const prewarmImages = spec.prewarmImages !== false;
 const outMp4 = path.resolve(spec.output);
 const tmpMp4 = `${outMp4}.part.${process.pid}.${Date.now()}.mp4`;
 
 function easeInOutCubic(p) {
   const c = Math.max(0, Math.min(1, p));
   return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+}
+
+function computeTargetScrollY(ratio, scrollStartR, scrollEndR) {
+  if (scrollKeyframes) {
+    if (ratio <= scrollKeyframes[0].atRatio) return scrollKeyframes[0].y;
+    const last = scrollKeyframes[scrollKeyframes.length - 1];
+    if (ratio >= last.atRatio) return last.y;
+    for (let i = 0; i < scrollKeyframes.length - 1; i++) {
+      const k0 = scrollKeyframes[i];
+      const k1 = scrollKeyframes[i + 1];
+      if (ratio >= k0.atRatio && ratio <= k1.atRatio) {
+        if (k1.y === k0.y || k1.atRatio <= k0.atRatio) return k1.y;
+        const sp = easeInOutCubic((ratio - k0.atRatio) / Math.max(0.0001, k1.atRatio - k0.atRatio));
+        return Math.round((k0.y + (k1.y - k0.y) * sp) * 2) / 2;
+      }
+    }
+    return last.y;
+  }
+  if (ratio <= scrollStartR) return startY;
+  if (ratio <= scrollEndR) {
+    const sp = easeInOutCubic((ratio - scrollStartR) / Math.max(0.01, scrollEndR - scrollStartR));
+    return Math.round((startY + (endY - startY) * sp) * 2) / 2;
+  }
+  return endY;
 }
 
 function matchesNoProxy(hostname, noProxyRaw) {
@@ -247,7 +281,133 @@ try {
   const page = await context.newPage();
   await page.goto(spec.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForLoadState('networkidle', { timeout: spec.networkIdleTimeoutMs ?? 5000 }).catch(() => {});
+
+  // Disable CSS smooth scrolling globally so per-frame window.scrollTo never rubber-bands or oscillates.
+  await page.addStyleTag({ content: 'html, body, * { scroll-behavior: auto !important; }' }).catch(() => {});
+
+  // Execute optional pre-capture UI setup clicks (e.g. switching a chart tab to "All time" before Frame 0).
+  for (const step of setupClicks) {
+    try {
+      let loc = page.locator(step.selector || 'button');
+      if (step.text) {
+        loc = loc.filter({ hasText: step.text });
+      }
+      if (await loc.count()) {
+        await loc.first().click({ timeout: 3000 });
+        await page.waitForTimeout(Number(step.waitMs ?? 500));
+      }
+    } catch {
+      // ignore optional setup click failure
+    }
+  }
+  if (setupClicks.length > 0) {
+    await page.mouse.move(4, 4).catch(() => {});
+  }
+
+  // Pre-warm lazy-loaded images across the scroll trajectory and heal CORP-blocked SimpleIcons SVGs.
+  if (prewarmImages) {
+    const imgSummary = await page.evaluate(() => {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      let needsWarmup = false;
+      for (const img of imgs) {
+        if (img.loading === 'lazy' || !img.complete || img.naturalWidth === 0) {
+          needsWarmup = true;
+        }
+        img.loading = 'eager';
+        img.decoding = 'sync';
+        const raw = img.getAttribute('src') || '';
+        const m = raw.match(/^https:\/\/cdn\.simpleicons\.org\/([^/?#]+)/i);
+        if (m) {
+          img.removeAttribute('srcset');
+          img.src = `https://cdn.jsdelivr.net/npm/simple-icons@13/icons/${m[1]}.svg`;
+          needsWarmup = true;
+        }
+      }
+      return { count: imgs.length, needsWarmup, scrollHeight: document.documentElement.scrollHeight };
+    }).catch(() => ({ count: 0, needsWarmup: false, scrollHeight: 0 }));
+
+    if (imgSummary.count > 0 && imgSummary.needsWarmup) {
+      const maxKeyframeY = scrollKeyframes
+        ? Math.max(...scrollKeyframes.map((k) => k.y))
+        : Math.max(startY, endY);
+      const maxScanY = Math.min(
+        imgSummary.scrollHeight,
+        Math.max(maxKeyframeY + height, height)
+      );
+      const stepY = Math.max(240, Math.round(height * 0.75));
+      for (let y = 0; y <= maxScanY; y += stepY) {
+        await page.evaluate((yy) => window.scrollTo({ top: yy, left: 0, behavior: 'instant' }), y).catch(() => {});
+        await page.waitForTimeout(90);
+      }
+      await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
+      await page.evaluate(async () => {
+        const pending = Array.from(document.querySelectorAll('img'))
+          .filter((img) => !img.complete)
+          .map((img) => new Promise((resolve) => {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          }));
+        if (pending.length > 0) {
+          await Promise.race([
+            Promise.all(pending),
+            new Promise((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        }
+      }).catch(() => {});
+    }
+  }
+
+  const initialY = scrollKeyframes ? scrollKeyframes[0].y : startY;
+  await page.evaluate((yy) => window.scrollTo({ top: yy, left: 0, behavior: 'instant' }), initialY).catch(() => {});
   await page.waitForTimeout(spec.initialWaitMs ?? 500);
+
+  if (removeFixedPopupsWithText.length > 0) {
+    await page.evaluate((needles) => {
+      for (const el of Array.from(document.querySelectorAll('div, aside, section, dialog'))) {
+        const pos = getComputedStyle(el).position;
+        if (pos === 'fixed' || pos === 'sticky') {
+          const txt = el.innerText || '';
+          if (needles.some((n) => n && txt.includes(n))) {
+            el.remove();
+          }
+        }
+      }
+    }, removeFixedPopupsWithText).catch(() => {});
+  }
+
+  if (hideBrokenImages) {
+    await page.evaluate(() => {
+      for (const img of Array.from(document.querySelectorAll('img'))) {
+        if (img.complete && img.naturalWidth === 0) {
+          img.style.display = 'none';
+        }
+      }
+    }).catch(() => {});
+  }
+
+  if (freezeSelectors.length > 0) {
+    await page.evaluate((selectors) => {
+      for (const sel of selectors) {
+        for (const el of Array.from(document.querySelectorAll(sel))) {
+          const clone = el.cloneNode(true);
+          for (const slot of Array.from(clone.querySelectorAll('[style*="perspective"]'))) {
+            const faces = Array.from(slot.children).filter(
+              (c) => getComputedStyle(c).position === 'absolute' || (c.getAttribute('style') || '').includes('backface-visibility')
+            );
+            faces.forEach((face, idx) => {
+              if (idx === 0) {
+                face.style.transform = 'none';
+                face.style.opacity = '1';
+              } else {
+                face.style.display = 'none';
+              }
+            });
+          }
+          el.replaceWith(clone);
+        }
+      }
+    }, freezeSelectors).catch(() => {});
+  }
 
   fs.mkdirSync(path.dirname(outMp4), { recursive: true });
   const exactScaledW = width * dpr;
@@ -313,19 +473,13 @@ try {
       }
     }
 
-    // Compute smooth scroll target between scrollStartR and scrollEndR
-    let targetY;
-    if (ratio <= scrollStartR) {
-      targetY = startY;
-    } else if (ratio <= scrollEndR) {
-      const sp = easeInOutCubic((ratio - scrollStartR) / Math.max(0.01, scrollEndR - scrollStartR));
-      targetY = Math.round((startY + (endY - startY) * sp) * 2) / 2;
-    } else {
-      targetY = endY;
-    }
+    // Compute smooth scroll target between scrollStartR and scrollEndR (or across scrollKeyframes)
+    const targetY = computeTargetScrollY(ratio, scrollStartR, scrollEndR);
     const scrollChanged = lastScrollY === null || targetY !== lastScrollY;
     if (scrollChanged) {
-      await page.evaluate((y) => window.scrollTo(0, y), targetY);
+      await page.evaluate((y) => {
+        window.scrollTo({ top: y, left: 0, behavior: 'instant' });
+      }, targetY);
       lastScrollY = targetY;
     }
 

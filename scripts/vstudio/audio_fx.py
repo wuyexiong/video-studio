@@ -243,6 +243,8 @@ def bgm_cache_fingerprint(
         }
         if isinstance(cfg.get("mute_scenes"), list):
             out_fp["mute_scenes"] = [str(x) for x in cfg["mute_scenes"] if str(x or "").strip()]
+        if cfg.get("mute_max_sec") is not None:
+            out_fp["mute_max_sec"] = cfg.get("mute_max_sec")
         return out_fp
 
     raw_file = str(cfg.get("file") or cfg.get("name") or "").strip()
@@ -476,20 +478,32 @@ def render_ducked_bgm_track(
     if mute_scenes and scenes_payload:
         lead_s = max(0.0, min(3.0, float(cfg.get("mute_lead_sec", 0.85))))
         ramp_s = max(0.08, min(1.0, float(cfg.get("mute_ramp_sec", 0.35))))
+        raw_max_s = cfg.get("mute_max_sec")
+        # Default safety cap (3.5s) prevents muting an entire 20-35s narrative scene into dead air;
+        # pass mute_max_sec=0 explicitly only when full-scene silence is genuinely intended.
+        max_mute_s = 3.5 if raw_max_s is None else float(raw_max_s)
         ramp_n = max(1, int(ramp_s * sr))
         mask = np.ones(n_len, dtype=np.float32)
         for sc_p in scenes_payload:
             if str(sc_p.get("id") or "") not in mute_scenes:
                 continue
-            s0 = max(0, int(max(0.0, float(sc_p.get("start", 0.0)) - lead_s) * sr))
-            s1 = min(n_len, int(float(sc_p.get("end", 0.0)) * sr))
+            sc_start = max(0.0, float(sc_p.get("start", 0.0)))
+            sc_end = max(sc_start, float(sc_p.get("end", 0.0)))
+            was_capped = False
+            eff_end = sc_end
+            if max_mute_s > 0.0 and (sc_end - sc_start) > max_mute_s:
+                eff_end = sc_start + max_mute_s
+                was_capped = True
+            s0 = max(0, int(max(0.0, sc_start - lead_s) * sr))
+            s1 = min(n_len, int(eff_end * sr))
             if s1 <= s0:
                 continue
             r_in0 = max(0, s0 - ramp_n)
             if s0 > r_in0:
                 mask[r_in0:s0] = np.minimum(mask[r_in0:s0], np.linspace(1.0, 0.0, s0 - r_in0, dtype=np.float32))
             mask[s0:s1] = 0.0
-            r_out1 = min(n_len, s1 + ramp_n)
+            out_ramp_n = max(ramp_n, int(0.65 * sr)) if was_capped else ramp_n
+            r_out1 = min(n_len, s1 + out_ramp_n)
             if r_out1 > s1:
                 mask[s1:r_out1] = np.minimum(mask[s1:r_out1], np.linspace(0.0, 1.0, r_out1 - s1, dtype=np.float32))
         bgm *= mask

@@ -262,6 +262,7 @@ def resolve_chapter_bgm_plan(
         "mute_scenes": list(cfg.get("mute_scenes") or []),
         "mute_lead_sec": cfg.get("mute_lead_sec", 0.85),
         "mute_ramp_sec": cfg.get("mute_ramp_sec", 0.35),
+        "mute_max_sec": cfg.get("mute_max_sec"),
         "fade_in_sec": cfg.get("fade_in_sec", 0.8),
         "fade_out_sec": cfg.get("fade_out_sec", 1.2),
         "crossfade_sec": crossfade_sec,
@@ -352,6 +353,8 @@ def validate_bgm_config_for_lint(
     max_gain: float,
     min_duck: float,
     max_duck: float,
+    chapters: list[Any] | None = None,
+    count_units_fn: Callable[[str], int] | None = None,
 ) -> list[str]:
     """Validate single-track or multi-segment BGM config and return human-readable lint warnings."""
     warnings: list[str] = []
@@ -415,19 +418,51 @@ def validate_bgm_config_for_lint(
                         ch_owner[c_num] = i
         if valid_count == 0:
             warnings.append("[BGM Missing] bgm.enabled is true but bgm.segments has no valid track files.")
-        return warnings
-
-    bgm_ref = str(bgm_dict.get("file") or bgm_dict.get("name") or "").strip()
-    if bgm_ref and bgm_ref.lower() not in _DISABLE_TOKENS:
-        if resolve_file_fn(bgm_ref, proj_dir) is None:
+    else:
+        bgm_ref = str(bgm_dict.get("file") or bgm_dict.get("name") or "").strip()
+        if bgm_ref and bgm_ref.lower() not in _DISABLE_TOKENS:
+            if resolve_file_fn(bgm_ref, proj_dir) is None:
+                warnings.append(
+                    f"[BGM Missing] bgm.enabled is true but file {bgm_ref!r} was not found in project assets/bgm "
+                    f"or shared BGM library; runtime will degrade gracefully to pure voiceover."
+                )
+        elif not bgm_ref:
             warnings.append(
-                f"[BGM Missing] bgm.enabled is true but file {bgm_ref!r} was not found in project assets/bgm "
-                f"or shared BGM library; runtime will degrade gracefully to pure voiceover."
+                "[BGM Missing] bgm.enabled is true but bgm.file is empty; runtime will degrade gracefully to pure voiceover."
             )
-    elif not bgm_ref:
-        warnings.append(
-            "[BGM Missing] bgm.enabled is true but bgm.file is empty; runtime will degrade gracefully to pure voiceover."
-        )
+
+    if isinstance(raw_bgm, dict) and isinstance(raw_bgm.get("mute_scenes"), list) and chapters is not None:
+        scene_map = {
+            str(sc.get("id") or "").strip(): sc
+            for ch_item in chapters
+            if isinstance(ch_item, dict)
+            for sc in (ch_item.get("scenes") or [])
+            if isinstance(sc, dict) and not sc.get("disabled") and str(sc.get("id") or "").strip()
+        }
+        for raw_sid in raw_bgm["mute_scenes"]:
+            sid = str(raw_sid or "").strip()
+            if not sid:
+                continue
+            target_sc = scene_map.get(sid)
+            if target_sc is None:
+                warnings.append(f"[BGM Mute Scene] bgm.mute_scenes references unknown or disabled scene '{sid}'.")
+                continue
+            sc_clauses = target_sc.get("clauses") or []
+            sc_units = (
+                sum(count_units_fn(str((c.get("display_text") if isinstance(c, dict) else c) or "")) for c in sc_clauses)
+                if count_units_fn is not None
+                else 0
+            )
+            if (
+                target_sc.get("primitive") != "chapter_card"
+                and (len(sc_clauses) >= 2 or sc_units > 22)
+                and raw_bgm.get("mute_max_sec") is None
+            ):
+                warnings.append(
+                    f"[BGM Long-Scene Mute] bgm.mute_scenes includes multi-clause narrative scene '{sid}' "
+                    f"({len(sc_clauses)} clauses). Keep mute_scenes=[] for continuous BGM "
+                    "(runtime automatically caps drops at mute_max_sec=3.5s to prevent 20-30s BGM blackouts)."
+                )
     return warnings
 
 

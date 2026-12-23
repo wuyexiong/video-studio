@@ -503,6 +503,15 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
         t = re.sub(r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*fps(?![A-Za-z0-9])", r"\1帧", t, flags=re.IGNORECASE)
         t = re.sub(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*s(?![A-Za-z0-9])", r"\1秒", t)
 
+        # Product/brand '360' rules: 'Xbox 360' -> 'Xbox 三六零', '360 主机/浏览器/卫士' -> '三六零...'
+        # (kept before _verbalize_zh_quantified_numbers so '360 度 / 360 天 / 360 万' stay '三百六十...')
+        t = re.sub(r"(?<![A-Za-z])Xbox\s*360(?![0-9.])", "Xbox 三六零", t, flags=re.IGNORECASE)
+        t = re.sub(
+            r"(?<![A-Za-z0-9.])360\s*(?=主机|手柄|游戏机|安全|卫士|杀毒|浏览器|搜索|集团|云盘|借条|手机|摄像头)",
+            "三六零",
+            t,
+        )
+
         # Verbalize quantified Chinese numbers so GPT-SoVITS never falls back to digit-by-digit RE_DEFAULT_NUM ('二零零')
         t = _verbalize_zh_quantified_numbers(t)
     else:

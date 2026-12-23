@@ -646,6 +646,7 @@ export const PRIMITIVE_DATA_SCHEMAS: Record<PrimitiveType, z.ZodObject<any>> = {
     subText: z.string().optional(),
     blurZones: z.array(BoxPctSchema).optional(),
     focusBox: BoxPctSchema.optional(),
+    showFocusBox: z.boolean().optional(),
     focusTag: z.string().optional(),
     focusClause: z.number().optional(),
     focusSequence: z.array(FocusSeqItemSchema).optional(),

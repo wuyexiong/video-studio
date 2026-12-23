@@ -597,6 +597,7 @@ def lint_project(
                 raw_bgm, proj_dir=proj_dir, total_chapters=max(1, len(extract_project_chapters_for_bgm(proj))),
                 resolve_file_fn=resolve_bgm_file_light,
                 min_gain=MIN_BGM_GAIN_DB, max_gain=MAX_BGM_GAIN_DB, min_duck=MIN_BGM_DUCK_DB, max_duck=MAX_BGM_DUCK_DB,
+                chapters=chapters, count_units_fn=count_units,
             )
         )
 

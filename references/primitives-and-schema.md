@@ -43,10 +43,9 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
   "show_waveform": true,
   "avatar": "default",
   "bgm": {
-    "file": "~/Movies/videoStudio/_shared_audio/bgm/investigative.mp3",
-    "gain_db": -28,
-    "duck_db": -7,
-    "mute_scenes": ["ch4_s1"]
+    "file": "~/Movies/videoStudio/_shared_audio/bgm/Chris Zabriskie - The Temperature of the Air On the Bow of the Kaleetan.mp3",
+    "gain_db": -29,
+    "duck_db": -7
   },
   "sfx_gain_db": -16,
   "subtitle_font_size": 56,
@@ -110,7 +109,7 @@ All renders in `video-studio` are 100% data-driven via a single `video_project.j
 
 - **Pause Scaling (`"pause_scale"`), Ducking BGM (`"bgm"`), & Named SFX (`"sfx"`)**:
   - `"pause_scale"` (`0.25..2.0`, default `1.0`; also overridable per chapter/scene): compresses or expands inter-clause dead air **independently of `speed_factor`** (e.g., keep English narration at `"speed_factor": 1.0` while setting `"pause_scale": 0.55` for snappy YouTube pacing).
-  - `"bgm"`: optional real music track (single track: path or `{ "file", "gain_db": -28, "duck_db": -7, "mute_scenes": ["ch4_s1"], "mute_lead_sec": 0.85 }`; OR multi-track chapter-relay: `{ "enabled": true, "gain_db": -28, "duck_db": -7, "crossfade_sec": 1.6, "mute_scenes": ["ch4_s1"], "segments": [{ "file": "track_a.mp3", "from_chapter": 1, "to_chapter": 3, "gain_db": -28 }, { "file": "track_b.mp3", "from_chapter": 4, "to_chapter": 5, "gain_db": -29.5 }] }`). Looped seamlessly within each segment with voice-envelope sidechain ducking, smooth cosine act transitions across chapter boundaries, and dramatic silence drops over twist scenes. Resolves project-relative paths or `~/Movies/videoStudio/_shared_audio/bgm/`.
+  - `"bgm"`: optional real music track (default single-track full-video piano bed: `{ "enabled": true, "file": "Chris Zabriskie - The Temperature of the Air On the Bow of the Kaleetan.mp3", "gain_db": -29.5, "duck_db": -7, "mute_scenes": [] }`; also supports multi-track chapter-relay `segments[]` when explicitly requested). Looped seamlessly with voice-envelope sidechain ducking and smooth cosine transitions. **Keep `mute_scenes` omitted / `[]` by default** so BGM never cuts out mid-video (never put long multi-clause narrative scenes in `mute_scenes`; if `mute_scenes` is used for a short beat drop, runtime caps `mute_max_sec` at `3.5s` by default so long scenes never suffer 20–30s BGM blackouts). Resolves project-relative paths or `~/Movies/videoStudio/_shared_audio/bgm/`.
   - `"sfx"` (scene-level or clause-level): accepts `bool`, clean whitelisted cue string (`"whoosh-short"`, `"whoosh"`, `"whoosh-cinematic"`, `"impact-bass-1"`, `"impact-bass-2"`, `"riser"`, `"click-soft"`, `"click"`, `"pop"`, `"ping"`, `"chime"`, `"sparkle"`, `"notification"`, `"key-press"`, `"typing"`), or `{ "name", "gain_db", "offset_sec", "align": "start" | "end" }` (`"riser"` / `"whoosh-cinematic"` default to `"end"` alignment so their peak lands right on the reveal!). Auto-resolves from `~/Movies/videoStudio/_shared_audio/sfx/` and the bundled `media-use` SFX library. **Hard-banned by linter & mixer**: `"glitch-1"`, `"glitch-2"`, `"glitch-3"`, `"error"`, and any electric-static / white-noise / harsh-buzzer cues (use `"whoosh-short"`, `"impact-bass-1"`, or `"click-soft"` for negative/critical turns instead).
 
 ### Multi-Voice & Preset Rules (`voices/registry.json`)

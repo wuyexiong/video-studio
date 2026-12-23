@@ -73,9 +73,13 @@ function computeDefaultTwoSplit(totalChapters: number): [number, number] {
   return [splitAt, splitAt + 1];
 }
 
+function findDefaultPianoTrack(loadedTracks: BgmTrackItem[]): BgmTrackItem | null {
+  return loadedTracks.find((t) => /temperature of the air on the bow of the kaleetan/i.test(t.fileName)) || null;
+}
+
 function findDefaultDuoTracks(loadedTracks: BgmTrackItem[]): [BgmTrackItem, BgmTrackItem] | null {
   const first = loadedTracks.find((t) => /is that you or are you you/i.test(t.fileName));
-  const second = loadedTracks.find((t) => /temperature of the air on the bow of the kaleetan/i.test(t.fileName));
+  const second = findDefaultPianoTrack(loadedTracks);
   if (first && second) return [first, second];
   return null;
 }
@@ -235,11 +239,12 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
         setSelectedFile(loadedSegs[0].file);
       } else {
         setBgmMode('single');
-        const duo = findDefaultDuoTracks(loadedTracks);
+        const piano = findDefaultPianoTrack(loadedTracks);
         if (cfg.file) {
           setSelectedFile(cfg.file);
-        } else if (duo) {
-          setSelectedFile(duo[0].file);
+        } else if (piano) {
+          setSelectedFile(piano.file);
+          if (!Number.isFinite(cfg.gain_db)) setGainDb(-29.5);
         } else if (loadedTracks.length > 0) {
           setSelectedFile(loadedTracks[0].file);
         } else {
@@ -362,13 +367,14 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, remixing, savingOnly, importing, onClose, stopAudition]);
 
+  const defaultPiano = useMemo(() => findDefaultPianoTrack(tracks), [tracks]);
   const defaultDuo = useMemo(() => findDefaultDuoTracks(tracks), [tracks]);
 
   const handleToggleEnabled = (nextVal: boolean) => {
     setEnabled(nextVal);
     if (nextVal) {
       if (bgmMode === 'single' && !selectedFile && tracks.length > 0) {
-        setSelectedFile((defaultDuo?.[0] || tracks[0]).file);
+        setSelectedFile((defaultPiano || tracks[0]).file);
       }
       if (bgmMode === 'segments' && segments.length === 0) {
         setSegments(buildInitialTwoSegments(tracks, totalChapters, gainDb, selectedFile));
@@ -396,19 +402,17 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     }
   };
 
-  const handleApplyDefaultDuo = () => {
-    if (!defaultDuo) return;
-    const [splitEnd, splitNext] = computeDefaultTwoSplit(totalChapters);
-    setBgmMode('segments');
+  const handleApplyDefaultPiano = () => {
+    if (!defaultPiano) return;
+    setBgmMode('single');
     setEnabled(true);
-    setCrossfadeSec(1.6);
-    setSegments([
-      { file: defaultDuo[0].file, from_chapter: 1, to_chapter: splitEnd, gain_db: -28.0 },
-      { file: defaultDuo[1].file, from_chapter: splitNext, to_chapter: totalChapters, gain_db: -29.5 },
-    ]);
-    setSelectedFile(defaultDuo[0].file);
+    setSelectedFile(defaultPiano.file);
+    setGainDb(-29.5);
+    setDuckDb(-7.0);
+    setMuteScenes([]);
+    setSegments([]);
     setActiveSegIdx(0);
-    onToast('已套用默认双曲分章接力（Is That You or Are You You → Kaleetan）');
+    onToast('已套用默认全片钢琴曲（Kaleetan · -29.5dB）');
   };
 
   const updateSegment = (idx: number, patch: Partial<DraftBgmSegment>) => {
@@ -930,16 +934,16 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
                   </button>
                 </div>
               </div>
-              {defaultDuo && (
+              {defaultPiano && (
                 <button
                   type="button"
                   className="rv-mini"
-                  onClick={handleApplyDefaultDuo}
+                  onClick={handleApplyDefaultPiano}
                   disabled={busy}
-                  title="自动配置默认双曲：前半/中段 Is That You or Are You You (-28dB) + 后半/尾声 Kaleetan (-29.5dB)"
+                  title="自动配置默认全片单曲钢琴 BGM：The Temperature of the Air On the Bow of the Kaleetan (-29.5dB, duck -7dB)"
                 >
                   <IconMusic size={10} />
-                  一键默认双曲
+                  一键默认钢琴曲
                 </button>
               )}
             </div>
