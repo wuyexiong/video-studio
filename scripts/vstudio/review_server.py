@@ -445,14 +445,18 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         if parsed.path != "/api/notes":
             identity = self.state.load_identity()
             proj_dir, proj_file = self.state.resolve_project_context(identity)
-            if parsed.path == "/api/project/avatar":
+            if parsed.path in ("/api/project/avatar", "/api/project/waveform"):
                 if not proj_file:
                     self._send_json({"ok": False, "error": "No active project JSON found"}, status=HTTPStatus.BAD_REQUEST)
                     return
                 try:
-                    from .project_editor import set_project_avatar_visibility
+                    from .project_editor import set_project_avatar_visibility, set_project_waveform_visibility
 
-                    self._send_json(set_project_avatar_visibility(proj_file, self.state.out_dir, bool(payload.get("enabled", True))))
+                    if parsed.path == "/api/project/avatar":
+                        res = set_project_avatar_visibility(proj_file, self.state.out_dir, bool(payload.get("enabled", True)))
+                    else:
+                        res = set_project_waveform_visibility(proj_file, self.state.out_dir, bool(payload.get("enabled", True)), payload.get("style"))
+                    self._send_json(res)
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return

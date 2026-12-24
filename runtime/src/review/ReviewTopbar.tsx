@@ -17,6 +17,7 @@ import {
   IconMusic,
   IconPlay,
   IconSpinner,
+  IconWaveform,
 } from './Icons';
 import { ReviewSubModeToggle } from './ReviewControls';
 import { formatTimecode } from './timelineIndex';
@@ -33,6 +34,8 @@ interface ReviewTopbarProps {
   previewHud: boolean;
   avatarEnabled: boolean;
   avatarToggling?: boolean;
+  waveformEnabled: boolean;
+  waveformToggling?: boolean;
   bgmEnabled: boolean;
   bgmPanelOpen: boolean;
   bgmRemixing?: boolean;
@@ -49,6 +52,7 @@ interface ReviewTopbarProps {
   onSelectViewMode: (mode: 'full' | 'diff' | 'storyboard') => void;
   onToggleHud: () => void;
   onToggleAvatar: () => void;
+  onToggleWaveform: () => void;
   onToggleBgmPanel: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
   onOpenProjectDir: () => void;
@@ -70,6 +74,8 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   previewHud,
   avatarEnabled,
   avatarToggling = false,
+  waveformEnabled,
+  waveformToggling = false,
   bgmEnabled,
   bgmPanelOpen,
   bgmRemixing = false,
@@ -86,6 +92,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
   onSelectViewMode,
   onToggleHud,
   onToggleAvatar,
+  onToggleWaveform,
   onToggleBgmPanel,
   onSelectSubMode,
   onOpenProjectDir,
@@ -161,7 +168,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
           title="跳转至独立的多轨剪辑时间线视图，查看视频、音频、字幕、音效与完整片段参数 (⌘4)"
         >
           <IconLayers size={12} />
-          时间线
+          <span className="rv-hide-compact">时间线</span>
         </button>
 
         <span className="rv-topbar-sep" aria-hidden="true" />
@@ -183,6 +190,16 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
           >
             {avatarToggling ? <IconSpinner size={12} /> : <IconAvatarBear size={12} />}
             小熊:{avatarEnabled ? '开' : '关'}
+          </button>
+          <button
+            type="button"
+            className={`rv-btn ${waveformToggling || waveformEnabled ? 'active' : 'ghost'} ${waveformToggling ? 'is-loading' : ''}`}
+            onClick={onToggleWaveform}
+            disabled={waveformToggling}
+            title="一键显示 / 隐藏画面右下角的声纹波纹（同步写回工程配置并即时热刷新预览）"
+          >
+            {waveformToggling ? <IconSpinner size={12} /> : <IconWaveform size={12} />}
+            声纹:{waveformEnabled ? '开' : '关'}
           </button>
           <button
             type="button"

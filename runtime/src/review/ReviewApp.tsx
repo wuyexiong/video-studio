@@ -54,6 +54,7 @@ import { ReviewTransportBar } from './ReviewTransportBar';
 import { ReviewFilterBar } from './ReviewFilterBar';
 import { useDesktopWorkspace } from './useDesktopWorkspace';
 import { useNotesAutosave } from './useNotesAutosave';
+import { useCanvasOverlayToggles } from './useCanvasOverlayToggles';
 import { IconArrowLeft, IconBrandMark, IconSliders } from './Icons';
 import { TimelineStudioPage, type TimelineStudioBridge } from './timeline/TimelineStudioPage';
 import { TIMELINE_STUDIO_STYLES } from './timeline/timelineStudioStyles';
@@ -117,8 +118,6 @@ export const ReviewApp: React.FC = () => {
   const [showBgmPanel, setShowBgmPanel] = useState<boolean>(false);
   const [bgmEnabledHint, setBgmEnabledHint] = useState<boolean | null>(null);
   const [bgmRemixing, setBgmRemixing] = useState<boolean>(false);
-  const [avatarOverride, setAvatarOverride] = useState<boolean | null>(null);
-  const [avatarToggling, setAvatarToggling] = useState<boolean>(false);
   const [showClearNotesModal, setShowClearNotesModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
 
@@ -227,6 +226,7 @@ export const ReviewApp: React.FC = () => {
     showToast('已恢复默认 55 / 45 分栏比例');
   }, [showToast]);
 
+  const resetOverlayOverridesRef = useRef<() => void>(() => {});
   const fetchBundle = useCallback(
     async (isReload = false, silentToast = false) => {
       try {
@@ -238,7 +238,7 @@ export const ReviewApp: React.FC = () => {
           return;
         }
         setBundle(data);
-        setAvatarOverride(null);
+        resetOverlayOverridesRef.current();
         setLoadErr('');
         bundleVersionRef.current = String(data.bundleVersion || '');
         if (data.projectTitle || data.slug) {
@@ -272,7 +272,7 @@ export const ReviewApp: React.FC = () => {
     setLoopMode('off');
     setLoopTarget(null);
     setBgmEnabledHint(null);
-    setAvatarOverride(null);
+    resetOverlayOverridesRef.current();
   }, []);
 
   const {
@@ -1165,35 +1165,23 @@ export const ReviewApp: React.FC = () => {
     copyToClipboard(notesMarkdown, `已复制 ${noteCount} 条修改意见`);
   }, [copyToClipboard, noteCount, notesMarkdown, showToast]);
 
-  const bundleAvatarEnabled = Boolean(chapters[0]?.avatar && chapters[0].avatar.enabled !== false);
-  const avatarEnabled = avatarOverride !== null ? avatarOverride : bundleAvatarEnabled;
-  const effectiveChapters = useMemo(() => {
-    if (avatarOverride === null) return chapters;
-    if (!avatarOverride) return chapters.map((ch) => (ch.avatar ? { ...ch, avatar: { ...ch.avatar, enabled: false } } : ch));
-    return chapters.map((ch) => (ch.avatar?.sprites?.idle ? { ...ch, avatar: { ...ch.avatar, enabled: true } } : ch));
-  }, [chapters, avatarOverride]);
-
-  const handleToggleAvatar = useCallback(async () => {
-    const next = !avatarEnabled;
-    setAvatarOverride(next);
-    setAvatarToggling(true);
-    try {
-      const res = await workspaceApi.setProjectAvatar(next);
-      await fetchBundle(true, true);
-      if (wsMode) void fetchEditorSource();
-      showToast(res.avatarEnabled ? '已显示小熊 IP（已同步至工程配置）' : '已隐藏小熊 IP（已同步至工程配置）');
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (!next && bundleAvatarEnabled) {
-        showToast('已在当前预览隐藏小熊 IP');
-      } else {
-        setAvatarOverride(null);
-        showToast(raw === 'Not Found' || raw.includes('404') ? '后台服务尚未加载新接口，请重启一次 Video Studio.app' : `切换小熊 IP 失败：${raw}`);
-      }
-    } finally {
-      setAvatarToggling(false);
-    }
-  }, [avatarEnabled, bundleAvatarEnabled, fetchBundle, fetchEditorSource, showToast, wsMode]);
+  const {
+    avatarEnabled,
+    avatarToggling,
+    waveformEnabled,
+    waveformToggling,
+    effectiveChapters,
+    resetOverlayOverrides,
+    handleToggleAvatar,
+    handleToggleWaveform,
+  } = useCanvasOverlayToggles({
+    chapters,
+    wsMode,
+    fetchBundle,
+    fetchEditorSource,
+    showToast,
+  });
+  resetOverlayOverridesRef.current = resetOverlayOverrides;
 
   const exportSubtitlesEnabled = chapters.length === 0 || chapters[0]?.showSubtitles !== false;
   const effectiveReviewSubMode: ReviewSubtitleMode = hasReviewText
@@ -1398,6 +1386,7 @@ export const ReviewApp: React.FC = () => {
           playerInputProps={playerInputProps} activeProject={activeProject} activeEdition={activeEdition}
           initialFrame={effectiveFullFrame} previewHud={previewHud}
           avatarEnabled={avatarEnabled} avatarToggling={avatarToggling} onToggleAvatar={handleToggleAvatar}
+          waveformEnabled={waveformEnabled} waveformToggling={waveformToggling} onToggleWaveform={handleToggleWaveform}
           effectiveReviewSubMode={effectiveReviewSubMode}
           hasReviewText={hasReviewText} exportSubtitlesEnabled={exportSubtitlesEnabled}
           playbackRate={playbackRate} isMuted={isMuted} notes={notes} approvedScenes={approvedScenes} saveState={saveState}
@@ -1424,6 +1413,7 @@ export const ReviewApp: React.FC = () => {
           totalDurationSec={fullIndex.totalDurationSec} activeProject={activeProject} activeEdition={activeEdition}
           viewMode={viewMode} changedSceneCount={changedSceneCount} previewHud={previewHud}
           avatarEnabled={avatarEnabled} avatarToggling={avatarToggling}
+          waveformEnabled={waveformEnabled} waveformToggling={waveformToggling}
           bgmEnabled={derivedBgmEnabled} bgmPanelOpen={showBgmPanel} bgmRemixing={bgmRemixing}
           effectiveReviewSubMode={effectiveReviewSubMode} hasReviewText={hasReviewText}
           exportSubtitlesEnabled={exportSubtitlesEnabled} approvedCount={approvedCount}
@@ -1431,6 +1421,7 @@ export const ReviewApp: React.FC = () => {
           runningJobsCount={runningJobsCount} onOpenHub={handleOpenHub}
           onOpenTimelineStudio={handleOpenTimelineStudio} onSwitchEdition={handleSwitchEdition}
           onSelectViewMode={handleSelectViewMode} onToggleHud={handleToggleHud} onToggleAvatar={handleToggleAvatar}
+          onToggleWaveform={handleToggleWaveform}
           onToggleBgmPanel={() => setShowBgmPanel((v) => !v)} onSelectSubMode={handleSelectSubMode}
           onOpenProjectDir={handleOpenProjectDir} onOpenPublishGuide={handleOpenPublishGuide}
           onToggleJobs={handleToggleJobs} onOpenShortcuts={handleOpenShortcuts} onOpenExport={handleOpenExport}
@@ -1601,6 +1592,7 @@ export const ReviewApp: React.FC = () => {
       {wsMode && showExportModal && activeEdition && (
         <ExportModal
           edition={activeEdition}
+          waveformEnabled={waveformEnabled}
           onClose={() => setShowExportModal(false)}
           onJobStarted={handleJobStarted}
           onToast={showToast}

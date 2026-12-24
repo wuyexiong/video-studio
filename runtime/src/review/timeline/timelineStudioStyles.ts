@@ -1144,6 +1144,22 @@ export const TIMELINE_STUDIO_STYLES = `
 
 /* Responsive Compact Adjustment for 1080x700 Minimum Window */
 @media (max-width: 1220px) {
+  .nle-topbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .vs-macos-inset .nle-topbar {
+    padding-left: 78px;
+  }
+  .nle-topbar-right {
+    gap: 4px;
+  }
+  .nle-topbar .rv-btn {
+    padding: 4px 6px;
+    font-size: 11px;
+    gap: 3.5px;
+  }
+  .nle-page-badge,
   .nle-spec-pill {
     display: none;
   }

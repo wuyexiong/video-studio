@@ -104,6 +104,7 @@ const entryCode = `
   export * from './src/theme/tokens';
   export * from './src/review/timelineIndex';
   export * from './src/review/useNotesAutosave';
+  export * from './src/review/useCanvasOverlayToggles';
   export * from './src/review/timeline/nleModel';
   export * from './src/review/timeline/timelineStudioStyles';
 `;
@@ -1726,4 +1727,27 @@ test('NLE multi-segment BGM chapter-relay builds per-segment clips, chapter-alig
   assert.equal(m1.bgmClips[0].endFrame, 150);
   assert.equal(m1.bgmClips[1].startFrame, 150);
   assert.equal(m1.bgmClips[1].endFrame, 300);
+});
+
+test('VoiceWaveformHud visibility toggle & applyCanvasOverlayOverrides parity', () => {
+  const wfOnPayload = makeTestPayload({ primitive: 'chapter_card', data: { headline: 'Waveform On' } }, { showWaveform: true });
+  const wfOffPayload = makeTestPayload({ primitive: 'chapter_card', data: { headline: 'Waveform Off' } }, { showWaveform: false });
+
+  const htmlOn = renderPayloadAtFrame(wfOnPayload, 30);
+  assert.ok(htmlOn.includes('data-voice-waveform-hud="silk_prism"'), 'showWaveform=true must render bottom-right VoiceWaveformHud');
+
+  const htmlOff = renderPayloadAtFrame(wfOffPayload, 30);
+  assert.ok(!htmlOff.includes('data-voice-waveform-hud='), 'showWaveform=false must completely omit bottom-right VoiceWaveformHud');
+
+  const overriddenOff = runtime.applyCanvasOverlayOverrides([wfOnPayload], null, false);
+  assert.equal(overriddenOff[0].showWaveform, false);
+  assert.equal(wfOnPayload.showWaveform, true, 'Original chapter payload must not be mutated');
+
+  const overriddenOn = runtime.applyCanvasOverlayOverrides([wfOffPayload], null, true);
+  assert.equal(overriddenOn[0].showWaveform, true);
+
+  const nleOff = runtime.buildNleTimelineModel(overriddenOff, null, {}, {}, '');
+  assert.equal(nleOff.overlayClips[0].showWaveform, false);
+  const nleOn = runtime.buildNleTimelineModel(overriddenOn, null, {}, {}, '');
+  assert.equal(nleOn.overlayClips[0].showWaveform, true);
 });

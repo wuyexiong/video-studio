@@ -880,16 +880,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .rv-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-@media (max-width: 1320px) {
+@media (max-width: 1480px) {
   .rv-approval-track { display: none; }
   .rv-meta-chip { display: none; }
 }
 
 @media (max-width: 1200px) {
-  .rv-topbar { gap: 6px; padding: 0 8px; }
-  .rv-topbar .rv-btn { padding: 4px 7px; font-size: 11px; gap: 4px; }
+  .rv-topbar { gap: 5px; padding: 0 8px; }
+  .rv-topbar-center { gap: 4px; }
+  .rv-player-controls-top { gap: 4px; }
+  .rv-topbar-right { gap: 5px; flex-shrink: 0; }
+  .rv-topbar-right > .rv-approval-wrap,
+  .rv-topbar-right > .rv-topbar-sep { display: none; }
+  .rv-topbar .rv-btn { padding: 4px 6px; font-size: 11px; gap: 3.5px; }
   .rv-mode-btn { padding: 3px 6px; font-size: 11px; }
-  .rv-sub-pill { padding: 3px 5.5px; font-size: 10.5px; }
+  .rv-sub-pill { padding: 3px 5px; font-size: 10.5px; }
   .rv-hide-compact { display: none; }
 }
 

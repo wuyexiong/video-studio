@@ -39,6 +39,7 @@ from .project_editor import (
     rebuild_dry_preview_bundle,
     safe_slug_name,
     set_project_avatar_visibility,
+    set_project_waveform_visibility,
 )
 from .review_server import _MAX_NOTES_BODY_BYTES, _RANGE_RE, _atomic_write_text, _guess_mime, _read_json_safe
 from .studio_daemon import (
@@ -636,9 +637,13 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "No active project open"}, status=HTTPStatus.BAD_REQUEST)
             return
 
-        if req_path == "/api/project/avatar":
+        if req_path in ("/api/project/avatar", "/api/project/waveform"):
             try:
-                self._send_json(set_project_avatar_visibility(ctx["projFile"], ctx["outDir"], bool(payload.get("enabled", True))))
+                if req_path == "/api/project/avatar":
+                    res = set_project_avatar_visibility(ctx["projFile"], ctx["outDir"], bool(payload.get("enabled", True)))
+                else:
+                    res = set_project_waveform_visibility(ctx["projFile"], ctx["outDir"], bool(payload.get("enabled", True)), payload.get("style"))
+                self._send_json(res)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return

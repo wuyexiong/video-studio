@@ -584,10 +584,17 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
         self.assertIn("--no-scene-cache", cmd_en_override)
 
         _, cmd_zh_hide, _ = wj.build_job_command(
-            "export-4k60", self.zh_file, self.zh_out, raw_zh["slug"], {"avatar": "none", "subtitles": False}
+            "export-4k60", self.zh_file, self.zh_out, raw_zh["slug"], {"avatar": "none", "subtitles": False, "waveform": False}
         )
         self.assertIn("--no-avatar", cmd_zh_hide)
         self.assertIn("--no-subtitles", cmd_zh_hide)
+        self.assertIn("--no-waveform", cmd_zh_hide)
+
+        _, cmd_wf_on, _ = wj.build_job_command(
+            "export-4k60", self.zh_file, self.zh_out, raw_zh["slug"], {"waveform": True}
+        )
+        self.assertIn("--waveform", cmd_wf_on)
+        self.assertNotIn("--no-waveform", cmd_wf_on)
 
         # 5. BGM job command passthrough (--no-bgm, --bgm, --bgm-gain-db, --bgm-duck-db, and mutex check)
         _, cmd_no_bgm, _ = wj.build_job_command(
@@ -1045,6 +1052,30 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
                     self.assertEqual(json.loads(self.zh_file.read_text(encoding="utf-8"))["avatar"], "default")
                     _, b_on_raw, _ = _req("GET", "/api/bundle")
                     self.assertTrue(json.loads(b_on_raw)["chapters"][0]["avatar"]["enabled"])
+
+                # 7. POST /api/project/waveform one-click toggle (syncs video_project*.json + hot-patches preview bundle)
+                st_wf_off, body_wf_off, _ = _req("POST", "/api/project/waveform", {"enabled": False})
+                self.assertEqual(st_wf_off, 200)
+                wf_off_obj = json.loads(body_wf_off)
+                self.assertTrue(wf_off_obj["ok"])
+                self.assertFalse(wf_off_obj["showWaveform"])
+                self.assertIs(json.loads(self.zh_file.read_text(encoding="utf-8"))["show_waveform"], False)
+                _, b_wf_off_raw, _ = _req("GET", "/api/bundle")
+                self.assertIs(json.loads(b_wf_off_raw)["chapters"][0]["showWaveform"], False)
+
+                st_wf_on, body_wf_on, _ = _req("POST", "/api/project/waveform", {"enabled": True, "style": "silk_ribbon"})
+                self.assertEqual(st_wf_on, 200)
+                wf_on_obj = json.loads(body_wf_on)
+                self.assertTrue(wf_on_obj["ok"])
+                self.assertTrue(wf_on_obj["showWaveform"])
+                self.assertEqual(wf_on_obj["waveformStyle"], "silk_ribbon")
+                zh_saved = json.loads(self.zh_file.read_text(encoding="utf-8"))
+                self.assertIs(zh_saved["show_waveform"], True)
+                self.assertEqual(zh_saved["waveform_style"], "silk_ribbon")
+                _, b_wf_on_raw, _ = _req("GET", "/api/bundle")
+                b_wf_on_ch0 = json.loads(b_wf_on_raw)["chapters"][0]
+                self.assertIs(b_wf_on_ch0["showWaveform"], True)
+                self.assertEqual(b_wf_on_ch0["waveformStyle"], "silk_ribbon")
             finally:
                 server.shutdown()
                 server.server_close()

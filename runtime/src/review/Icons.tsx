@@ -406,3 +406,9 @@ export const IconAvatarBear: React.FC<IconProps> = (p) => (
     <path d="M7.1 10.3Q8 11.1 8.9 10.3" />
   </BaseIcon>
 );
+
+export const IconWaveform: React.FC<IconProps> = (p) => (
+  <BaseIcon {...p}>
+    <path d="M2.5 6.8V9.2M5.25 4.2V11.8M8 2.5V13.5M10.75 4.8V11.2M13.5 6.8V9.2" />
+  </BaseIcon>
+);

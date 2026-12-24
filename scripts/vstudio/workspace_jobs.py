@@ -57,10 +57,10 @@ def build_job_command(
             cmd.append("--no-storyboard")
     elif kind in {"export-1080p", "export-1080p60", "export-4k30", "export-4k60"}:
         preset_defaults = {
-            "export-1080p": ("1080p", 30, 20, "1080p30 快速成片"),
-            "export-1080p60": ("1080p", 60, 18, "1080p60 流畅成片"),
-            "export-4k30": ("4k", 30, 17, "4K30 终版母带"),
-            "export-4k60": ("4k", 60, 17, "4K60 高帧母带"),
+            "export-1080p": ("1080p", 30, 21, "1080p30 快速成片"),
+            "export-1080p60": ("1080p", 60, 21, "1080p60 流畅成片"),
+            "export-4k30": ("4k", 30, 21, "4K30 终版母带"),
+            "export-4k60": ("4k", 60, 21, "4K60 高帧母带"),
         }
         def_res, def_fps, def_crf, def_title = preset_defaults[kind]
         raw_res = str(payload.get("resolution") or "").strip().lower()
@@ -106,6 +106,11 @@ def build_job_command(
         cmd.append("--subtitles")
     elif payload.get("subtitles") is False:
         cmd.append("--no-subtitles")
+
+    if payload.get("waveform") is True:
+        cmd.append("--waveform")
+    elif payload.get("waveform") is False:
+        cmd.append("--no-waveform")
 
     raw_avatar = payload.get("avatar")
     if raw_avatar is False or (isinstance(raw_avatar, str) and raw_avatar.strip().lower() in {"none", "off", "false", "0"}):

@@ -26,6 +26,7 @@ import {
 
 interface ExportModalProps {
   edition: EditionSummary;
+  waveformEnabled?: boolean;
   onClose: () => void;
   onJobStarted: (job: JobInfo) => void;
   onToast: (msg: string) => void;
@@ -34,7 +35,7 @@ interface ExportModalProps {
 type ExportPreset = 'export-4k60' | 'export-4k30' | 'export-1080p60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
 type X264Preset = 'veryfast' | 'faster' | 'medium';
 
-export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJobStarted, onToast }) => {
+export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabled = true, onClose, onJobStarted, onToast }) => {
   const desktop = getDesktopBridge();
   const isEnEdition = String(edition.lang || '').toLowerCase().startsWith('en') || String(edition.editionId || '').toLowerCase() === 'en';
   const defaultRuleSummary = isEnEdition
@@ -44,11 +45,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
   const [preset, setPreset] = useState<ExportPreset>('export-4k60');
   const [subtitlesOpt, setSubtitlesOpt] = useState<'default' | 'on' | 'off'>('default');
   const [avatarOpt, setAvatarOpt] = useState<'default' | 'on' | 'off'>('default');
+  const [waveformOpt, setWaveformOpt] = useState<'default' | 'on' | 'off'>('default');
   const [bgmOpt, setBgmOpt] = useState<'default' | 'off' | 'custom'>('default');
   const [bgmTracks, setBgmTracks] = useState<BgmTrackItem[]>([]);
   const [customBgmFile, setCustomBgmFile] = useState<string>('');
   const [projBgmEnabled, setProjBgmEnabled] = useState<boolean | null>(null);
-  const [crfOpt, setCrfOpt] = useState<'auto' | 15 | 17 | 20 | 23>('auto');
+  const [crfOpt, setCrfOpt] = useState<'auto' | 17 | 21 | 23>('auto');
   const [x264Preset, setX264Preset] = useState<X264Preset>('veryfast');
   const [noQaSheet, setNoQaSheet] = useState(false);
   const [noSceneCache, setNoSceneCache] = useState(false);
@@ -107,6 +109,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
       if (subtitlesOpt === 'on') payload.subtitles = true;
       else if (subtitlesOpt === 'off') payload.subtitles = false;
 
+      if (waveformOpt === 'on') payload.waveform = true;
+      else if (waveformOpt === 'off') payload.waveform = false;
+
       if (avatarOpt === 'on') payload.avatar = 'default';
       else if (avatarOpt === 'off') {
         payload.avatar = 'none';
@@ -150,29 +155,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
       id: 'export-4k60',
       icon: <IconFilm size={14} />,
       title: '4K60 终版高帧母带 MP4 + SRT',
-      desc: '3840×2160 · 60fps · CRF 17 · 超顺滑动态（发布首选）',
-      tag: '推荐',
+      desc: '3840×2160 · 60fps · CRF 21 · 60帧网页录屏拆解首选（体积直降 55%）',
+      tag: '60fps',
     },
     {
       id: 'export-4k30',
       icon: <IconFilm size={14} />,
       title: '4K30 终版母带 MP4 + SRT',
-      desc: '3840×2160 · 30fps · CRF 17 · 画质一致、导出耗时直降 50%',
-      tag: '30fps',
+      desc: '3840×2160 · 30fps · CRF 21 · Remake/纪实首选，耗时与体积双减半',
+      tag: '推荐',
     },
     {
       id: 'export-1080p60',
       icon: <IconDiff size={14} />,
       title: '1080p60 流畅成片 MP4 + SRT',
-      desc: '1920×1080 · 60fps · CRF 18 · 兼顾高帧流畅与较小体积',
-      tag: '60fps',
+      desc: '1920×1080 · 60fps · CRF 21 · 兼顾高帧流畅与轻量体积',
+      tag: '轻量60帧',
     },
     {
       id: 'export-1080p',
       icon: <IconDiff size={14} />,
       title: '1080p30 快速成片 MP4 + SRT',
-      desc: '1920×1080 · 30fps · CRF 20 · 适合快速发群审片',
-      tag: '更快',
+      desc: '1920×1080 · 30fps · CRF 21 · 适合极速发群审片',
+      tag: '极速',
     },
     {
       id: 'preview',
@@ -272,6 +277,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
                   ))}
                 </div>
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                <span style={{ color: '#CCCCCC' }}>右下角声纹波纹</span>
+                <div className="vs-edition-pills">
+                  {(['default', 'on', 'off'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`vs-ed-pill ${waveformOpt === opt ? 'active' : ''}`}
+                      onClick={() => setWaveformOpt(opt)}
+                    >
+                      {opt === 'default'
+                        ? `跟随工程(${waveformEnabled ? '开' : '关'})`
+                        : opt === 'on'
+                          ? '强制显示'
+                          : '强制隐藏'}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                   <span style={{ color: '#CCCCCC' }}>背景音乐 (BGM · 仅本次任务)</span>
@@ -313,14 +337,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, onClose, onJo
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                     <span style={{ color: '#CCCCCC' }}>视频画质 (CRF)</span>
                     <div className="vs-edition-pills">
-                      {(['auto', 15, 17, 20, 23] as const).map((val) => (
+                      {(['auto', 17, 21, 23] as const).map((val) => (
                         <button
                           key={String(val)}
                           type="button"
                           className={`vs-ed-pill ${crfOpt === val ? 'active' : ''}`}
                           onClick={() => setCrfOpt(val)}
                         >
-                          {val === 'auto' ? '默认' : val === 15 ? '15 极清' : val === 17 ? '17 母带' : val === 20 ? '20 均衡' : '23 轻量'}
+                          {val === 'auto' ? '默认(21)' : val === 17 ? '17 母带' : val === 21 ? '21 均衡' : '23 轻量'}
                         </button>
                       ))}
                     </div>

@@ -646,3 +646,55 @@ def set_project_avatar_visibility(proj_file: Path, out_dir: Path, enabled: bool)
         "lintWarnings": lint_warnings,
         "history": hist_status,
     }
+
+
+_VALID_WAVEFORM_STYLES = {"silk_prism", "silk_ribbon", "bars"}
+
+
+def set_project_waveform_visibility(
+    proj_file: Path,
+    out_dir: Path,
+    enabled: bool,
+    style: str | None = None,
+) -> dict[str, Any]:
+    """Atomically toggle bottom-right voice waveform HUD (`show_waveform`) in `video_project*.json` and hot-patch preview bundle in <50ms."""
+    proj_file, proj_dir, out_dir = proj_file.resolve(), proj_file.resolve().parent, out_dir.resolve()
+    orig_raw_text = proj_file.read_text(encoding="utf-8")
+    proj = json.loads(orig_raw_text)
+    slug = str(proj.get("slug") or proj_file.stem)
+
+    mutated = copy.deepcopy(proj)
+    show_wf = bool(enabled)
+    mutated["show_waveform"] = show_wf
+    if style is not None:
+        clean_style = str(style).strip().lower()
+        if clean_style not in _VALID_WAVEFORM_STYLES:
+            raise ValueError(f"Unsupported waveform_style: {style!r}")
+        mutated["waveform_style"] = clean_style
+    wf_style = str(mutated.get("waveform_style") or "silk_prism")
+
+    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
+    tmp_p.write_text(new_raw_text, encoding="utf-8")
+    tmp_p.replace(proj_file)
+
+    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+        orig_raw_text, new_hash, "显示右下角声纹波纹" if show_wf else "隐藏右下角声纹波纹"
+    )
+    paths = resolve_preview_paths(proj_dir, out_dir, slug)
+    existing_identity = read_json_dict(paths["studioPropsPath"])
+    patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+    if patched is None and not paths["bundlePath"].is_file():
+        patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
+
+    return {
+        "ok": True,
+        "showWaveform": show_wf,
+        "waveformStyle": wf_style,
+        "sourceHash": new_hash,
+        "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
+        "lintWarnings": lint_warnings,
+        "history": hist_status,
+    }

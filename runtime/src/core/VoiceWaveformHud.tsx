@@ -122,6 +122,7 @@ export const VoiceWaveformHud: React.FC<{
 
     return (
       <div
+        data-voice-waveform-hud="silk_ribbon"
         style={{
           position: 'absolute',
           right: 22,
@@ -243,6 +244,7 @@ export const VoiceWaveformHud: React.FC<{
 
     return (
       <div
+        data-voice-waveform-hud="silk_prism"
         style={{
           position: 'absolute',
           right: 22,
@@ -337,6 +339,7 @@ export const VoiceWaveformHud: React.FC<{
   // Default ('bars'): Original 1st-edition 16-bar pill HUD preserved intact
   return (
     <div
+      data-voice-waveform-hud="bars"
       style={{
         position: 'absolute',
         right: 36,

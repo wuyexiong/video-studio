@@ -18,6 +18,7 @@ import {
   IconSpinner,
   IconVolume,
   IconVolumeMute,
+  IconWaveform,
 } from '../Icons';
 import { ReviewSubModeToggle, SPEED_OPTIONS } from '../ReviewControls';
 import type { ReviewNoteEntry } from '../timelineIndex';
@@ -66,6 +67,8 @@ interface TimelineStudioPageProps {
   previewHud: boolean;
   avatarEnabled?: boolean;
   avatarToggling?: boolean;
+  waveformEnabled?: boolean;
+  waveformToggling?: boolean;
   effectiveReviewSubMode: ReviewSubtitleMode;
   hasReviewText: boolean;
   exportSubtitlesEnabled: boolean;
@@ -83,6 +86,7 @@ interface TimelineStudioPageProps {
   onSwitchEdition: (editionId: string) => void;
   onToggleHud: () => void;
   onToggleAvatar?: () => void;
+  onToggleWaveform?: () => void;
   onSelectSubMode: (mode: ReviewSubtitleMode) => void;
   onSelectRate: (rate: number) => void;
   onToggleMute: () => void;
@@ -109,6 +113,8 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   previewHud,
   avatarEnabled = false,
   avatarToggling = false,
+  waveformEnabled = true,
+  waveformToggling = false,
   effectiveReviewSubMode,
   hasReviewText,
   exportSubtitlesEnabled,
@@ -126,6 +132,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
   onSwitchEdition,
   onToggleHud,
   onToggleAvatar,
+  onToggleWaveform,
   onSelectSubMode,
   onSelectRate,
   onToggleMute,
@@ -623,6 +630,18 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
             >
               {avatarToggling ? <IconSpinner size={12} /> : <IconAvatarBear size={12} />}
               小熊:{avatarEnabled ? '开' : '关'}
+            </button>
+          )}
+          {onToggleWaveform && (
+            <button
+              type="button"
+              className={`rv-btn ${waveformToggling || waveformEnabled ? 'active' : 'ghost'} ${waveformToggling ? 'is-loading' : ''}`}
+              onClick={onToggleWaveform}
+              disabled={waveformToggling}
+              title="一键显示 / 隐藏画面右下角的声纹波纹（同步更新工程配置与 V3 轨道）"
+            >
+              {waveformToggling ? <IconSpinner size={12} /> : <IconWaveform size={12} />}
+              声纹:{waveformEnabled ? '开' : '关'}
             </button>
           )}
           <ReviewSubModeToggle

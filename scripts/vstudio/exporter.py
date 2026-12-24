@@ -256,7 +256,7 @@ def build_remotion_render_cmd(
     props_file: Path,
     chrome_path: str,
     render_scale: int = 1,
-    crf: int = 17,
+    crf: int = 21,
     hardware_encoding: bool = False,
     concurrency: str | None = None,
     verbose_render: bool = False,
@@ -269,8 +269,8 @@ def build_remotion_render_cmd(
 ) -> list[str]:
     """
     Build Remotion chapter render CLI arguments.
-    Defaults to software `libx264 --crf=17 --x264-preset=veryfast` (B-frames + static macroblock skip)
-    across both 1080p and 4K, keeping 4K60 editorial videos sharp, fast, and compact (~80-120 MB).
+    Defaults to software `libx264 --crf=21 --x264-preset=veryfast` (B-frames + static macroblock skip)
+    across both 1080p and 4K, keeping real-media-heavy 4K masters crisp, fast, and compact (~130-200 MB).
     """
     cmd = [
         str(remotion_bin),
@@ -322,6 +322,8 @@ def build_exporter_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay (including Chinese default IP avatar or project-configured avatar)")
     parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
     parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
+    parser.add_argument("--no-waveform", action="store_true", help="Hide bottom-right real-time voice waveform HUD in rendered MP4/preview")
+    parser.add_argument("--waveform", action="store_true", help="Force-enable bottom-right real-time voice waveform HUD even if show_waveform=false in video_project.json")
     parser.add_argument("--bgm", type=str, default=None, help="Temporarily specify or override BGM track filename/path (resolved via resolve_bgm_file without editing JSON)")
     parser.add_argument("--no-bgm", action="store_true", help="Disable background music (BGM) during preview/export while keeping voiceover and SFX intact (zero TTS rebuild)")
     parser.add_argument("--bgm-gain-db", type=float, default=None, help="Temporarily override BGM base gain in dB (default: -28.0, clamped to -48..-12)")
@@ -329,7 +331,7 @@ def build_exporter_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
-    parser.add_argument("--crf", type=int, default=17, help="libx264 Constant Rate Factor quality (default: 17; keeps 4K60 sharp & compact at ~80-120MB)")
+    parser.add_argument("--crf", type=int, default=21, help="libx264 Constant Rate Factor quality (default: 21; keeps 4K30/4K60 sharp & compact at ~130-200MB; use 17 for near-lossless archival)")
     parser.add_argument("--x264-preset", choices=list(VALID_X264_PRESETS), default=DEFAULT_X264_PRESET, help="libx264 encoding speed preset (default: veryfast; 2-3x faster than medium on editorial vector graphics)")
     parser.add_argument("--hardware-encoding", action="store_true", help="Opt-in to VideoToolbox hardware encoding instead of default compact libx264 CRF")
     parser.add_argument("--concurrency", type=str, default=None, help="Per-chapter Remotion render concurrency (default: empirically optimal 6 tabs/browser on 12+ cores)")
@@ -437,10 +439,12 @@ def main(argv: list[str] | None = None):
 
     if args.no_subtitles and args.subtitles:
         raise ValueError("Choose either --subtitles or --no-subtitles, not both.")
-    if args.no_subtitles:
-        proj["show_subtitles"] = False
-    elif args.subtitles:
-        proj["show_subtitles"] = True
+    if args.no_subtitles or args.subtitles:
+        proj["show_subtitles"] = bool(args.subtitles)
+    if args.no_waveform and args.waveform:
+        raise ValueError("Choose either --waveform or --no-waveform, not both.")
+    if args.no_waveform or args.waveform:
+        proj["show_waveform"] = bool(args.waveform)
     apply_cli_bgm_overrides(
         proj, bgm=args.bgm, no_bgm=args.no_bgm, bgm_gain_db=args.bgm_gain_db, bgm_duck_db=args.bgm_duck_db
     )

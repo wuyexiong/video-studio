@@ -403,6 +403,16 @@ export interface SetProjectAvatarResponse {
   history?: EditHistoryStatus;
 }
 
+export interface SetProjectWaveformResponse {
+  ok: boolean;
+  showWaveform: boolean;
+  waveformStyle: string;
+  sourceHash: string;
+  bundleVersion: string;
+  lintWarnings: string[];
+  history?: EditHistoryStatus;
+}
+
 export interface VStudioDesktopAPI {
   isDesktop: boolean;
   platform: string;
@@ -615,11 +625,17 @@ export const workspaceApi = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  setProjectWaveform: (enabled: boolean, style?: string) =>
+    apiJson<SetProjectWaveformResponse>('/api/project/waveform', {
+      method: 'POST',
+      body: JSON.stringify(style ? { enabled, style } : { enabled }),
+    }),
 
   listJobs: () => apiJson<{ ok: boolean; jobs: JobInfo[] }>('/api/jobs'),
   startJob: (payload: {
     kind: 'dry-preview' | 'preview' | 'export-1080p' | 'export-1080p60' | 'export-4k30' | 'export-4k60' | 'export-srt';
     subtitles?: boolean;
+    waveform?: boolean;
     avatar?: 'default' | 'none' | 'auto' | string;
     noAvatar?: boolean;
     bgm?: boolean | string;
