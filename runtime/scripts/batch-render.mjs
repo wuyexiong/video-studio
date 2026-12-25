@@ -57,7 +57,7 @@ async function main() {
   const chromiumOptions = gl ? { gl } : {};
   const scale = Math.max(1, Number(manifest.scale || 1));
   const concurrency = parseConcurrency(manifest.concurrency);
-  const crf = manifest.crf !== undefined && manifest.crf !== null ? Number(manifest.crf) : 17;
+  const crf = manifest.crf !== undefined && manifest.crf !== null ? Number(manifest.crf) : 21;
   const x264Preset = manifest.x264Preset ? String(manifest.x264Preset) : 'veryfast';
   const hardwareEncoding = Boolean(manifest.hardwareEncoding);
   const videoBitrate = hardwareEncoding ? String(manifest.videoBitrate || (scale >= 2 ? '16M' : '8M')) : undefined;
