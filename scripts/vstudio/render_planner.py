@@ -261,8 +261,9 @@ def concat_video_chunks_lossless(
     ffmpeg_bin: str,
     cache_dir: Path,
     keep_inputs: bool = False,
+    codec: str = "h264",
 ) -> Path:
-    """Losslessly concatenate muted H.264 chunks/scenes into `out_mp4` with atomic replace."""
+    """Losslessly concatenate muted H.264/H.265 chunks/scenes into `out_mp4` with atomic replace."""
     if not chunk_mp4s:
         raise ValueError("chunk_mp4s must be non-empty")
     if len(chunk_mp4s) == 1:
@@ -276,6 +277,7 @@ def concat_video_chunks_lossless(
 
     list_file = cache_dir / f".chunks_{out_mp4.stem}_{os.getpid()}.txt"
     tmp_out = out_mp4.with_name(f".{out_mp4.stem}.{os.getpid()}.concat.mp4")
+    codec_tag_args = ["-tag:v", "hvc1"] if str(codec).lower() == "h265" else []
     try:
         list_file.write_text(
             "\n".join(f"file '{_concat_escape(p.resolve())}'" for p in chunk_mp4s) + "\n",
@@ -296,6 +298,7 @@ def concat_video_chunks_lossless(
                 str(list_file),
                 "-c:v",
                 "copy",
+                *codec_tag_args,
                 "-movflags",
                 "+faststart",
                 str(tmp_out),
@@ -345,18 +348,23 @@ def _stitch_units_and_chapters(
     unit_targets: dict[str, Path],
     ffmpeg_bin: str,
     cache_dir: Path,
+    codec: str = "h264",
 ) -> None:
     """Losslessly stitch any sub-chunked units, then stitch multi-scene chapters while preserving scene cache MP4s."""
     for uid, parts in subchunks_by_unit.items():
         if parts:
             parts.sort(key=lambda it: it[0])
-            concat_video_chunks_lossless([p for _, p in parts], unit_targets[uid], ffmpeg_bin, cache_dir, keep_inputs=False)
+            concat_video_chunks_lossless(
+                [p for _, p in parts], unit_targets[uid], ffmpeg_bin, cache_dir, keep_inputs=False, codec=codec
+            )
 
     for job in jobs_to_render:
         scene_segs = job.get("scene_segments") or []
         if scene_segs:
             seg_mp4s = [Path(seg["scene_mp4"]) for seg in scene_segs]
-            concat_video_chunks_lossless(seg_mp4s, Path(job["chap_mp4"]), ffmpeg_bin, cache_dir, keep_inputs=True)
+            concat_video_chunks_lossless(
+                seg_mp4s, Path(job["chap_mp4"]), ffmpeg_bin, cache_dir, keep_inputs=True, codec=codec
+            )
 
 
 def execute_render_tasks(
@@ -367,6 +375,7 @@ def execute_render_tasks(
     cache_dir: Path,
     ffmpeg_bin: str,
     run_task_fn: Callable[[dict[str, Any], Path], None],
+    codec: str = "h264",
 ) -> None:
     """Execute planned tasks via per-task callback across a thread pool and losslessly stitch chunks/scenes."""
     subchunks_by_unit, unit_targets, planned_tmp_chunks = _prepare_task_outputs(render_tasks, slug, cache_dir)
@@ -383,7 +392,7 @@ def execute_render_tasks(
             for task in render_tasks:
                 _run_one(task)
 
-        _stitch_units_and_chapters(jobs_to_render, subchunks_by_unit, unit_targets, ffmpeg_bin, cache_dir)
+        _stitch_units_and_chapters(jobs_to_render, subchunks_by_unit, unit_targets, ffmpeg_bin, cache_dir, codec=codec)
     except Exception:
         for cp in planned_tmp_chunks:
             cp.unlink(missing_ok=True)
@@ -413,6 +422,9 @@ def execute_batch_render_tasks(
     muted: bool,
     verbose_render: bool,
     task_label_fn: Callable[[dict[str, Any]], str],
+    codec: str = "h264",
+    jpeg_quality: int = 95,
+    color_space: str = "bt709",
 ) -> None:
     """
     Execute planned render tasks using persistent-browser `batch-render.mjs` workers (1 browser per worker).
@@ -433,8 +445,11 @@ def execute_batch_render_tasks(
             "gl": gl_renderer,
             "scale": int(render_scale),
             "concurrency": concurrency,
+            "codec": str(codec),
             "crf": int(crf),
             "x264Preset": x264_preset,
+            "jpegQuality": int(jpeg_quality),
+            "colorSpace": str(color_space),
             "hardwareEncoding": bool(hardware_encoding),
             "videoBitrate": "16M" if int(render_scale) >= 2 else "8M",
             "muted": bool(muted),
@@ -466,7 +481,7 @@ def execute_batch_render_tasks(
         elif len(buckets) == 1:
             _run_worker(0, buckets[0])
 
-        _stitch_units_and_chapters(jobs_to_render, subchunks_by_unit, unit_targets, ffmpeg_bin, cache_dir)
+        _stitch_units_and_chapters(jobs_to_render, subchunks_by_unit, unit_targets, ffmpeg_bin, cache_dir, codec=codec)
     except Exception:
         for cp in planned_tmp_chunks:
             cp.unlink(missing_ok=True)
@@ -487,12 +502,14 @@ def format_render_task_label(
     gl_renderer: str | None,
     hardware_encoding: bool,
     x264_preset: str | None,
+    codec: str = "h264",
 ) -> str:
     """Format concise human-readable progress tag for a chapter or scene render task."""
     c_num = int(task["c_num"])
     f_range = task.get("frame_range")
     res_desc = "4K" if int(render_scale) >= 2 else "1080p"
-    enc_desc = "VideoToolbox HW" if hardware_encoding else (x264_preset or "veryfast")
+    codec_tag = "H265" if str(codec).lower() == "h265" else "H264"
+    enc_desc = f"{codec_tag} VideoToolbox HW" if hardware_encoding else f"{codec_tag}/{x264_preset or 'medium'}"
     gl_tag = f"/{gl_renderer}" if gl_renderer else ""
     seg = task.get("scene_seg")
     if seg is not None:

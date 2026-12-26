@@ -520,9 +520,13 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
             publish_guide_rel = publish_guide_path.name
     mp4_candidates = [
         out_dir / f"{slug}_4k60.mp4",
+        out_dir / f"{slug}_4k60_h265.mp4",
         out_dir / f"{slug}_4k_30fps.mp4",
+        out_dir / f"{slug}_4k_30fps_h265.mp4",
         out_dir / f"{slug}_16x9_60fps.mp4",
+        out_dir / f"{slug}_16x9_60fps_h265.mp4",
         out_dir / f"{slug}_16x9.mp4",
+        out_dir / f"{slug}_16x9_h265.mp4",
     ]
     existing_mp4s = [p for p in mp4_candidates if p.is_file()]
     existing_mp4s.sort(key=lambda p: p.stat().st_mtime, reverse=True)

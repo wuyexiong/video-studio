@@ -238,8 +238,10 @@ export const jobsApi = {
     noBgm?: boolean;
     bgmGainDb?: number;
     bgmDuckDb?: number;
+    codec?: 'h264' | 'h265';
     crf?: number;
     x264Preset?: 'ultrafast' | 'superfast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow';
+    jpegQuality?: number;
     resolution?: '1080p' | '4k';
     fps?: number;
     noStoryboard?: boolean;

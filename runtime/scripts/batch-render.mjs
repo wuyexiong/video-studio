@@ -12,6 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import {
+  createRenderFfmpegOverride,
+  normalizeVideoCodec,
+  resolveEncoderPreset,
+} from './ffmpeg-override.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,13 +62,26 @@ async function main() {
   const chromiumOptions = gl ? { gl } : {};
   const scale = Math.max(1, Number(manifest.scale || 1));
   const concurrency = parseConcurrency(manifest.concurrency);
-  const crf = manifest.crf !== undefined && manifest.crf !== null ? Number(manifest.crf) : 21;
-  const x264Preset = manifest.x264Preset ? String(manifest.x264Preset) : 'veryfast';
+  const codec = normalizeVideoCodec(manifest.codec);
+  const defaultCrf = codec === 'h265' ? 20 : 19;
+  const crf = manifest.crf !== undefined && manifest.crf !== null ? Number(manifest.crf) : defaultCrf;
+  const x264Preset = resolveEncoderPreset(manifest.x264Preset, codec);
+  const jpegQuality = Math.max(
+    70,
+    Math.min(100, manifest.jpegQuality !== undefined && manifest.jpegQuality !== null ? Number(manifest.jpegQuality) : 95)
+  );
+  const colorSpace = manifest.colorSpace ? String(manifest.colorSpace) : 'bt709';
   const hardwareEncoding = Boolean(manifest.hardwareEncoding);
   const videoBitrate = hardwareEncoding ? String(manifest.videoBitrate || (scale >= 2 ? '16M' : '8M')) : undefined;
   const muted = manifest.muted !== false;
   const verbose = Boolean(manifest.verbose);
   const logLevel = verbose ? 'info' : 'error';
+  const ffmpegOverride = createRenderFfmpegOverride({
+    codec,
+    preset: x264Preset,
+    imageFormat: 'jpeg',
+    colorSpace,
+  });
 
   let activeTmpPath = '';
   let browser = null;
@@ -154,8 +172,11 @@ async function main() {
       const renderOpts = {
         composition,
         serveUrl,
-        codec: 'h264',
+        codec,
+        imageFormat: 'jpeg',
+        jpegQuality,
         pixelFormat: 'yuv420p',
+        ffmpegOverride,
         outputLocation: tmpOut,
         inputProps,
         puppeteerInstance: browser,
@@ -173,7 +194,8 @@ async function main() {
       } else {
         renderOpts.hardwareAcceleration = 'disable';
         renderOpts.crf = crf;
-        if (x264Preset) {
+        // Remotion throws if x264Preset is passed when codec !== 'h264'; for h265, ffmpegOverride sets `-preset`.
+        if (codec === 'h264' && x264Preset) {
           renderOpts.x264Preset = x264Preset;
         }
       }

@@ -17,6 +17,14 @@ from typing import Any
 from .avatar import resolve_avatar_config
 from .bgm_library import clamp_bgm_duck_db, clamp_bgm_gain_db
 from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable
+from .encode_profile import (
+    DEFAULT_CODEC,
+    DEFAULT_CRF_BY_CODEC,
+    DEFAULT_PRESET_BY_CODEC,
+    VALID_X264_PRESETS,
+    normalize_codec,
+    resolve_master_output_suffix,
+)
 from .mlx_audio_daemon import get_mlx_audio_daemon_status
 from .voice_registry import get_tts_server_status
 from .project_editor import (
@@ -32,9 +40,7 @@ from .studio_daemon import atomic_write_json
 
 
 _MAX_RECENT_PROJECTS = 24
-
-
-_VALID_X264_PRESETS = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}
+_VALID_X264_PRESETS = set(VALID_X264_PRESETS)
 
 
 def build_job_command(
@@ -57,12 +63,12 @@ def build_job_command(
             cmd.append("--no-storyboard")
     elif kind in {"export-1080p", "export-1080p60", "export-4k30", "export-4k60"}:
         preset_defaults = {
-            "export-1080p": ("1080p", 30, 21, "1080p30 快速成片"),
-            "export-1080p60": ("1080p", 60, 21, "1080p60 流畅成片"),
-            "export-4k30": ("4k", 30, 21, "4K30 终版母带"),
-            "export-4k60": ("4k", 60, 21, "4K60 高帧母带"),
+            "export-1080p": ("1080p", 30, "1080p30 快速成片"),
+            "export-1080p60": ("1080p", 60, "1080p60 流畅成片"),
+            "export-4k30": ("4k", 30, "4K30 终版母带"),
+            "export-4k60": ("4k", 60, "4K60 高帧母带"),
         }
-        def_res, def_fps, def_crf, def_title = preset_defaults[kind]
+        def_res, def_fps, def_title = preset_defaults[kind]
         raw_res = str(payload.get("resolution") or "").strip().lower()
         res = raw_res if raw_res in {"1080p", "4k"} else def_res
         try:
@@ -71,22 +77,20 @@ def build_job_command(
                 fps_val = def_fps
         except (TypeError, ValueError):
             fps_val = def_fps
+        codec = normalize_codec(payload.get("codec") or DEFAULT_CODEC)
+        def_crf = DEFAULT_CRF_BY_CODEC[codec]
         try:
             crf_val = int(payload["crf"]) if payload.get("crf") is not None else def_crf
-            crf_val = max(12, min(28, crf_val))
+            crf_val = max(12, min(32, crf_val))
         except (TypeError, ValueError):
             crf_val = def_crf
         raw_x264 = str(payload.get("x264Preset") or "").strip().lower()
-        x264_preset = raw_x264 if raw_x264 in _VALID_X264_PRESETS else "veryfast"
+        x264_preset = raw_x264 if raw_x264 in _VALID_X264_PRESETS else DEFAULT_PRESET_BY_CODEC[codec]
 
-        if res == "4k":
-            out_suffix = "4k60" if fps_val == 60 else f"4k_{fps_val}fps"
-        elif fps_val != 30:
-            out_suffix = f"16x9_{fps_val}fps"
-        else:
-            out_suffix = "16x9"
+        out_suffix = resolve_master_output_suffix(2 if res == "4k" else 1, fps_val, codec=codec)
         expected_out = str(out_dir / f"{slug}_{out_suffix}.mp4")
-        label = f"导出 {def_title} · {slug}"
+        codec_badge = " (H.265)" if codec == "h265" else ""
+        label = f"导出 {def_title}{codec_badge} · {slug}"
         cmd = [
             *base_cmd,
             "--export",
@@ -94,11 +98,19 @@ def build_job_command(
             res,
             "--fps",
             str(fps_val),
+            "--codec",
+            codec,
             "--crf",
             str(crf_val),
             "--x264-preset",
             x264_preset,
         ]
+        if payload.get("jpegQuality") is not None:
+            try:
+                jq_val = max(70, min(100, int(payload["jpegQuality"])))
+                cmd.extend(["--jpeg-quality", str(jq_val)])
+            except (TypeError, ValueError):
+                pass
     else:
         raise ValueError(f"Unknown job kind: {kind!r}")
 

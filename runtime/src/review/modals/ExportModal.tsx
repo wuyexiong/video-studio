@@ -25,7 +25,8 @@ export interface ExportModalProps {
 }
 
 type ExportPreset = 'export-4k60' | 'export-4k30' | 'export-1080p60' | 'export-1080p' | 'preview' | 'dry-preview' | 'export-srt';
-type X264Preset = 'veryfast' | 'faster' | 'medium';
+type VideoCodec = 'h264' | 'h265';
+type EncoderPreset = 'auto' | 'veryfast' | 'faster' | 'medium';
 
 export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabled = true, onClose, onJobStarted, onToast }) => {
   const desktop = getDesktopBridge();
@@ -42,8 +43,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
   const [bgmTracks, setBgmTracks] = useState<BgmTrackItem[]>([]);
   const [customBgmFile, setCustomBgmFile] = useState<string>('');
   const [projBgmEnabled, setProjBgmEnabled] = useState<boolean | null>(null);
+  const [codec, setCodec] = useState<VideoCodec>('h264');
   const [crfOpt, setCrfOpt] = useState<'auto' | 17 | 21 | 23>('auto');
-  const [x264Preset, setX264Preset] = useState<X264Preset>('veryfast');
+  const [x264Preset, setX264Preset] = useState<EncoderPreset>('auto');
   const [noQaSheet, setNoQaSheet] = useState(false);
   const [noSceneCache, setNoSceneCache] = useState(false);
   const [forceRender, setForceRender] = useState(false);
@@ -118,8 +120,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
       }
 
       if (isVideoExport) {
+        payload.codec = codec;
         if (crfOpt !== 'auto') payload.crf = crfOpt;
-        payload.x264Preset = x264Preset;
+        if (x264Preset !== 'auto') payload.x264Preset = x264Preset;
       }
 
       const res = await workspaceApi.startJob(payload);
@@ -142,33 +145,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
     }
   };
 
+  const qualitySummary = codec === 'h265' ? 'H.265 CRF 20 · JPEG95 · BT.709' : 'H.264 CRF 19 · JPEG95 · BT.709';
   const presets: Array<{ id: ExportPreset; icon: React.ReactNode; title: string; desc: string; tag: string }> = [
     {
       id: 'export-4k60',
       icon: <IconFilm size={14} />,
       title: '4K60 终版高帧母带 MP4 + SRT',
-      desc: '3840×2160 · 60fps · CRF 21 · 60帧网页录屏拆解首选（体积直降 55%）',
+      desc: `3840×2160 · 60fps · ${qualitySummary} · 60帧网页录屏拆解首选`,
       tag: '60fps',
     },
     {
       id: 'export-4k30',
       icon: <IconFilm size={14} />,
       title: '4K30 终版母带 MP4 + SRT',
-      desc: '3840×2160 · 30fps · CRF 21 · Remake/纪实首选，耗时与体积双减半',
+      desc: `3840×2160 · 30fps · ${qualitySummary} · Remake/纪实首选，耗时与体积双减半`,
       tag: '推荐',
     },
     {
       id: 'export-1080p60',
       icon: <IconDiff size={14} />,
       title: '1080p60 流畅成片 MP4 + SRT',
-      desc: '1920×1080 · 60fps · CRF 21 · 兼顾高帧流畅与轻量体积',
+      desc: `1920×1080 · 60fps · ${qualitySummary} · 兼顾高帧流畅与轻量体积`,
       tag: '轻量60帧',
     },
     {
       id: 'export-1080p',
       icon: <IconDiff size={14} />,
       title: '1080p30 快速成片 MP4 + SRT',
-      desc: '1920×1080 · 30fps · CRF 21 · 适合极速发群审片',
+      desc: `1920×1080 · 30fps · ${qualitySummary} · 适合极速发群审片`,
       tag: '极速',
     },
     {
@@ -326,6 +330,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
               </div>
               {isVideoExport && (
                 <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ color: '#CCCCCC' }}>视频编码 (Codec)</span>
+                      <div className="vs-edition-pills">
+                        {(['h264', 'h265'] as const).map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            className={`vs-ed-pill ${codec === val ? 'active' : ''}`}
+                            onClick={() => setCodec(val)}
+                          >
+                            {val === 'h264' ? 'H.264 全平台 (默认)' : 'H.265 高压缩 (-40%体积)'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {codec === 'h265' && (
+                      <div style={{ fontSize: 11, color: '#888888', lineHeight: 1.45 }}>
+                        输出 *_h265.mp4（hvc1 + no-sao + BT.709）；适合 YouTube / B站 / 本地归档，小红书与视频号上传请优先 H.264。
+                      </div>
+                    )}
+                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                     <span style={{ color: '#CCCCCC' }}>视频画质 (CRF)</span>
                     <div className="vs-edition-pills">
@@ -336,22 +362,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
                           className={`vs-ed-pill ${crfOpt === val ? 'active' : ''}`}
                           onClick={() => setCrfOpt(val)}
                         >
-                          {val === 'auto' ? '默认(21)' : val === 17 ? '17 母带' : val === 21 ? '21 均衡' : '23 轻量'}
+                          {val === 'auto'
+                            ? `默认(${codec === 'h265' ? '20' : '19'})`
+                            : val === 17
+                              ? '17 母带'
+                              : val === 21
+                                ? '21 轻量'
+                                : '23 极小'}
                         </button>
                       ))}
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
-                    <span style={{ color: '#CCCCCC' }}>编码速度 (x264)</span>
+                    <span style={{ color: '#CCCCCC' }}>编码速度 ({codec === 'h265' ? 'x265' : 'x264'})</span>
                     <div className="vs-edition-pills">
-                      {(['veryfast', 'faster', 'medium'] as const).map((val) => (
+                      {(['auto', 'veryfast', 'faster', 'medium'] as const).map((val) => (
                         <button
                           key={val}
                           type="button"
                           className={`vs-ed-pill ${x264Preset === val ? 'active' : ''}`}
                           onClick={() => setX264Preset(val)}
                         >
-                          {val === 'veryfast' ? '极速' : val === 'faster' ? '均衡' : '高压缩'}
+                          {val === 'auto'
+                            ? `默认(${codec === 'h265' ? 'fast' : 'medium'})`
+                            : val === 'veryfast'
+                              ? '极速'
+                              : val === 'faster'
+                                ? '均衡'
+                                : '高压缩'}
                         </button>
                       ))}
                     </div>

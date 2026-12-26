@@ -8,6 +8,11 @@ import {
   resolveCaptureBrowser,
   resolveRemotionStillBrowser,
 } from '../resolve-browser.mjs';
+import {
+  createRenderFfmpegOverride,
+  normalizeVideoCodec,
+  resolveEncoderPreset,
+} from '../ffmpeg-override.mjs';
 
 export function registerBrowserResolverTests(test) {
   test('Isolated macOS headless browser resolver prevents com.google.Chrome LaunchServices collisions', () => {
@@ -137,5 +142,49 @@ export function registerBrowserResolverTests(test) {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  test('Render FFmpeg override applies accurate BT.601->BT.709 conversion for H.264/H.265 and protects copy stitcher', () => {
+    assert.equal(normalizeVideoCodec('hevc'), 'h265');
+    assert.equal(normalizeVideoCodec(undefined), 'h264');
+    assert.equal(resolveEncoderPreset(null, 'h264'), 'medium');
+    assert.equal(resolveEncoderPreset(null, 'h265'), 'fast');
+
+    // 1. H.264 Tier A software pre-stitcher
+    const h264Override = createRenderFfmpegOverride({ codec: 'h264', preset: 'medium', imageFormat: 'jpeg', colorSpace: 'bt709' });
+    const h264In = ['-r', '60', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '19', '-y', '/tmp/pre.mp4'];
+    const h264Out = h264Override({ type: 'pre-stitcher', args: h264In });
+    assert.ok(h264Out.includes('zscale=matrixin=470bg:rangein=full:matrix=709:range=limited,format=yuv420p'));
+    assert.ok(h264Out.includes('colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off'));
+    assert.ok(h264Out.includes('-colorspace') && h264Out.includes('bt709'));
+    assert.ok(!h264Out.includes('hvc1'));
+
+    // 2. H.265 software pre-stitcher injects -preset, no-sao=1 BT.709 x265-params, and -tag:v hvc1
+    const h265Override = createRenderFfmpegOverride({ codec: 'h265', preset: 'fast', imageFormat: 'jpeg', colorSpace: 'bt709' });
+    const h265In = ['-r', '60', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-i', '-', '-c:v', 'libx265', '-pix_fmt', 'yuv420p', '-crf', '20', '-y', '/tmp/pre.mp4'];
+    const h265Out = h265Override({ type: 'pre-stitcher', args: h265In });
+    assert.equal(h265Out[h265Out.indexOf('-preset') + 1], 'fast');
+    assert.equal(h265Out[h265Out.indexOf('-tag:v') + 1], 'hvc1');
+    const x265p = h265Out[h265Out.indexOf('-x265-params') + 1];
+    assert.ok(x265p.includes('no-sao=1') && x265p.includes('colormatrix=bt709') && x265p.includes('range=limited'));
+
+    // 3. Stream-copy stitcher pass MUST NOT add -vf or encoder params, and adds hvc1 + faststart for h265
+    const copyIn = ['-i', '/tmp/pre.mp4', '-an', '-c:v', 'copy', '-map_metadata', '-1', '-y', '/tmp/out.mp4'];
+    const h265Copy = h265Override({ type: 'stitcher', args: copyIn });
+    assert.ok(!h265Copy.includes('-vf'));
+    assert.ok(!h265Copy.includes('-x265-params'));
+    assert.equal(h265Copy[h265Copy.indexOf('-tag:v') + 1], 'hvc1');
+    assert.equal(h265Copy[h265Copy.indexOf('-movflags') + 1], 'faststart');
+
+    const h264Copy = h264Override({ type: 'stitcher', args: copyIn });
+    assert.deepEqual(h264Copy, copyIn);
+
+    // 4. Apple VideoToolbox HEVC hardware encoder adds BT.709 + hvc1 without x265-params or preset
+    const vtIn = ['-r', '60', '-vcodec', 'mjpeg', '-i', '-', '-c:v', 'hevc_videotoolbox', '-b:v', '16M', '-y', '/tmp/vt.mp4'];
+    const vtOut = h265Override({ type: 'pre-stitcher', args: vtIn });
+    assert.equal(vtOut[vtOut.indexOf('-tag:v') + 1], 'hvc1');
+    assert.ok(!vtOut.includes('-x265-params'));
+    assert.ok(!vtOut.includes('-preset'));
+    assert.ok(vtOut.includes('zscale=matrixin=470bg:rangein=full:matrix=709:range=limited,format=yuv420p'));
   });
 }

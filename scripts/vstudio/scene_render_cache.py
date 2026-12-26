@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from .config import sha256_str
+from .encode_profile import (
+    DEFAULT_CODEC,
+    DEFAULT_COLOR_SPACE,
+    DEFAULT_JPEG_QUALITY,
+    build_encode_cache_signature,
+)
 from .render_planner import compute_chapter_frame_count
 
 
@@ -67,9 +73,12 @@ def build_chapter_render_cache_key(
     runtime_src_hash: str,
     render_scale: int = 1,
     hardware_encoding: bool = False,
-    crf: int = 17,
+    crf: int = 19,
     x264_preset: str | None = None,
     muted: bool = False,
+    codec: str = DEFAULT_CODEC,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+    color_space: str = DEFAULT_COLOR_SPACE,
 ) -> str:
     """
     Compute a chapter-isolated MP4 render cache key:
@@ -82,16 +91,17 @@ def build_chapter_render_cache_key(
     canonical_payload.pop("chapterDurationsSec", None)
     props_json = json.dumps({"payload": canonical_payload}, ensure_ascii=False, sort_keys=True)
     stable_props = props_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
-    scale_sig = "" if render_scale == 1 else f"|scale={render_scale}"
-    if hardware_encoding:
-        enc_sig = "|hw"
-    else:
-        enc_sig = "" if int(crf) == 17 else f"|crf={int(crf)}"
-        if x264_preset and x264_preset != "medium":
-            enc_sig += f"|preset={x264_preset}"
-    if muted:
-        enc_sig += "|muted"
-    return sha256_str(stable_props + "|" + audio_filename + "|" + runtime_src_hash + scale_sig + enc_sig)
+    enc_sig = build_encode_cache_signature(
+        render_scale=render_scale,
+        hardware_encoding=hardware_encoding,
+        crf=crf,
+        x264_preset=x264_preset,
+        muted=muted,
+        codec=codec,
+        jpeg_quality=jpeg_quality,
+        color_space=color_space,
+    )
+    return sha256_str(stable_props + "|" + audio_filename + "|" + runtime_src_hash + enc_sig)
 
 
 def _js_round(value: float) -> int:
@@ -204,9 +214,12 @@ def build_scene_render_cache_key(
     runtime_src_hash: str,
     render_scale: int = 1,
     hardware_encoding: bool = False,
-    crf: int = 17,
+    crf: int = 19,
     x264_preset: str | None = None,
     muted: bool = True,
+    codec: str = DEFAULT_CODEC,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+    color_space: str = DEFAULT_COLOR_SPACE,
 ) -> str:
     """
     Compute a pixel-exact render cache key for a single scene segment `[start_frame, end_frame]`.
@@ -317,16 +330,17 @@ def build_scene_render_cache_key(
     raw_json = json.dumps(canonical_scene_doc, ensure_ascii=False, sort_keys=True)
     stable_json = raw_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
 
-    scale_sig = "" if int(render_scale) == 1 else f"|scale={int(render_scale)}"
-    if hardware_encoding:
-        enc_sig = "|hw"
-    else:
-        enc_sig = "" if int(crf) == 17 else f"|crf={int(crf)}"
-        if x264_preset and x264_preset != "medium":
-            enc_sig += f"|preset={x264_preset}"
-    if muted:
-        enc_sig += "|muted"
-    return sha256_str(stable_json + "|" + runtime_src_hash + scale_sig + enc_sig)
+    enc_sig = build_encode_cache_signature(
+        render_scale=render_scale,
+        hardware_encoding=hardware_encoding,
+        crf=crf,
+        x264_preset=x264_preset,
+        muted=muted,
+        codec=codec,
+        jpeg_quality=jpeg_quality,
+        color_space=color_space,
+    )
+    return sha256_str(stable_json + "|" + runtime_src_hash + enc_sig)
 
 
 def prepare_chapter_scene_plan(
@@ -346,6 +360,9 @@ def prepare_chapter_scene_plan(
     x264_preset: str | None,
     muted: bool,
     force_render: bool,
+    codec: str = DEFAULT_CODEC,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+    color_space: str = DEFAULT_COLOR_SPACE,
 ) -> list[dict[str, Any]]:
     """
     Build per-scene cache entries for a dirty chapter job.
@@ -372,6 +389,9 @@ def prepare_chapter_scene_plan(
             crf=crf,
             x264_preset=x264_preset,
             muted=muted,
+            codec=codec,
+            jpeg_quality=jpeg_quality,
+            color_space=color_space,
         )
         seg_tag = _safe_scene_tag(seg["scene_ids"], seg["seg_idx"])
         scene_mp4 = cache_dir / f"scene_{slug}_{spec_tag}_ch{c_num:02d}_{seg_tag}_{scene_key}.mp4"

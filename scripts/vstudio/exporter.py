@@ -25,6 +25,10 @@ from .bgm_library import apply_cli_bgm_overrides, format_active_bgm_summary
 from .capture_runner import CaptureScheduler, resolve_capture_spec, run_capture_if_needed
 from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon, unload_mlx_audio_daemon_models
 from .voice_registry import get_tts_server_status, unload_tts_server_models
+from .encode_profile import (
+    DEFAULT_CODEC, DEFAULT_COLOR_SPACE, DEFAULT_JPEG_QUALITY, DEFAULT_X264_PRESET,
+    VALID_CODECS, VALID_X264_PRESETS, resolve_encode_profile, resolve_master_output_suffix,
+)
 from .render_planner import execute_batch_render_tasks, execute_render_tasks, format_render_task_label, plan_render_tasks
 from .scene_render_cache import (
     _hardlink_or_copy, assemble_job_bundle_dir, build_chapter_render_cache_key,
@@ -45,10 +49,6 @@ from .studio_daemon import (
     stop_project_studio,
 )
 from .preview_review import render_storyboard_sheet_jpg
-
-
-VALID_X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
-DEFAULT_X264_PRESET = "veryfast"
 
 
 @contextmanager
@@ -256,29 +256,22 @@ def build_remotion_render_cmd(
     props_file: Path,
     chrome_path: str,
     render_scale: int = 1,
-    crf: int = 21,
+    crf: int | None = None,
     hardware_encoding: bool = False,
     concurrency: str | None = None,
     verbose_render: bool = False,
     entry_point: str = "src/index.ts",
     use_prebuilt_bundle: bool = False,
-    x264_preset: str | None = DEFAULT_X264_PRESET,
+    x264_preset: str | None = None,
     muted: bool = False,
     frame_range: tuple[int, int] | None = None,
     gl_renderer: str | None = None,
+    codec: str = DEFAULT_CODEC,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
 ) -> list[str]:
-    """
-    Build Remotion chapter render CLI arguments.
-    Defaults to software `libx264 --crf=21 --x264-preset=veryfast` (B-frames + static macroblock skip)
-    across both 1080p and 4K, keeping real-media-heavy 4K masters crisp, fast, and compact (~130-200 MB).
-    """
-    cmd = [
-        str(remotion_bin),
-        "render",
-        entry_point,
-        comp_id,
-        str(chap_mp4),
-    ]
+    """Build Remotion fallback CLI arguments matching the Tier A (JPEG 95 + H.264/H.265) profile."""
+    prof = resolve_encode_profile(codec=codec, crf=crf, x264_preset=x264_preset, jpeg_quality=jpeg_quality, hardware_encoding=hardware_encoding)
+    cmd = [str(remotion_bin), "render", entry_point, comp_id, str(chap_mp4)]
     if not use_prebuilt_bundle:
         cmd.append(f"--public-dir={export_pub_root}")
     cmd.append(f"--props={props_file}")
@@ -287,7 +280,9 @@ def build_remotion_render_cmd(
     if gl_renderer:
         cmd.append(f"--gl={gl_renderer}")
     cmd.extend([
-        "--codec=h264",
+        f"--codec={prof['codec']}",
+        "--image-format=jpeg",
+        f"--jpeg-quality={prof['jpeg_quality']}",
         "--pixel-format=yuv420p",
     ])
     if frame_range is not None:
@@ -299,14 +294,11 @@ def build_remotion_render_cmd(
     if render_scale == 2:
         cmd.append("--scale=2")
     if hardware_encoding:
-        cmd.extend([
-            "--hardware-acceleration=if-possible",
-            "--video-bitrate=16M" if render_scale == 2 else "--video-bitrate=8M",
-        ])
+        cmd.extend(["--hardware-acceleration=if-possible", "--video-bitrate=16M" if render_scale == 2 else "--video-bitrate=8M"])
     else:
-        cmd.append(f"--crf={int(crf)}")
-        if x264_preset:
-            cmd.append(f"--x264-preset={x264_preset}")
+        cmd.append(f"--crf={prof['crf']}")
+        if prof["codec"] == "h264" and prof["preset"]:
+            cmd.append(f"--x264-preset={prof['preset']}")
     if concurrency:
         cmd.append(f"--concurrency={concurrency}")
     return cmd
@@ -331,8 +323,10 @@ def build_exporter_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
     parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
     parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
-    parser.add_argument("--crf", type=int, default=21, help="libx264 Constant Rate Factor quality (default: 21; keeps 4K30/4K60 sharp & compact at ~130-200MB; use 17 for near-lossless archival)")
-    parser.add_argument("--x264-preset", choices=list(VALID_X264_PRESETS), default=DEFAULT_X264_PRESET, help="libx264 encoding speed preset (default: veryfast; 2-3x faster than medium on editorial vector graphics)")
+    parser.add_argument("--codec", choices=list(VALID_CODECS), default=DEFAULT_CODEC, help="Video codec: h264 (default, 100%% platform-safe) or h265 (HEVC hvc1, ~40%% smaller files)")
+    parser.add_argument("--crf", type=int, default=None, help="Constant Rate Factor (default: 19 for h264 Tier A, 20 for h265; lower=higher quality)")
+    parser.add_argument("--x264-preset", choices=list(VALID_X264_PRESETS), default=None, help="Software encoder speed/compression preset (default: medium for h264, fast for h265)")
+    parser.add_argument("--jpeg-quality", type=int, default=DEFAULT_JPEG_QUALITY, help="Remotion intermediate JPEG frame capture quality 70-100 (default: 95)")
     parser.add_argument("--hardware-encoding", action="store_true", help="Opt-in to VideoToolbox hardware encoding instead of default compact libx264 CRF")
     parser.add_argument("--concurrency", type=str, default=None, help="Per-chapter Remotion render concurrency (default: empirically optimal 6 tabs/browser on 12+ cores)")
     parser.add_argument("--parallel-chapters", type=int, default=None, help="Number of chapters to render in parallel (default: auto 2-3 workers on 12-18+ core CPUs)")
@@ -629,6 +623,10 @@ def main(argv: list[str] | None = None):
     total_ch = len(chapters)
     comp_id = "Studio16x9"
     chap_mp4s = []
+    enc = resolve_encode_profile(
+        codec=args.codec, crf=args.crf, x264_preset=args.x264_preset,
+        jpeg_quality=args.jpeg_quality, hardware_encoding=args.hardware_encoding,
+    )
 
     try:
         job_pub_dir.mkdir(parents=True, exist_ok=True)
@@ -692,12 +690,17 @@ def main(argv: list[str] | None = None):
                 audio_filename=Path(ch["audioAbsPath"]).name,
                 runtime_src_hash=runtime_src_hash,
                 render_scale=render_scale,
-                hardware_encoding=args.hardware_encoding,
-                crf=args.crf,
-                x264_preset=args.x264_preset,
+                hardware_encoding=enc["hardware_encoding"],
+                crf=enc["crf"],
+                x264_preset=enc["preset"],
                 muted=render_muted,
+                codec=enc["codec"],
+                jpeg_quality=enc["jpeg_quality"],
+                color_space=enc["color_space"],
             )
             spec_tag = "16x9" if (render_scale == 1 and fps == 30) else f"{resolution}_{fps}fps"
+            if enc["codec"] == "h265":
+                spec_tag = f"{spec_tag}_h265"
             chap_mp4 = cache_dir / f"render_{slug}_{spec_tag}_ch{c_num:02d}_{render_key}.mp4"
             props_file = cache_dir / f"props_{slug}_{spec_tag}_ch{c_num:02d}.json"
             props_file.write_text(props_json, encoding="utf-8")
@@ -717,8 +720,9 @@ def main(argv: list[str] | None = None):
                     job=job_entry, payload=payload, per_scene_mtimes=per_scene_mtimes, avatar_mtime=avatar_mtime,
                     stable_job_rel=stable_job_rel, job_rel=job_rel, runtime_src_hash=runtime_src_hash,
                     cache_dir=cache_dir, slug=slug, fps=fps, render_scale=render_scale,
-                    hardware_encoding=args.hardware_encoding, crf=args.crf, x264_preset=args.x264_preset,
-                    muted=render_muted, force_render=args.force_render,
+                    hardware_encoding=enc["hardware_encoding"], crf=enc["crf"], x264_preset=enc["preset"],
+                    muted=render_muted, force_render=args.force_render, codec=enc["codec"],
+                    jpeg_quality=enc["jpeg_quality"], color_space=enc["color_space"],
                 )
                 job_entry["scene_segments"] = scene_segs
                 if scene_segs:
@@ -757,7 +761,7 @@ def main(argv: list[str] | None = None):
         def _task_label(task: dict) -> str:
             return format_render_task_label(
                 task, total_ch, fps, render_scale, parallel_workers, effective_concurrency,
-                browser_label, gl_renderer, args.hardware_encoding, args.x264_preset,
+                browser_label, gl_renderer, enc["hardware_encoding"], enc["preset"], codec=enc["codec"],
             )
 
         use_batch_renderer = bool(
@@ -769,7 +773,8 @@ def main(argv: list[str] | None = None):
         if use_batch_renderer:
             print(
                 f"[BatchRender] {len(render_tasks)} task(s) -> {min(parallel_workers, len(render_tasks))} persistent "
-                f"{browser_label} worker(s) (gl={gl_renderer or 'default'}, c={effective_concurrency})",
+                f"{browser_label} worker(s) ({enc['codec'].upper()} crf={enc['crf']} preset={enc['preset']} "
+                f"jq={enc['jpeg_quality']} {enc['color_space']}, gl={gl_renderer or 'default'}, c={effective_concurrency})",
                 flush=True,
             )
             execute_batch_render_tasks(
@@ -778,8 +783,9 @@ def main(argv: list[str] | None = None):
                 batch_script=BATCH_RENDER_SCRIPT, runtime_dir=RUNTIME_DIR, serve_url=render_entry,
                 comp_id=comp_id, browser_executable=browser_exec, browser_label=browser_label,
                 gl_renderer=gl_renderer, render_scale=render_scale, concurrency=effective_concurrency,
-                crf=args.crf, x264_preset=args.x264_preset, hardware_encoding=args.hardware_encoding,
+                crf=enc["crf"], x264_preset=enc["preset"], hardware_encoding=enc["hardware_encoding"],
                 muted=render_muted, verbose_render=args.verbose_render, task_label_fn=_task_label,
+                codec=enc["codec"], jpeg_quality=enc["jpeg_quality"], color_space=enc["color_space"],
             )
         elif jobs_to_render:
             def _render_single_task(task: dict, out_p: Path) -> None:
@@ -787,52 +793,41 @@ def main(argv: list[str] | None = None):
                 render_cmd = build_remotion_render_cmd(
                     remotion_bin=REMOTION_BIN, comp_id=comp_id, chap_mp4=out_p, export_pub_root=export_pub_root,
                     props_file=task["job"]["props_file"], chrome_path=browser_exec or "", render_scale=render_scale,
-                    crf=args.crf, hardware_encoding=args.hardware_encoding, concurrency=effective_concurrency,
+                    crf=enc["crf"], hardware_encoding=enc["hardware_encoding"], concurrency=effective_concurrency,
                     verbose_render=args.verbose_render, entry_point=render_entry,
-                    use_prebuilt_bundle=use_prebuilt_bundle, x264_preset=args.x264_preset,
+                    use_prebuilt_bundle=use_prebuilt_bundle, x264_preset=enc["preset"],
                     muted=render_muted, frame_range=task["frame_range"], gl_renderer=gl_renderer,
+                    codec=enc["codec"], jpeg_quality=enc["jpeg_quality"],
                 )
                 subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
 
             execute_render_tasks(
                 jobs_to_render=jobs_to_render, render_tasks=render_tasks, parallel_workers=parallel_workers,
-                slug=slug, cache_dir=cache_dir, ffmpeg_bin=FFMPEG, run_task_fn=_render_single_task,
+                slug=slug, cache_dir=cache_dir, ffmpeg_bin=FFMPEG, run_task_fn=_render_single_task, codec=enc["codec"],
             )
 
         chap_mp4s = [job["chap_mp4"] for job in chapter_jobs]
-
-        if render_scale == 2:
-            out_suffix = "4k60" if fps == 60 else f"4k_{fps}fps"
-        elif fps != 30:
-            out_suffix = f"16x9_{fps}fps"
-        else:
-            out_suffix = "16x9"
+        out_suffix = resolve_master_output_suffix(render_scale, fps, codec=enc["codec"])
         final_mp4 = out_dir / f"{slug}_{out_suffix}.mp4"
         master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
         master_wav_all = cache_dir / f"master_{slug}_full.wav"
         sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
+        mux_tag_args = ["-tag:v", "hvc1"] if enc["codec"] == "h265" else []
         if len(chap_mp4s) == 1:
-            subprocess.run([
-                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(chap_mp4s[0]),
-                "-i", str(master_wav_all),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-movflags", "+faststart", str(final_mp4)
-            ], check=True)
+            mux_in = ["-i", str(chap_mp4s[0])]
         else:
-            # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated H.264 video
+            # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated video
             # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
             concat_txt = cache_dir / f"concat_{slug}_{out_suffix}.txt"
             concat_txt.write_text("\n".join(f"file '{_ffmpeg_concat_escape(p)}'" for p in chap_mp4s) + "\n", encoding="utf-8")
-            subprocess.run([
-                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-                "-i", str(master_wav_all),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-movflags", "+faststart", str(final_mp4)
-            ], check=True)
+            mux_in = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
+        subprocess.run([
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            *mux_in, "-i", str(master_wav_all),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", *mux_tag_args, "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", str(final_mp4)
+        ], check=True)
 
         total_dur_sec = float(chapters[0]["globalTotalDurationSec"])
         bgm_summary = format_active_bgm_summary(proj.get("bgm"), proj_dir=proj_dir, total_chapters=len(chapters) or None)
