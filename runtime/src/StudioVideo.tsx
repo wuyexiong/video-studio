@@ -33,47 +33,10 @@ import {
   type Tone,
 } from './core/types';
 import {
-  PrimitiveAcronymTokenSlot,
-  PrimitiveAnnotatedUiTour,
-  PrimitiveArcGaugeAudit,
-  PrimitiveAutonomousBotUiTester,
-  PrimitiveBeforeAfterTransformer,
-  PrimitiveBinaryDecisionTree,
-  PrimitiveChapterCard,
-  PrimitiveConvergentHubBus,
-  PrimitiveDeepModuleBox,
-  PrimitiveDefenseBoundaryFlow,
-  PrimitiveDotMatrixStat,
-  PrimitiveDualTrackPipelineRace,
-  PrimitiveEnvIsolationCompare,
-  PrimitiveEvidenceClip,
-  PrimitiveFlow3Node,
-  PrimitiveFocusHudDemo,
-  PrimitiveGitBranchMergeGraph,
-  PrimitiveIdleWasteVsEventWake,
-  PrimitiveLiveWebShowcase,
-  PrimitiveMatrixCompare,
-  PrimitiveMetaphorCanvas,
-  PrimitiveMultiPerspectiveRing,
-  PrimitiveOrgTreeRadiate,
-  PrimitivePersonaQuote,
-  PrimitivePipelineTimelineFlow,
-  PrimitivePrChecksGateCard,
-  PrimitiveRankedBars,
-  PrimitiveRegressionLoopStage,
-  PrimitiveRowPermissionTable,
-  PrimitiveSkillEditorSpotlight,
-  PrimitiveSlotValidationAndStopwatch,
-  PrimitiveSplitTreeChatDispatch,
-  PrimitiveSpotlightWindowTour,
-  PrimitiveStackSliceBuilder,
-  PrimitiveSurfaceVsBackgroundIceberg,
-  PrimitiveSwissCheeseDefenseLayers,
-  PrimitiveSynergyPuzzlePair,
-  PrimitiveTerminalCodeLive,
-  PrimitiveTrafficGateBox,
-  PrimitiveVignetteMetaphorStage,
-} from './primitives';
+  PRIMITIVE_REGISTRY,
+  SELF_HEADER_AWARE_PRIMITIVES,
+  resolvePrimitiveComponent,
+} from './primitives/registry';
 import { SPRING_SILKY, TOKENS, settle } from './theme/tokens';
 
 export type {
@@ -87,88 +50,7 @@ export type {
   Tone,
 };
 
-export const PRIMITIVE_REGISTRY: Record<PrimitiveType, React.FC<{ scene: StudioScene }>> = {
-  chapter_card: PrimitiveChapterCard,
-  persona_quote: PrimitivePersonaQuote,
-  dot_matrix_stat: PrimitiveDotMatrixStat,
-  flow_3node: PrimitiveFlow3Node,
-  matrix_compare: PrimitiveMatrixCompare,
-  focus_hud_demo: PrimitiveFocusHudDemo,
-  live_web_showcase: PrimitiveLiveWebShowcase,
-  terminal_code_live: PrimitiveTerminalCodeLive,
-  ranked_bars: PrimitiveRankedBars,
-  evidence_clip: PrimitiveEvidenceClip,
-  skill_editor_spotlight: PrimitiveSkillEditorSpotlight,
-  stack_slice_builder: PrimitiveStackSliceBuilder,
-  traffic_gate_box: PrimitiveTrafficGateBox,
-  deep_module_box: PrimitiveDeepModuleBox,
-  split_tree_chat_dispatch: PrimitiveSplitTreeChatDispatch,
-  annotated_ui_tour: PrimitiveAnnotatedUiTour,
-  org_tree_radiate: PrimitiveOrgTreeRadiate,
-  pipeline_timeline_flow: PrimitivePipelineTimelineFlow,
-  defense_boundary_flow: PrimitiveDefenseBoundaryFlow,
-  row_permission_table: PrimitiveRowPermissionTable,
-  acronym_token_slot: PrimitiveAcronymTokenSlot,
-  metaphor_canvas: PrimitiveMetaphorCanvas,
-  before_after_transformer: PrimitiveBeforeAfterTransformer,
-  synergy_puzzle_pair: PrimitiveSynergyPuzzlePair,
-  multi_perspective_ring: PrimitiveMultiPerspectiveRing,
-  convergent_hub_bus: PrimitiveConvergentHubBus,
-  arc_gauge_audit: PrimitiveArcGaugeAudit,
-  idle_waste_vs_event_wake: PrimitiveIdleWasteVsEventWake,
-  binary_decision_tree: PrimitiveBinaryDecisionTree,
-  spotlight_window_tour: PrimitiveSpotlightWindowTour,
-  vignette_metaphor_stage: PrimitiveVignetteMetaphorStage,
-  surface_vs_background_iceberg: PrimitiveSurfaceVsBackgroundIceberg,
-  git_branch_merge_graph: PrimitiveGitBranchMergeGraph,
-  pr_checks_gate_card: PrimitivePrChecksGateCard,
-  slot_validation_and_stopwatch: PrimitiveSlotValidationAndStopwatch,
-  autonomous_bot_ui_tester: PrimitiveAutonomousBotUiTester,
-  env_isolation_compare: PrimitiveEnvIsolationCompare,
-  swiss_cheese_defense_layers: PrimitiveSwissCheeseDefenseLayers,
-  regression_loop_stage: PrimitiveRegressionLoopStage,
-  dual_track_pipeline_race: PrimitiveDualTrackPipelineRace,
-};
-
-const SELF_HEADER_AWARE_PRIMITIVES = new Set<PrimitiveType>([
-  'focus_hud_demo',
-  'skill_editor_spotlight',
-  'stack_slice_builder',
-  'traffic_gate_box',
-  'deep_module_box',
-  'split_tree_chat_dispatch',
-  'annotated_ui_tour',
-  'org_tree_radiate',
-  'pipeline_timeline_flow',
-  'defense_boundary_flow',
-  'row_permission_table',
-  'acronym_token_slot',
-  'metaphor_canvas',
-  'vignette_metaphor_stage',
-  'git_branch_merge_graph',
-  'pr_checks_gate_card',
-  'dual_track_pipeline_race',
-]);
-
-export function resolvePrimitiveComponent(scene: StudioScene): React.FC<{ scene: StudioScene }> {
-  const mode = scene.data?.mode;
-  if (scene.primitive === 'traffic_gate_box' && (mode === 'github_pr_checks' || mode === 'checks_gate')) {
-    return PrimitivePrChecksGateCard;
-  }
-  if (
-    (scene.primitive === 'pipeline_timeline_flow' || scene.primitive === 'idle_waste_vs_event_wake') &&
-    mode === 'dual_track_race'
-  ) {
-    return PrimitiveDualTrackPipelineRace;
-  }
-  if (
-    (scene.primitive === 'metaphor_canvas' || scene.primitive === 'before_after_transformer') &&
-    mode === 'regression_loop'
-  ) {
-    return PrimitiveRegressionLoopStage;
-  }
-  return PRIMITIVE_REGISTRY[scene.primitive] || PrimitiveChapterCard;
-}
+export { PRIMITIVE_REGISTRY, resolvePrimitiveComponent };
 
 export { hasDistinctPhoneticTts };
 

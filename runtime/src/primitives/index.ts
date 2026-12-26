@@ -5,3 +5,4 @@ export { PrimitiveFocusHudDemo, PrimitiveLiveWebShowcase, PrimitiveTerminalCodeL
 export { PrimitiveSurfaceVsBackgroundIceberg, PrimitiveGitBranchMergeGraph, PrimitivePrChecksGateCard, PrimitiveRegressionLoopStage, PrimitiveDualTrackPipelineRace } from './cicdPipelines';
 export { PrimitiveSlotValidationAndStopwatch, PrimitiveAutonomousBotUiTester, PrimitiveEnvIsolationCompare, PrimitiveSwissCheeseDefenseLayers } from './testingAndSafety';
 export { FocusHudBlurHandoffMode, SkillEditorLintCleanupMode, SynergyPuzzleExtendedModes, ArcGaugeThresholdTripwireMode } from './extendedModes';
+export { PRIMITIVE_SPECS, PRIMITIVE_REGISTRY, SELF_HEADER_AWARE_PRIMITIVES, resolvePrimitiveComponent, type PrimitiveComponent, type PrimitiveRegistration } from './registry';

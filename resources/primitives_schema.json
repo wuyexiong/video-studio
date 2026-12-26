@@ -1,0 +1,747 @@
+{
+  "_generatedFrom": "runtime/src/core/schemas.ts",
+  "validTones": [
+    "amber",
+    "coral",
+    "emerald",
+    "neutral"
+  ],
+  "universalHeaderKeys": [
+    "activeStepIndex",
+    "activeSubStepIndex",
+    "clauseFocus",
+    "stepper",
+    "stepperBracket",
+    "stepperBrackets",
+    "stepperStyle",
+    "subStepper",
+    "topAccentTone",
+    "topAccentWord",
+    "topPill",
+    "topPillTag",
+    "topTitle"
+  ],
+  "numericKeys": [
+    "activeStepIndex",
+    "activeSubStepIndex",
+    "cols",
+    "countdownSec",
+    "failStartIndex",
+    "finalPct",
+    "gaugePct",
+    "highlightDots",
+    "highlightFolderIndex",
+    "initialPct",
+    "leftPct",
+    "rightPct",
+    "scanDurationSec",
+    "scorePct",
+    "thresholdPct",
+    "totalDots",
+    "underlineWidthPct",
+    "zoomScale"
+  ],
+  "listKeys": [
+    "afterItems",
+    "appRows",
+    "backdropCards",
+    "badges",
+    "bars",
+    "beforeItems",
+    "blurZones",
+    "candidates",
+    "checklist",
+    "checks",
+    "codeLines",
+    "columns",
+    "criteria",
+    "excerpts",
+    "focusSequence",
+    "folders",
+    "fragmentExts",
+    "gateChecks",
+    "hiddenChecklist",
+    "hiddenRightFlow",
+    "items",
+    "layers",
+    "leafNodes",
+    "leftItems",
+    "letters",
+    "lines",
+    "listedItems",
+    "messages",
+    "metaPills",
+    "mismatchJoints",
+    "nodes",
+    "operands",
+    "outputArtifacts",
+    "pieces",
+    "pills",
+    "rawLines",
+    "rightItems",
+    "rooms",
+    "rules",
+    "scanItems",
+    "scriptSteps",
+    "slots",
+    "specItems",
+    "spokes",
+    "stepper",
+    "stepperBrackets",
+    "steps",
+    "subStepper",
+    "surfaceSteps",
+    "syncPills",
+    "tokens",
+    "topNodes",
+    "treeItems",
+    "verificationPills",
+    "zones"
+  ],
+  "primitives": {
+    "acronym_token_slot": {
+      "specificKeys": [
+        "candidates",
+        "letters",
+        "mode",
+        "paramTitle",
+        "tokens"
+      ],
+      "modes": [
+        "acronym_cards",
+        "token_slot"
+      ]
+    },
+    "annotated_ui_tour": {
+      "specificKeys": [
+        "countdownSec",
+        "zones"
+      ],
+      "modes": []
+    },
+    "arc_gauge_audit": {
+      "specificKeys": [
+        "criteria",
+        "criteriaIcon",
+        "criteriaTitle",
+        "failBadge",
+        "finalPct",
+        "gaugeIcon",
+        "gaugeLabel",
+        "gaugePct",
+        "gaugeValue",
+        "initialPct",
+        "leftIcon",
+        "leftPct",
+        "leftTag",
+        "leftTitle",
+        "leftValueText",
+        "metricLabel",
+        "mode",
+        "passBadge",
+        "rightIcon",
+        "rightPct",
+        "rightTag",
+        "rightTitle",
+        "rightValueText",
+        "scanItems",
+        "scanTitle",
+        "scorePct",
+        "thresholdLabel",
+        "thresholdPct",
+        "tripClause"
+      ],
+      "modes": [
+        "dual_compare",
+        "speed_scan",
+        "threshold_tripwire"
+      ]
+    },
+    "autonomous_bot_ui_tester": {
+      "specificKeys": [
+        "appRows",
+        "appTitle",
+        "approvalStamp",
+        "cursorIcon",
+        "cursorLabel",
+        "primaryButtonLabel",
+        "showRecIndicator",
+        "specItems",
+        "specTitle",
+        "summaryRow",
+        "verificationPills"
+      ],
+      "modes": []
+    },
+    "before_after_transformer": {
+      "specificKeys": [
+        "afterItems",
+        "afterLabel",
+        "afterMetric",
+        "afterText",
+        "beforeItems",
+        "beforeLabel",
+        "beforeMetric",
+        "beforeText",
+        "compressClause",
+        "mode",
+        "negativeLabel",
+        "outcomeTitle",
+        "positiveLabel",
+        "subjectBadge",
+        "transformClause"
+      ],
+      "modes": [
+        "default",
+        "regression_loop"
+      ]
+    },
+    "binary_decision_tree": {
+      "specificKeys": [
+        "footerWarning",
+        "leftBranchLabel",
+        "leftDetail",
+        "leftTitle",
+        "question",
+        "rightBranchLabel",
+        "rightClause",
+        "rightDetail",
+        "rightTitle"
+      ],
+      "modes": []
+    },
+    "chapter_card": {
+      "specificKeys": [
+        "eyebrow",
+        "headline",
+        "heroUnderlineMode",
+        "mode",
+        "pills",
+        "subheadline",
+        "tone",
+        "underlineWidthPct"
+      ],
+      "modes": [
+        "default",
+        "flash_stamp"
+      ]
+    },
+    "convergent_hub_bus": {
+      "specificKeys": [
+        "baseSub",
+        "baseTitle",
+        "convergeClause",
+        "syncPills",
+        "topNodes"
+      ],
+      "modes": []
+    },
+    "deep_module_box": {
+      "specificKeys": [
+        "bottomCaption",
+        "callerLabel",
+        "doorFunction",
+        "gateClause",
+        "innerClause",
+        "rooms"
+      ],
+      "modes": []
+    },
+    "defense_boundary_flow": {
+      "specificKeys": [
+        "arch1Desc",
+        "arch1En",
+        "arch1Footer",
+        "arch1Title",
+        "arch2Desc",
+        "arch2En",
+        "arch2Footer",
+        "arch2Title",
+        "boundaryLabel",
+        "leftCardDetail",
+        "leftCardTitle",
+        "leftFooter",
+        "leftItems",
+        "leftZoneTitle",
+        "mode",
+        "rightClause",
+        "rightFooter",
+        "rightItems",
+        "rightZoneTitle"
+      ],
+      "modes": [
+        "trust_boundary",
+        "two_arches"
+      ]
+    },
+    "dot_matrix_stat": {
+      "specificKeys": [
+        "badges",
+        "cols",
+        "gridCaption",
+        "highlightDots",
+        "metricLabel",
+        "metricValue",
+        "rows",
+        "tone",
+        "totalDots"
+      ],
+      "modes": []
+    },
+    "dual_track_pipeline_race": {
+      "specificKeys": [
+        "autoClause",
+        "bottomTrack",
+        "topTrack"
+      ],
+      "modes": []
+    },
+    "env_isolation_compare": {
+      "specificKeys": [
+        "cleanAccuracyBadge",
+        "cleanClause",
+        "cleanVmTitle",
+        "crashClause",
+        "listedItems",
+        "localCacheHint",
+        "localHostLabel",
+        "manifestTitle",
+        "missingItem",
+        "missingManifestNote",
+        "prodCrashLabel",
+        "prodTitle",
+        "requirementLabel"
+      ],
+      "modes": []
+    },
+    "evidence_clip": {
+      "specificKeys": [
+        "docMeta",
+        "docTitle",
+        "docType",
+        "excerpts"
+      ],
+      "modes": []
+    },
+    "flow_3node": {
+      "specificKeys": [
+        "nodes"
+      ],
+      "modes": []
+    },
+    "focus_hud_demo": {
+      "specificKeys": [
+        "agentPrompt",
+        "agentReply",
+        "agentSubTree",
+        "agentWindowTitle",
+        "backdropCards",
+        "clickedLabel",
+        "connectorLabel",
+        "handoffClause",
+        "hudBadge",
+        "hudEyebrow",
+        "hudSubtext",
+        "hudTitle",
+        "metaPills",
+        "mode",
+        "monoPrompt",
+        "primaryAction",
+        "promptText",
+        "rawLines",
+        "rawTitle",
+        "replyClause",
+        "secondaryAction",
+        "skipBadgeLabel"
+      ],
+      "modes": [
+        "blur_handoff",
+        "blur_strikethrough",
+        "default"
+      ]
+    },
+    "git_branch_merge_graph": {
+      "specificKeys": [
+        "actorLabel",
+        "branchLabel",
+        "fenceClause",
+        "gateChecks",
+        "gateLabel",
+        "mergeClause",
+        "mergedStatusLabel",
+        "openStatusLabel",
+        "prClause",
+        "prNumber",
+        "prTitle",
+        "showTrunkLock",
+        "taskCardTitle",
+        "taskIcon",
+        "trunkLabel"
+      ],
+      "modes": []
+    },
+    "idle_waste_vs_event_wake": {
+      "specificKeys": [
+        "autoClause",
+        "bottomTrack",
+        "mode",
+        "sleepLabel",
+        "topTrack",
+        "triggerLabel",
+        "wakeClause",
+        "wakeLabel",
+        "wasteInterval",
+        "wasteTitle"
+      ],
+      "modes": [
+        "default",
+        "dual_track_race"
+      ]
+    },
+    "live_web_showcase": {
+      "specificKeys": [
+        "callout",
+        "footnote",
+        "fullBleed",
+        "mode",
+        "objectFit",
+        "placeholderLabel",
+        "videoFile"
+      ],
+      "modes": [
+        "default",
+        "framed",
+        "full_bleed"
+      ]
+    },
+    "matrix_compare": {
+      "specificKeys": [
+        "columns",
+        "itemFocus"
+      ],
+      "modes": []
+    },
+    "metaphor_canvas": {
+      "specificKeys": [
+        "caption",
+        "cols",
+        "mode",
+        "negativeLabel",
+        "positiveLabel",
+        "rows"
+      ],
+      "modes": [
+        "default",
+        "regression_loop"
+      ]
+    },
+    "multi_perspective_ring": {
+      "specificKeys": [
+        "messages",
+        "nodes"
+      ],
+      "modes": []
+    },
+    "org_tree_radiate": {
+      "specificKeys": [
+        "centerTitle",
+        "leafNodes",
+        "spokes",
+        "tone"
+      ],
+      "modes": []
+    },
+    "persona_quote": {
+      "specificKeys": [
+        "avatarFile",
+        "avatarMonogram",
+        "badges",
+        "name",
+        "quote",
+        "role",
+        "source"
+      ],
+      "modes": []
+    },
+    "pipeline_timeline_flow": {
+      "specificKeys": [
+        "autoClause",
+        "bottomTrack",
+        "failBanner",
+        "failClause",
+        "failStartIndex",
+        "mode",
+        "steps",
+        "topTrack"
+      ],
+      "modes": [
+        "default",
+        "dual_track_race"
+      ]
+    },
+    "pr_checks_gate_card": {
+      "specificKeys": [
+        "actionButtonLabel",
+        "cardIdTag",
+        "cardTitle",
+        "checks",
+        "clickClause",
+        "clickedButtonLabel",
+        "failedHeading",
+        "passClause",
+        "passedHeading",
+        "pendingHeading",
+        "routeLabel",
+        "statusBadge"
+      ],
+      "modes": []
+    },
+    "ranked_bars": {
+      "specificKeys": [
+        "bars",
+        "heading",
+        "heroStat"
+      ],
+      "modes": []
+    },
+    "regression_loop_stage": {
+      "specificKeys": [
+        "negativeLabel",
+        "positiveLabel"
+      ],
+      "modes": []
+    },
+    "row_permission_table": {
+      "specificKeys": [
+        "col1Header",
+        "col2Header",
+        "col3Header",
+        "rows"
+      ],
+      "modes": []
+    },
+    "skill_editor_spotlight": {
+      "specificKeys": [
+        "cleanClause",
+        "codeLines",
+        "filePath",
+        "highlightLastRule",
+        "items",
+        "mode",
+        "rejectStamp",
+        "rightBadge",
+        "ruleFile",
+        "rules",
+        "sidePreview",
+        "stampClause",
+        "statusLeft",
+        "statusRight"
+      ],
+      "modes": [
+        "default",
+        "lint_cleanup"
+      ]
+    },
+    "slot_validation_and_stopwatch": {
+      "specificKeys": [
+        "codeLines",
+        "commandText",
+        "corruptedOutput",
+        "errorBadge",
+        "errorOutput",
+        "fileName",
+        "formulaTitle",
+        "mode",
+        "operands",
+        "scanDurationSec",
+        "skipRuntimeLabel",
+        "slots",
+        "typeBadge"
+      ],
+      "modes": [
+        "formula_nan",
+        "slot_check",
+        "static_stopwatch"
+      ]
+    },
+    "split_tree_chat_dispatch": {
+      "specificKeys": [
+        "chatPrompt",
+        "dispatchBadge",
+        "dispatchText",
+        "folders",
+        "fromBot",
+        "highlightFolderIndex",
+        "rootLabel",
+        "shiftClause",
+        "sourceIcon",
+        "sourceNode",
+        "targetIcon",
+        "targetNode",
+        "toBot",
+        "typeClause",
+        "workspaceName"
+      ],
+      "modes": []
+    },
+    "spotlight_window_tour": {
+      "specificKeys": [
+        "blurZones",
+        "callout",
+        "calloutClause",
+        "focusBox",
+        "focusClause",
+        "focusSequence",
+        "focusTag",
+        "footnote",
+        "fullBleed",
+        "heroText",
+        "imageFile",
+        "leftLabel",
+        "leftTag",
+        "leftTone",
+        "mode",
+        "objectFit",
+        "pills",
+        "rightLabel",
+        "rightTag",
+        "rightTone",
+        "secondaryImageFile",
+        "showFocusBox",
+        "subText",
+        "treeItems",
+        "videoFile",
+        "vsLabel",
+        "windowTitle",
+        "zoomScale"
+      ],
+      "modes": [
+        "default",
+        "dual_phone_compare",
+        "framed",
+        "full_bleed_evidence"
+      ]
+    },
+    "stack_slice_builder": {
+      "specificKeys": [
+        "columns"
+      ],
+      "modes": []
+    },
+    "surface_vs_background_iceberg": {
+      "specificKeys": [
+        "backgroundLabel",
+        "groupClause",
+        "hiddenChecklist",
+        "hiddenRightFlow",
+        "leftCaption",
+        "revealClause",
+        "rightCaption",
+        "surfaceHeading",
+        "surfaceSteps",
+        "systemBadge"
+      ],
+      "modes": []
+    },
+    "swiss_cheese_defense_layers": {
+      "specificKeys": [
+        "blockedLabel",
+        "contextPill",
+        "imageFile",
+        "layers",
+        "leakedLabel",
+        "mode",
+        "scriptLabel",
+        "scriptSteps"
+      ],
+      "modes": [
+        "script_vs_chaos",
+        "swiss_cheese"
+      ]
+    },
+    "synergy_puzzle_pair": {
+      "specificKeys": [
+        "bundlerLabel",
+        "finalPackageLabel",
+        "fragmentExts",
+        "leftPill",
+        "leftSub",
+        "leftTag",
+        "leftTitle",
+        "mismatchJoints",
+        "mode",
+        "outputArtifacts",
+        "pieces",
+        "rightPill",
+        "rightSub",
+        "rightTag",
+        "rightTitle",
+        "snapClause"
+      ],
+      "modes": [
+        "bundler_funnel",
+        "default",
+        "n_piece_mismatch"
+      ]
+    },
+    "terminal_code_live": {
+      "specificKeys": [
+        "badge",
+        "lines",
+        "windowTitle"
+      ],
+      "modes": []
+    },
+    "traffic_gate_box": {
+      "specificKeys": [
+        "actionButtonLabel",
+        "bottomCaption",
+        "callerLabel",
+        "cardIdTag",
+        "cardTitle",
+        "checks",
+        "clickClause",
+        "clickedButtonLabel",
+        "doorFunction",
+        "failedHeading",
+        "gateClause",
+        "greenClause",
+        "greenSub",
+        "greenTitle",
+        "innerClause",
+        "lockNote",
+        "lockTitle",
+        "mode",
+        "passClause",
+        "passedHeading",
+        "pendingHeading",
+        "redClause",
+        "redSub",
+        "redTitle",
+        "rooms",
+        "routeLabel",
+        "ruleLeft",
+        "ruleRight",
+        "statusBadge"
+      ],
+      "modes": [
+        "checks_gate",
+        "deep_module",
+        "default",
+        "github_pr_checks"
+      ]
+    },
+    "vignette_metaphor_stage": {
+      "specificKeys": [
+        "checklist",
+        "imageFile",
+        "leftCallout",
+        "leftLabel",
+        "leftSub",
+        "rightCallout",
+        "rightLabel"
+      ],
+      "modes": []
+    }
+  }
+}

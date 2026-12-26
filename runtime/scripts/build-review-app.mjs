@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { syncPrimitivesSchema } from './export-primitives-schema.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.resolve(__dirname, '..');
@@ -47,6 +48,7 @@ function computeHash() {
   return h.digest('hex').slice(0, 16);
 }
 
+syncPrimitivesSchema({ quiet: true });
 const force = process.argv.includes('--force');
 const expectedHash = computeHash();
 

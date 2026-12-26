@@ -523,6 +523,29 @@ class TestContractsCacheAndGuards(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_low_token_codemap_schema_sync_and_contract_guard(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        # 1. check_contracts.py --ci verifies CODE_MAP.md freshness, Zod->JSON schema sync, line budgets & UI guardrails
+        guard = subprocess.run(
+            [sys.executable, str(repo_root / "scripts/check_contracts.py"), "--ci"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(guard.returncode, 0, f"check_contracts.py --ci failed:\n{guard.stdout}\n{guard.stderr}")
+        self.assertIn("OK ·", guard.stdout)
+
+        # 2. Targeted quiet frontend suite returns 1-line OK summary
+        nle_quiet = subprocess.run(
+            ["node", str(repo_root / "runtime/scripts/run-tests.mjs"), "--suite=nle", "--quiet"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(nle_quiet.returncode, 0, nle_quiet.stderr)
+        self.assertEqual(len(nle_quiet.stdout.strip().splitlines()), 1)
+        self.assertTrue(nle_quiet.stdout.strip().startswith("OK ·"))
+
 
 if __name__ == "__main__":
     unittest.main()

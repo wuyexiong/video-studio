@@ -42,7 +42,7 @@ vstudio = "vstudio.exporter:main"
 
 [tool.setuptools]
 package-dir = { "" = "scripts" }
-packages = ["vstudio"]
+packages = ["vstudio", "vstudio.api"]
 py-modules = ["build_video"]
 
 [tool.pytest.ini_options]

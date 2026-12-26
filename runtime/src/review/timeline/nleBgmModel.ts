@@ -4,7 +4,7 @@ import type {
   NleChapterMarker,
   NleSelectionRef,
   NleVideoClip,
-} from './nleModel';
+} from './nleTypes';
 
 type RegisterAssetFn = (
   key: string,
