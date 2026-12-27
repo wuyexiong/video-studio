@@ -43,7 +43,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
   const [bgmTracks, setBgmTracks] = useState<BgmTrackItem[]>([]);
   const [customBgmFile, setCustomBgmFile] = useState<string>('');
   const [projBgmEnabled, setProjBgmEnabled] = useState<boolean | null>(null);
-  const [codec, setCodec] = useState<VideoCodec>('h264');
+  const [codec, setCodec] = useState<VideoCodec>('h265');
   const [crfOpt, setCrfOpt] = useState<'auto' | 17 | 21 | 23>('auto');
   const [x264Preset, setX264Preset] = useState<EncoderPreset>('auto');
   const [noQaSheet, setNoQaSheet] = useState(false);
@@ -334,21 +334,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                       <span style={{ color: '#CCCCCC' }}>视频编码 (Codec)</span>
                       <div className="vs-edition-pills">
-                        {(['h264', 'h265'] as const).map((val) => (
+                        {(['h265', 'h264'] as const).map((val) => (
                           <button
                             key={val}
                             type="button"
                             className={`vs-ed-pill ${codec === val ? 'active' : ''}`}
                             onClick={() => setCodec(val)}
                           >
-                            {val === 'h264' ? 'H.264 全平台 (默认)' : 'H.265 高压缩 (-40%体积)'}
+                            {val === 'h265' ? 'H.265 4K高压缩 (默认)' : 'H.264 兼容兜底'}
                           </button>
                         ))}
                       </div>
                     </div>
                     {codec === 'h265' && (
                       <div style={{ fontSize: 11, color: '#888888', lineHeight: 1.45 }}>
-                        输出 *_h265.mp4（hvc1 + no-sao + BT.709）；适合 YouTube / B站 / 本地归档，小红书与视频号上传请优先 H.264。
+                        输出 *_h265.mp4（NEON 加速 · hvc1 + no-sao + BT.709，体积省 ~30%）；若遇个别网页端上传异常可一键切回 H.264。
                       </div>
                     )}
                   </div>

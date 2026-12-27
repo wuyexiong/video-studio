@@ -18,7 +18,14 @@ from vstudio import encode_profile, exporter, project_discovery, render_planner,
 
 class TestEncodeProfileAndH265(unittest.TestCase):
     def test_tier_a_h264_and_h265_defaults_and_suffixes(self) -> None:
-        h264 = encode_profile.resolve_encode_profile()
+        default_prof = encode_profile.resolve_encode_profile()
+        self.assertEqual(default_prof["codec"], "h265")
+        self.assertEqual(default_prof["crf"], 20)
+        self.assertEqual(default_prof["preset"], "fast")
+        self.assertEqual(default_prof["jpeg_quality"], 95)
+        self.assertEqual(default_prof["color_space"], "bt709")
+
+        h264 = encode_profile.resolve_encode_profile(codec="h264")
         self.assertEqual(h264["codec"], "h264")
         self.assertEqual(h264["crf"], 19)
         self.assertEqual(h264["preset"], "medium")
@@ -43,14 +50,14 @@ class TestEncodeProfileAndH265(unittest.TestCase):
     def test_remotion_cli_builder_and_arg_parser_h264_vs_h265(self) -> None:
         parser = exporter.build_exporter_arg_parser()
         args_default = parser.parse_args(["--project", "p.json", "--out-dir", "out"])
-        self.assertEqual(args_default.codec, "h264")
+        self.assertEqual(args_default.codec, "h265")
         self.assertIsNone(args_default.crf)
         self.assertIsNone(args_default.x264_preset)
         self.assertEqual(args_default.jpeg_quality, 95)
 
-        args_h265 = parser.parse_args(["--project", "p.json", "--out-dir", "out", "--codec", "h265", "--crf", "18"])
-        self.assertEqual(args_h265.codec, "h265")
-        self.assertEqual(args_h265.crf, 18)
+        args_h264 = parser.parse_args(["--project", "p.json", "--out-dir", "out", "--codec", "h264", "--crf", "18"])
+        self.assertEqual(args_h264.codec, "h264")
+        self.assertEqual(args_h264.crf, 18)
 
         cmd_h264 = exporter.build_remotion_render_cmd(
             remotion_bin=Path("/bin/remotion"),
@@ -60,6 +67,7 @@ class TestEncodeProfileAndH265(unittest.TestCase):
             props_file=Path("/tmp/props.json"),
             chrome_path="",
             render_scale=2,
+            codec="h264",
         )
         self.assertIn("--codec=h264", cmd_h264)
         self.assertIn("--image-format=jpeg", cmd_h264)
@@ -75,7 +83,6 @@ class TestEncodeProfileAndH265(unittest.TestCase):
             props_file=Path("/tmp/props.json"),
             chrome_path="",
             render_scale=2,
-            codec="h265",
         )
         self.assertIn("--codec=h265", cmd_h265)
         self.assertIn("--jpeg-quality=95", cmd_h265)
@@ -101,21 +108,21 @@ class TestEncodeProfileAndH265(unittest.TestCase):
         out_dir = Path("/tmp/demo/video_output_zh")
 
         lbl_def, cmd_def, out_def = workspace_jobs.build_job_command("export-4k60", proj, out_dir, "demo_zh", {})
-        self.assertNotIn("H.265", lbl_def)
-        self.assertTrue(out_def.endswith("demo_zh_4k60.mp4"))
-        self.assertEqual(cmd_def[cmd_def.index("--codec") + 1], "h264")
-        self.assertEqual(cmd_def[cmd_def.index("--crf") + 1], "19")
-        self.assertEqual(cmd_def[cmd_def.index("--x264-preset") + 1], "medium")
+        self.assertIn("(H.265)", lbl_def)
+        self.assertTrue(out_def.endswith("demo_zh_4k60_h265.mp4"))
+        self.assertEqual(cmd_def[cmd_def.index("--codec") + 1], "h265")
+        self.assertEqual(cmd_def[cmd_def.index("--crf") + 1], "20")
+        self.assertEqual(cmd_def[cmd_def.index("--x264-preset") + 1], "fast")
 
-        lbl_265, cmd_265, out_265 = workspace_jobs.build_job_command(
-            "export-4k60", proj, out_dir, "demo_zh", {"codec": "h265", "jpegQuality": 96}
+        lbl_264, cmd_264, out_264 = workspace_jobs.build_job_command(
+            "export-4k60", proj, out_dir, "demo_zh", {"codec": "h264", "jpegQuality": 96}
         )
-        self.assertIn("(H.265)", lbl_265)
-        self.assertTrue(out_265.endswith("demo_zh_4k60_h265.mp4"))
-        self.assertEqual(cmd_265[cmd_265.index("--codec") + 1], "h265")
-        self.assertEqual(cmd_265[cmd_265.index("--crf") + 1], "20")
-        self.assertEqual(cmd_265[cmd_265.index("--x264-preset") + 1], "fast")
-        self.assertEqual(cmd_265[cmd_265.index("--jpeg-quality") + 1], "96")
+        self.assertNotIn("H.265", lbl_264)
+        self.assertTrue(out_264.endswith("demo_zh_4k60.mp4"))
+        self.assertEqual(cmd_264[cmd_264.index("--codec") + 1], "h264")
+        self.assertEqual(cmd_264[cmd_264.index("--crf") + 1], "19")
+        self.assertEqual(cmd_264[cmd_264.index("--x264-preset") + 1], "medium")
+        self.assertEqual(cmd_264[cmd_264.index("--jpeg-quality") + 1], "96")
 
     def test_batch_manifest_and_h265_concat_hvc1_tag(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -148,7 +148,8 @@ export function registerBrowserResolverTests(test) {
 
   test('Render FFmpeg override applies accurate BT.601->BT.709 conversion for H.264/H.265 and protects copy stitcher', () => {
     assert.equal(normalizeVideoCodec('hevc'), 'h265');
-    assert.equal(normalizeVideoCodec(undefined), 'h264');
+    assert.equal(normalizeVideoCodec('avc'), 'h264');
+    assert.equal(normalizeVideoCodec(undefined), 'h265');
     assert.equal(resolveEncoderPreset(null, 'h264'), 'medium');
     assert.equal(resolveEncoderPreset(null, 'h265'), 'fast');
 

@@ -560,7 +560,7 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
             "export-4k30", self.zh_file, self.zh_out, raw_zh["slug"], {"hardwareEncoding": True}
         )
         self.assertIn("4K30", lbl_4k30)
-        self.assertTrue(out_4k30.endswith("_4k_30fps.mp4"))
+        self.assertTrue(out_4k30.endswith("_4k_30fps_h265.mp4"))
         self.assertIn("--resolution", cmd_4k30)
         self.assertIn("4k", cmd_4k30)
         self.assertIn("30", cmd_4k30)
@@ -574,7 +574,7 @@ class TestDesktopSchemaAndProjectEditor(unittest.TestCase):
             {"avatar": "default", "subtitles": True, "crf": 15, "x264Preset": "faster", "noSceneCache": True},
         )
         self.assertIn("1080p60", lbl_en_override)
-        self.assertTrue(out_en_override.endswith("_16x9_60fps.mp4"))
+        self.assertTrue(out_en_override.endswith("_16x9_60fps_h265.mp4"))
         self.assertIn("--avatar", cmd_en_override)
         self.assertIn("default", cmd_en_override)
         self.assertIn("--subtitles", cmd_en_override)

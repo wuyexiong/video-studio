@@ -1,12 +1,13 @@
 """Single-source-of-truth video encoding profiles, validation, and cache-key signatures.
 
-Tier A default (H.264):
+Default master profile (`h265` · 4K60 preferred):
   - Intermediate frame capture: JPEG quality=95 (eliminates Remotion's default JPEG 80 text/edge ringing)
   - Accurate color conversion: BT.601 Full -> BT.709 TV + full BT.709 VUI tags (`yuv420p`)
-  - Codec & rate control: `libx264` CRF 19, preset `medium` (sharp & compact 4K60 master, 100% platform-safe)
+  - Codec & rate control: `libx265` CRF 20, preset `fast`, `no-sao=1` (preserves crisp UI typography),
+    `-tag:v hvc1` (Apple/web safe), accelerated ~1.9x via system SIMD/NEON FFmpeg shim (~30% smaller files)
 
-Optional high-compression mode (`--codec h265`):
-  - `libx265` CRF 20, preset `fast`, `no-sao=1` (preserves crisp UI typography), `-tag:v hvc1` (Apple/web safe)
+Compatibility fallback (`--codec h264` · Tier A):
+  - `libx264` CRF 19, preset `medium` (`avc1`, 100% platform-safe fallback)
   - Shares the same JPEG 95 + accurate BT.709 color pipeline
 """
 
@@ -15,10 +16,10 @@ from __future__ import annotations
 from typing import Any
 
 VALID_CODECS = ("h264", "h265")
-DEFAULT_CODEC = "h264"
+DEFAULT_CODEC = "h265"
 
 VALID_X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
-DEFAULT_X264_PRESET = "medium"
+DEFAULT_X264_PRESET = "fast"
 
 DEFAULT_CRF_BY_CODEC: dict[str, int] = {
     "h264": 19,

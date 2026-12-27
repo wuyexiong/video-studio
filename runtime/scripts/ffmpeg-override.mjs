@@ -25,9 +25,9 @@ import { createRequire } from 'node:module';
 const VALID_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
 
 export function normalizeVideoCodec(raw) {
-  const v = String(raw || 'h264').trim().toLowerCase();
-  if (v === 'h265' || v === 'hevc' || v === 'h.265' || v === 'x265') return 'h265';
-  return 'h264';
+  const v = String(raw || 'h265').trim().toLowerCase();
+  if (v === 'h264' || v === 'avc' || v === 'h.264' || v === 'x264') return 'h264';
+  return 'h265';
 }
 
 export function resolveEncoderPreset(raw, codec) {
@@ -275,7 +275,7 @@ export function computeX265Pools(parallelWorkers = 1, cpuCount = os.cpus().lengt
  * Create a Remotion `ffmpegOverride` callback for `renderMedia()`.
  */
 export function createRenderFfmpegOverride({
-  codec = 'h264',
+  codec = 'h265',
   preset = null,
   imageFormat = 'jpeg',
   colorSpace = 'bt709',

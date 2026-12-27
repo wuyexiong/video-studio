@@ -171,6 +171,7 @@ class TestP0PerformancePipeline(unittest.TestCase):
             use_prebuilt_bundle=True,
             x264_preset="veryfast",
             muted=True,
+            codec="h264",
         )
         self.assertIn("--muted", cmd)
         self.assertIn("--x264-preset=veryfast", cmd)
