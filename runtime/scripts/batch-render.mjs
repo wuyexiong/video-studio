@@ -13,8 +13,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
+  computeX265Pools,
   createRenderFfmpegOverride,
   normalizeVideoCodec,
+  prepareSystemFfmpegBinariesDir,
   resolveEncoderPreset,
 } from './ffmpeg-override.mjs';
 
@@ -76,11 +78,32 @@ async function main() {
   const muted = manifest.muted !== false;
   const verbose = Boolean(manifest.verbose);
   const logLevel = verbose ? 'info' : 'error';
+  const parallelWorkers = Math.max(1, Number(manifest.parallelWorkers || 1));
+
+  // Remotion's bundled darwin-arm64 ffmpeg compiles libx265 with [noasm]; route software H.265
+  // through system SIMD/NEON ffmpeg via a race-safe binariesDirectory shim when available.
+  const simdShim =
+    codec === 'h265' && !hardwareEncoding
+      ? prepareSystemFfmpegBinariesDir({
+          runtimeDir: RUNTIME_DIR,
+          ffmpegBin: manifest.ffmpegBin ? String(manifest.ffmpegBin) : '',
+        })
+      : { active: false, binariesDirectory: null, hasZscale: true, ffmpegPath: '' };
+  const binariesDirectory = simdShim.active ? simdShim.binariesDirectory : undefined;
+  const x265Pools = codec === 'h265' && !hardwareEncoding ? computeX265Pools(parallelWorkers) : null;
+  if (simdShim.active && verbose) {
+    console.log(
+      `[BatchRender] Using system SIMD FFmpeg for H.265: ${simdShim.ffmpegPath} (zscale=${simdShim.hasZscale}, pools=${x265Pools ?? 'auto'})`
+    );
+  }
+
   const ffmpegOverride = createRenderFfmpegOverride({
     codec,
     preset: x264Preset,
     imageFormat: 'jpeg',
     colorSpace,
+    useZscale: simdShim.active ? simdShim.hasZscale : true,
+    x265Pools,
   });
 
   let activeTmpPath = '';
@@ -155,6 +178,7 @@ async function main() {
           inputProps,
           puppeteerInstance: browser,
           chromiumOptions,
+          ...(binariesDirectory ? { binariesDirectory } : {}),
           logLevel,
         });
         compCache.set(propsFile, composition);
@@ -177,6 +201,7 @@ async function main() {
         jpegQuality,
         pixelFormat: 'yuv420p',
         ffmpegOverride,
+        ...(binariesDirectory ? { binariesDirectory } : {}),
         outputLocation: tmpOut,
         inputProps,
         puppeteerInstance: browser,

@@ -450,6 +450,8 @@ def execute_batch_render_tasks(
             "x264Preset": x264_preset,
             "jpegQuality": int(jpeg_quality),
             "colorSpace": str(color_space),
+            "ffmpegBin": str(ffmpeg_bin),
+            "parallelWorkers": int(len(buckets)),
             "hardwareEncoding": bool(hardware_encoding),
             "videoBitrate": "16M" if int(render_scale) >= 2 else "8M",
             "muted": bool(muted),

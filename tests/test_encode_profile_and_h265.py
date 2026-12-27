@@ -166,6 +166,8 @@ class TestEncodeProfileAndH265(unittest.TestCase):
             self.assertEqual(seen_manifests[0]["codec"], "h265")
             self.assertEqual(seen_manifests[0]["jpegQuality"], 95)
             self.assertEqual(seen_manifests[0]["colorSpace"], "bt709")
+            self.assertEqual(seen_manifests[0]["ffmpegBin"], "ffmpeg")
+            self.assertEqual(seen_manifests[0]["parallelWorkers"], 1)
             self.assertEqual(len(seen_ffmpeg_cmds), 1)
             self.assertIn("-tag:v", seen_ffmpeg_cmds[0])
             self.assertIn("hvc1", seen_ffmpeg_cmds[0])

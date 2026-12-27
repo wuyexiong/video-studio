@@ -9,8 +9,10 @@ import {
   resolveRemotionStillBrowser,
 } from '../resolve-browser.mjs';
 import {
+  computeX265Pools,
   createRenderFfmpegOverride,
   normalizeVideoCodec,
+  prepareSystemFfmpegBinariesDir,
   resolveEncoderPreset,
 } from '../ffmpeg-override.mjs';
 
@@ -186,5 +188,63 @@ export function registerBrowserResolverTests(test) {
     assert.ok(!vtOut.includes('-x265-params'));
     assert.ok(!vtOut.includes('-preset'));
     assert.ok(vtOut.includes('zscale=matrixin=470bg:rangein=full:matrix=709:range=limited,format=yuv420p'));
+
+    // 5. System SIMD FFmpeg without zscale falls back to accurate scale filter + x265 pools cap
+    assert.equal(computeX265Pools(2, 18), 9);
+    assert.equal(computeX265Pools(1, 18), null);
+    const sysH265Ov = createRenderFfmpegOverride({
+      codec: 'h265',
+      preset: 'fast',
+      imageFormat: 'jpeg',
+      colorSpace: 'bt709',
+      useZscale: false,
+      x265Pools: 9,
+    });
+    const sysOut = sysH265Ov({ type: 'pre-stitcher', args: h265In });
+    assert.ok(sysOut.includes('scale=in_color_matrix=bt601:in_range=full:out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p'));
+    assert.ok(sysOut[sysOut.indexOf('-x265-params') + 1].includes('pools=9'));
+
+    // 6. System SIMD FFmpeg binariesDirectory shim isolates DYLD_LIBRARY_PATH while preserving Remotion compositor
+    const tmpShim = fs.mkdtempSync(path.join(os.tmpdir(), 'vstudio_shim_test_'));
+    try {
+      const fakeBin = path.join(tmpShim, 'bin');
+      const fakeComp = path.join(tmpShim, 'compositor');
+      const fakeCache = path.join(tmpShim, 'cache');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      fs.mkdirSync(fakeComp, { recursive: true });
+      const fakeFfmpeg = path.join(fakeBin, 'ffmpeg');
+      const fakeFfprobe = path.join(fakeBin, 'ffprobe');
+      fs.writeFileSync(fakeFfmpeg, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      fs.writeFileSync(fakeFfprobe, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(fakeComp, 'remotion'), 'comp', { mode: 0o755 });
+      fs.writeFileSync(path.join(fakeComp, 'libavcodec.dylib'), 'dylib');
+
+      const shim = prepareSystemFfmpegBinariesDir({
+        runtimeDir: tmpShim,
+        ffmpegBin: fakeFfmpeg,
+        cacheRoot: fakeCache,
+        compositorDirOverride: fakeComp,
+        probeFn: () => ({ ok: true, hasLibx265: true, hasSimd: true, hasZscale: false, reason: 'ok' }),
+      });
+      assert.equal(shim.active, true);
+      assert.equal(shim.hasZscale, false);
+      assert.ok(fs.existsSync(path.join(shim.binariesDirectory, 'remotion')));
+      assert.ok(fs.existsSync(path.join(shim.binariesDirectory, 'libavcodec.dylib')));
+      const ffShimTxt = fs.readFileSync(path.join(shim.binariesDirectory, 'ffmpeg'), 'utf8');
+      assert.ok(ffShimTxt.includes('unset DYLD_LIBRARY_PATH'));
+      assert.ok(ffShimTxt.includes(fakeFfmpeg));
+
+      // Rejects [noasm] builds cleanly (falls back to Remotion bundled ffmpeg)
+      const noasm = prepareSystemFfmpegBinariesDir({
+        runtimeDir: tmpShim,
+        ffmpegBin: fakeFfmpeg,
+        cacheRoot: fakeCache,
+        compositorDirOverride: fakeComp,
+        probeFn: () => ({ ok: true, hasLibx265: true, hasSimd: false, hasZscale: false, reason: 'ok' }),
+      });
+      assert.equal(noasm.active, false);
+    } finally {
+      fs.rmSync(tmpShim, { recursive: true, force: true });
+    }
   });
 }
