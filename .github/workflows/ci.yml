@@ -35,9 +35,16 @@ jobs:
       - name: Install Python package (editable)
         run: pip install -e .
 
-      - name: Run TypeScript strict typecheck
+      - name: Run TypeScript strict typecheck (runtime)
         working-directory: runtime
         run: npm run typecheck
+
+      - name: Install & typecheck Electron desktop shell
+        working-directory: desktop
+        run: npm ci && npm run typecheck
+
+      - name: Verify architecture, UI monochrome, schema-sync & CODE_MAP contracts
+        run: python scripts/check_contracts.py --ci
 
       - name: Run 40-primitive Catalog Zod + Multi-Frame SSR + Fuzz tests
         working-directory: runtime

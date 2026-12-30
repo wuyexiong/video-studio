@@ -24,53 +24,53 @@
 
 ## 2. Backend HTTP / SSE API Route Index
 
-- `/api/bgm/ensure-dir` → `scripts/vstudio/bgm_library.py:L761`
-- `/api/bgm/import` → `scripts/vstudio/bgm_library.py:L766`
-- `/api/bgm/library` → `scripts/vstudio/bgm_library.py:L701`
-- `/api/bgm/remix-progress` → `scripts/vstudio/bgm_library.py:L701`
-- `/api/bgm/stream` → `scripts/vstudio/bgm_library.py:L701`
-- `/api/bundle` → `scripts/vstudio/api/editor_and_review_routes.py:L78`
-- `/api/editor/import-asset` → `scripts/vstudio/api/editor_and_review_routes.py:L323`
-- `/api/editor/patch` → `scripts/vstudio/api/editor_and_review_routes.py:L281`
-- `/api/editor/redo` → `scripts/vstudio/api/editor_and_review_routes.py:L300`
-- `/api/editor/reload-external` → `scripts/vstudio/api/editor_and_review_routes.py:L308`
-- `/api/editor/source` → `scripts/vstudio/api/editor_and_review_routes.py:L148`
-- `/api/editor/undo` → `scripts/vstudio/api/editor_and_review_routes.py:L300`
-- `/api/jobs` → `scripts/vstudio/api/jobs_routes.py:L44`
-- `/api/jobs/` → `scripts/vstudio/api/jobs_routes.py:L47`
-- `/api/notes` → `scripts/vstudio/api/editor_and_review_routes.py:L130`
-- `/api/project/avatar` → `scripts/vstudio/api/editor_and_review_routes.py:L233`
-- `/api/project/bgm` → `scripts/vstudio/bgm_library.py:L793`
-- `/api/project/waveform` → `scripts/vstudio/api/editor_and_review_routes.py:L233`
-- `/api/storyboard.jpg` → `scripts/vstudio/api/editor_and_review_routes.py:L113`
-- `/api/version` → `scripts/vstudio/api/editor_and_review_routes.py:L42`
-- `/api/workspace/cache/clean` → `scripts/vstudio/api/workspace_routes.py:L164`
+- `/api/bgm/ensure-dir` → `scripts/vstudio/bgm_library.py:L780`
+- `/api/bgm/import` → `scripts/vstudio/bgm_library.py:L785`
+- `/api/bgm/library` → `scripts/vstudio/bgm_library.py:L720`
+- `/api/bgm/remix-progress` → `scripts/vstudio/bgm_library.py:L720`
+- `/api/bgm/stream` → `scripts/vstudio/bgm_library.py:L720`
+- `/api/bundle` → `scripts/vstudio/api/editor_and_review_routes.py:L80`
+- `/api/editor/import-asset` → `scripts/vstudio/api/editor_and_review_routes.py:L345`
+- `/api/editor/patch` → `scripts/vstudio/api/editor_and_review_routes.py:L302`
+- `/api/editor/redo` → `scripts/vstudio/api/editor_and_review_routes.py:L321`
+- `/api/editor/reload-external` → `scripts/vstudio/api/editor_and_review_routes.py:L329`
+- `/api/editor/source` → `scripts/vstudio/api/editor_and_review_routes.py:L150`
+- `/api/editor/undo` → `scripts/vstudio/api/editor_and_review_routes.py:L321`
+- `/api/jobs` → `scripts/vstudio/api/jobs_routes.py:L50`
+- `/api/jobs/` → `scripts/vstudio/api/jobs_routes.py:L53`
+- `/api/notes` → `scripts/vstudio/api/editor_and_review_routes.py:L132`
+- `/api/project/avatar` → `scripts/vstudio/api/editor_and_review_routes.py:L243`
+- `/api/project/bgm` → `scripts/vstudio/bgm_library.py:L812`
+- `/api/project/waveform` → `scripts/vstudio/api/editor_and_review_routes.py:L243`
+- `/api/storyboard.jpg` → `scripts/vstudio/api/editor_and_review_routes.py:L115`
+- `/api/version` → `scripts/vstudio/api/editor_and_review_routes.py:L44`
+- `/api/workspace/cache/clean` → `scripts/vstudio/api/workspace_routes.py:L171`
 - `/api/workspace/close` → `scripts/vstudio/api/workspace_routes.py:L121`
 - `/api/workspace/hyperframes` → `scripts/vstudio/api/workspace_routes.py:L50`
-- `/api/workspace/hyperframes/` → `scripts/vstudio/api/workspace_routes.py:L159`
-- `/api/workspace/hyperframes/open` → `scripts/vstudio/hyperframes_manager.py:L684`
-- `/api/workspace/hyperframes/start` → `scripts/vstudio/hyperframes_manager.py:L670`
-- `/api/workspace/hyperframes/stop` → `scripts/vstudio/hyperframes_manager.py:L659`
+- `/api/workspace/hyperframes/` → `scripts/vstudio/api/workspace_routes.py:L166`
+- `/api/workspace/hyperframes/open` → `scripts/vstudio/hyperframes_manager.py:L723`
+- `/api/workspace/hyperframes/start` → `scripts/vstudio/hyperframes_manager.py:L709`
+- `/api/workspace/hyperframes/stop` → `scripts/vstudio/hyperframes_manager.py:L695`
 - `/api/workspace/live-studios` → `scripts/vstudio/api/workspace_routes.py:L42`
 - `/api/workspace/live-studios/stop` → `scripts/vstudio/api/workspace_routes.py:L135`
-- `/api/workspace/mlx/unload` → `scripts/vstudio/api/workspace_routes.py:L186`
+- `/api/workspace/mlx/unload` → `scripts/vstudio/api/workspace_routes.py:L197`
 - `/api/workspace/open` → `scripts/vstudio/api/workspace_routes.py:L102`
-- `/api/workspace/project-files/` → `scripts/vstudio/workspace_server.py:L253`
+- `/api/workspace/project-files/` → `scripts/vstudio/workspace_server.py:L320`
 - `/api/workspace/recent/remove` → `scripts/vstudio/api/workspace_routes.py:L126`
 - `/api/workspace/status` → `scripts/vstudio/api/workspace_routes.py:L26`
-- `/api/workspace/switch-edition` → `scripts/vstudio/api/editor_and_review_routes.py:L246`
+- `/api/workspace/switch-edition` → `scripts/vstudio/api/editor_and_review_routes.py:L256`
 - `/api/workspace/thumb` → `scripts/vstudio/api/workspace_routes.py:L60`
-- `/api/workspace/tts/unload` → `scripts/vstudio/api/workspace_routes.py:L191`
+- `/api/workspace/tts/unload` → `scripts/vstudio/api/workspace_routes.py:L202`
 
 ## 3. Frontend Review, Modals, Hooks, API & NLE (`runtime/src/review/`)
 
-- `runtime/src/review/BgmStudioPanel.tsx` (1598L): BgmStudioPanel@L110
-- `runtime/src/review/ExportAndJobsModal.tsx` (20L)
+- `runtime/src/review/BgmStudioPanel.tsx` (1623L): BgmStudioPanel@L111
+- `runtime/src/review/ExportAndJobsModal.tsx` (22L)
 - `runtime/src/review/Icons.tsx` (414L): IconBrandMark@L26, IconArrowLeft@L40, IconFolder@L46, IconPlay@L52, IconPause@L58, IconSkipBack@L65, IconSkipForward@L72, IconDiff@L79, IconGrid@L85, IconFilm@L94, IconSliders@L101, IconActivity@L110, IconDownload@L116, IconRepeat@L122, IconCheck@L131, IconCopy@L137, IconPlus@L144, IconSave@L150, ... (+37)
 - `runtime/src/review/LowerTimelineDeck.tsx` (405L): LowerDeckTab@L18, LowerTimelineDeck@L46
-- `runtime/src/review/MicroEditPanel.tsx` (1107L): MicroEditPanel@L64
-- `runtime/src/review/ProjectHub.tsx` (1176L): ProjectHub@L44
-- `runtime/src/review/ReviewApp.tsx` (809L): ReviewApp@L63
+- `runtime/src/review/MicroEditPanel.tsx` (1114L): MicroEditPanel@L64
+- `runtime/src/review/ProjectHub.tsx` (1189L): ProjectHub@L45
+- `runtime/src/review/ReviewApp.tsx` (843L): ReviewApp@L63
 - `runtime/src/review/ReviewBasket.tsx` (175L): ReviewBasket@L19
 - `runtime/src/review/ReviewControls.tsx` (128L): SCENE_TAGS@L5, CLAUSE_TAGS@L6, SPEED_OPTIONS@L7, renderClauseDisplayText@L12, SUB_MODE_OPTIONS@L27, SUB_MODE_LS_KEY@L34, loadInitialSubMode@L36, ReviewSubModeToggle@L46, StoryboardContactView@L82
 - `runtime/src/review/ReviewFilterBar.tsx` (163L): ReviewFilterBar@L32
@@ -84,21 +84,21 @@
 - `runtime/src/review/desktopBridge.ts` (8L)
 - `runtime/src/review/desktopStyles.ts` (1024L): DESKTOP_EXTRA_STYLES@L1
 - `runtime/src/review/hooks/useReviewFiltersAndScroll.ts` (313L): useReviewFiltersAndScroll@L19
-- `runtime/src/review/hooks/useReviewKeyboardAndMenu.ts` (202L): useReviewKeyboardAndMenu@L8
-- `runtime/src/review/hooks/useReviewNotesController.ts` (284L): useReviewNotesController@L12
-- `runtime/src/review/hooks/useReviewPlaybackAndLoop.ts` (327L): ViewMode@L13, LoopMode@L14, useReviewPlaybackAndLoop@L16
+- `runtime/src/review/hooks/useReviewKeyboardAndMenu.ts` (207L): useReviewKeyboardAndMenu@L8
+- `runtime/src/review/hooks/useReviewNotesController.ts` (277L): useReviewNotesController@L12
+- `runtime/src/review/hooks/useReviewPlaybackAndLoop.ts` (340L): ViewMode@L13, LoopMode@L14, useReviewPlaybackAndLoop@L16
 - `runtime/src/review/hooks/useToastAndSplit.ts` (108L): useToastAndSplit@L15
 - `runtime/src/review/modals/ExportModal.tsx` (453L): ExportModalProps@L19, ExportModal@L31
-- `runtime/src/review/modals/HubConfirmModals.tsx` (320L): CacheCleanModalProps@L9, CacheCleanModal@L15, RemoveRecentModalProps@L146, RemoveRecentModal@L152, StopAllHyperframesModalProps@L222, StopAllHyperframesModal@L228
+- `runtime/src/review/modals/HubConfirmModals.tsx` (385L): CacheCleanModalProps@L9, CacheCleanModal@L15, RemoveRecentModalProps@L146, RemoveRecentModal@L152, StopAllHyperframesModalProps@L222, StopAllHyperframesModal@L228, StopAllStudiosModalProps@L322, StopAllStudiosModal@L328
 - `runtime/src/review/modals/JobsDrawer.tsx` (120L): JobsDrawerProps@L5, JobsDrawer@L12
 - `runtime/src/review/modals/PreviewRebuildBanner.tsx` (80L): PreviewRebuildBannerProps@L5, PreviewRebuildBanner@L13
 - `runtime/src/review/modals/ReviewConfirmAndHelpModals.tsx` (229L): ClearNotesModalProps@L4, ClearNotesModal@L10, ShortcutHelpModalProps@L74, ShortcutHelpModal@L80
 - `runtime/src/review/reviewEntry.tsx` (8L)
-- `runtime/src/review/reviewStyles.ts` (908L): APP_STYLES@L1
+- `runtime/src/review/reviewStyles.ts` (916L): APP_STYLES@L1
 - `runtime/src/review/timeline/TimelineClipInspector.tsx` (1047L): TimelineClipInspector@L69
 - `runtime/src/review/timeline/TimelineMediaPool.tsx` (364L): TimelineMediaPool@L63
 - `runtime/src/review/timeline/TimelineMultiTrack.tsx` (1121L): NleLoopRange@L27, TimelineMultiTrack@L46
-- `runtime/src/review/timeline/TimelineStudioPage.tsx` (869L): TimelineStudioBridge@L50, TimelineStudioPage@L102
+- `runtime/src/review/timeline/TimelineStudioPage.tsx` (889L): TimelineStudioBridge@L50, TimelineStudioPage@L102
 - `runtime/src/review/timeline/nleBgmModel.ts` (290L): buildNleBgmClips@L26
 - `runtime/src/review/timeline/nleBuilder.ts` (276L): buildNleTimelineModel@L23
 - `runtime/src/review/timeline/nleModel.ts` (8L)
@@ -109,13 +109,13 @@
 - `runtime/src/review/timeline/timelineStudioStyles.ts` (1244L): TIMELINE_STUDIO_STYLES@L1
 - `runtime/src/review/timelineIndex.ts` (503L): IndexedClause@L4, IndexedScene@L22, IndexedChapter@L39, FullTimelineIndex@L51, DiffWindowSegment@L60, DiffTimelineIndex@L68, ActivePlayheadLocation@L74, ReviewNoteEntry@L81, formatTimecode@L95, buildFullTimelineIndex@L102, buildDiffTimelineIndex@L210, resolveActivePlayhead@L242, mapDiffFrameToFullFrame@L296, formatSingleLocator@L314, formatReviewNotesMarkdown@L324, buildWaveformTimelineSamples@L363, getAdjacentScene@L413, InspectorFilterOptions@L425, ... (+3)
 - `runtime/src/review/useCanvasOverlayToggles.ts` (133L): applyCanvasOverlayOverrides@L5, useCanvasOverlayToggles@L33
-- `runtime/src/review/useDesktopWorkspace.ts` (547L): InspectorTab@L14, useDesktopWorkspace@L26
-- `runtime/src/review/useNotesAutosave.ts` (298L): NotesPersistSnapshot@L4, NotesAutosaveController@L11, createNotesAutosaveController@L21, UseNotesAutosaveParams@L134, useNotesAutosave@L148
+- `runtime/src/review/useDesktopWorkspace.ts` (560L): InspectorTab@L14, useDesktopWorkspace@L27
+- `runtime/src/review/useNotesAutosave.ts` (346L): NotesPersistSnapshot@L4, NotesAutosaveController@L12, createNotesAutosaveController@L23, UseNotesAutosaveParams@L145, useNotesAutosave@L160
 
 ## 4. Remotion Video Canvas, Core & 40 Primitives (`runtime/src/`)
 
-- `runtime/src/Root.tsx` (869L): DiffSummaryMeta@L21, StudioPreviewProps@L29, deriveDiffWindowsFromChapters@L57, StudioFullVideo@L208, StudioDiffVideo@L265, computeStoryboardSheetGeometry@L406, StudioRoot@L676
-- `runtime/src/StudioVideo.tsx` (350L): StudioVideo@L57
+- `runtime/src/Root.tsx` (872L): DiffSummaryMeta@L21, StudioPreviewProps@L29, deriveDiffWindowsFromChapters@L57, StudioFullVideo@L208, StudioDiffVideo@L265, computeStoryboardSheetGeometry@L406, StudioRoot@L676
+- `runtime/src/StudioVideo.tsx` (351L): StudioVideo@L58
 - `runtime/src/core/AvatarOverlay.tsx` (393L): isAvatarVisibleOnScene@L33, computeAvatarSubtitleMaxWidthPct@L45, sampleWaveformEnergy@L59, resolveMouthStateDeterministic@L71, resolveActiveAvatarMood@L99, resolveAvatarGlowStyle@L129, AvatarOverlay@L167
 - `runtime/src/core/PreviewSafeVideo.tsx` (12L): PreviewSafeVideo@L4
 - `runtime/src/core/VoiceWaveformHud.tsx` (405L): VoiceWaveformHud@L55
@@ -124,13 +124,13 @@
 - `runtime/src/core/reviewHud.tsx` (219L): hasDistinctPhoneticTts@L5, hasEnglishText@L19, PreviewBurnInHud@L23, PreviewPhoneticSubPill@L88, PreviewTranslationPill@L128, SubtitleCapsuleOverlay@L157
 - `runtime/src/core/schemas.ts` (872L): ToneSchema@L4, FocusTargetSchema@L6, StepperStepSchema@L8, StepperBracketSchema@L16, UniversalHeaderFields@L22, PRIMITIVE_DATA_SCHEMAS@L122, PrimitiveDataMap@L843, validatePrimitiveSceneData@L847, getAllowedTopLevelKeysByPrimitive@L866
 - `runtime/src/core/types.ts` (161L): PrimitiveType@L5, CharTiming@L47, ReviewSubtitleMode@L53, ClauseTiming@L55, SceneDataPayload@L69, SceneDiffStatus@L71, StudioScene@L73, DiffSceneWindow@L87, WaveformStyle@L100, AvatarShape@L102, AvatarGlowMode@L103, AvatarMotion@L104, AvatarPosition@L105, AvatarSensitivity@L106, AvatarRenderConfig@L108, ChapterRenderPayload@L122, isSceneFullBleed@L144
-- `runtime/src/primitives/cicdPipelines.tsx` (1022L): PrimitiveSurfaceVsBackgroundIceberg@L11, PrimitiveGitBranchMergeGraph@L267, PrimitivePrChecksGateCard@L516, PrimitiveRegressionLoopStage@L767, PrimitiveDualTrackPipelineRace@L881
+- `runtime/src/primitives/cicdPipelines.tsx` (1021L): PrimitiveSurfaceVsBackgroundIceberg@L11, PrimitiveGitBranchMergeGraph@L267, PrimitivePrChecksGateCard@L516, PrimitiveRegressionLoopStage@L766, PrimitiveDualTrackPipelineRace@L880
 - `runtime/src/primitives/editorial.tsx` (1090L): PrimitiveChapterCard@L9, PrimitivePersonaQuote@L305, PrimitiveEvidenceClip@L487, PrimitiveBeforeAfterTransformer@L610, PrimitiveSynergyPuzzlePair@L757, PrimitiveVignetteMetaphorStage@L846
-- `runtime/src/primitives/extendedModes.tsx` (711L): FocusHudBlurHandoffMode@L9, SkillEditorLintCleanupMode@L199, SynergyPuzzleExtendedModes@L415, ArcGaugeThresholdTripwireMode@L583
+- `runtime/src/primitives/extendedModes.tsx` (720L): FocusHudBlurHandoffMode@L9, SkillEditorLintCleanupMode@L201, SynergyPuzzleExtendedModes@L418, ArcGaugeThresholdTripwireMode@L592
 - `runtime/src/primitives/flowsAndArch.tsx` (1419L): PrimitiveFlow3Node@L9, PrimitiveStackSliceBuilder@L151, PrimitiveTrafficGateBox@L346, PrimitiveDeepModuleBox@L496, PrimitiveOrgTreeRadiate@L651, PrimitivePipelineTimelineFlow@L756, PrimitiveDefenseBoundaryFlow@L844, PrimitiveMultiPerspectiveRing@L1057, PrimitiveConvergentHubBus@L1196, PrimitiveIdleWasteVsEventWake@L1289, PrimitiveBinaryDecisionTree@L1371
 - `runtime/src/primitives/index.ts` (8L)
-- `runtime/src/primitives/metricsAndTables.tsx` (992L): PrimitiveDotMatrixStat@L10, PrimitiveMatrixCompare@L180, PrimitiveRankedBars@L343, PrimitiveRowPermissionTable@L426, PrimitiveAcronymTokenSlot@L569, PrimitiveMetaphorCanvas@L718, PrimitiveArcGaugeAudit@L783
-- `runtime/src/primitives/registry.ts` (150L): PrimitiveComponent@L56, PrimitiveRegistration@L58, PRIMITIVE_SPECS@L68, PRIMITIVE_REGISTRY@L132, SELF_HEADER_AWARE_PRIMITIVES@L136, resolvePrimitiveComponent@L142
+- `runtime/src/primitives/metricsAndTables.tsx` (1004L): PrimitiveDotMatrixStat@L10, PrimitiveMatrixCompare@L192, PrimitiveRankedBars@L355, PrimitiveRowPermissionTable@L438, PrimitiveAcronymTokenSlot@L581, PrimitiveMetaphorCanvas@L730, PrimitiveArcGaugeAudit@L795
+- `runtime/src/primitives/registry.ts` (156L): PrimitiveComponent@L56, PrimitiveRegistration@L58, PRIMITIVE_SPECS@L68, PRIMITIVE_REGISTRY@L132, SELF_HEADER_AWARE_PRIMITIVES@L136, SELF_HEADER_AWARE_COMPONENTS@L142, resolvePrimitiveComponent@L148
 - `runtime/src/primitives/spotlightExtendedModes.tsx` (338L): SpotlightFullBleedEvidence@L25, SpotlightDualPhoneCompare@L214
 - `runtime/src/primitives/testingAndSafety.tsx` (1018L): PrimitiveSlotValidationAndStopwatch@L11, PrimitiveAutonomousBotUiTester@L374, PrimitiveEnvIsolationCompare@L642, PrimitiveSwissCheeseDefenseLayers@L847
 - `runtime/src/primitives/uiAndCodeTours.tsx` (1630L): PrimitiveFocusHudDemo@L12, PrimitiveLiveWebShowcase@L314, PrimitiveTerminalCodeLive@L483, PrimitiveSkillEditorSpotlight@L708, PrimitiveSplitTreeChatDispatch@L915, PrimitiveAnnotatedUiTour@L1092, PrimitiveSpotlightWindowTour@L1286
@@ -138,47 +138,50 @@
 
 ## 5. Electron macOS Shell (`desktop/src/`)
 
-- `desktop/src/engineResolver.ts` (278L): EngineResolution@L6, isValidEngineRoot@L14, saveEngineRootPreference@L27, resolveEngineRoot@L47, resolvePythonBin@L84, resolveLoginShellPath@L166, resolveAugmentedPath@L213
+- `desktop/src/engineResolver.ts` (355L): EngineResolution@L6, isValidEngineRoot@L14, saveEngineRootPreference@L27, resolveEngineRoot@L47, resolvePythonBin@L84, resolveLoginShellPathAsync@L189, resolveLoginShellPath@L240, resolveAugmentedPath@L279, resolveAugmentedPathAsync@L352
 - `desktop/src/macMenu.ts` (102L): MacMenuCallbacks@L3, installMacAppMenu@L8
-- `desktop/src/main.ts` (465L)
+- `desktop/src/main.ts` (583L)
 - `desktop/src/preload.ts` (43L)
 
 ## 6. Python Engine & Workspace Daemon (`scripts/vstudio/`)
 
 - `scripts/vstudio/__init__.py` (242L)
-- `scripts/vstudio/audio_fx.py` (796L): resolve_pause_scale@L77, parse_sfx_cue@L93, resolve_sfx_file@L164, resolve_bgm_file@L191, bgm_cache_fingerprint@L203, prepare_chapter_bgm_runtime@L262, make_warm_sfx@L295, render_ducked_bgm_track@L372, mix_chapter_audio_fx@L538, build_chapter_fx_hash_payload@L596, master_or_load_voice_stem@L663, build_preview_master_audio@L724
-- `scripts/vstudio/audio_guards.py` (781L): resample_mono_audio@L20, onset_safe_trim_48k@L43, ensure_comma_pauses@L135, compact_intra_clause_silences@L240, is_healthy_clause_audio@L658, verify_group_audio_asr@L732
+- `scripts/vstudio/audio_fx.py` (830L): resolve_pause_scale@L88, parse_sfx_cue@L104, resolve_sfx_file@L175, resolve_bgm_file@L202, bgm_cache_fingerprint@L214, prepare_chapter_bgm_runtime@L273, make_warm_sfx@L306, render_ducked_bgm_track@L387, mix_chapter_audio_fx@L555, build_chapter_fx_hash_payload@L613, master_or_load_voice_stem@L690, build_preview_master_audio@L752
+- `scripts/vstudio/audio_guards.py` (783L): resample_mono_audio@L20, onset_safe_trim_48k@L43, ensure_comma_pauses@L135, compact_intra_clause_silences@L240, is_healthy_clause_audio@L658, verify_group_audio_asr@L734
 - `scripts/vstudio/avatar.py` (512L): extract_scene_avatar_fields@L98, extract_clause_avatar_mood@L120, discover_avatar_sprites@L130, is_chinese_video_project@L229, resolve_default_show_subtitles@L311, resolve_avatar_config@L323, stage_avatar_pack@L464
-- `scripts/vstudio/bgm_library.py` (804L): get_bgm_remix_progress@L68, clamp_bgm_gain_db@L80, clamp_bgm_duck_db@L89, get_primary_shared_bgm_dir@L98, list_shared_bgm_dirs@L106, list_project_bgm_dirs@L131, resolve_bgm_file_light@L143, apply_cli_bgm_overrides@L169, normalize_bgm_config@L181, format_active_bgm_summary@L238, probe_audio_duration_sec@L243, scan_bgm_library@L369, resolve_bgm_stream_target@L432, import_bgm_track@L485, remix_project_bgm_preview@L553, save_project_bgm_config@L635, handle_bgm_http_get@L695, handle_bgm_http_post@L756
+- `scripts/vstudio/bgm_library.py` (823L): get_bgm_remix_progress@L68, clamp_bgm_gain_db@L82, clamp_bgm_duck_db@L91, get_primary_shared_bgm_dir@L100, list_shared_bgm_dirs@L108, list_project_bgm_dirs@L133, resolve_bgm_file_light@L145, apply_cli_bgm_overrides@L171, normalize_bgm_config@L183, format_active_bgm_summary@L240, probe_audio_duration_sec@L245, scan_bgm_library@L371, resolve_bgm_stream_target@L434, import_bgm_track@L487, remix_project_bgm_preview@L557, save_project_bgm_config@L652, handle_bgm_http_get@L714, handle_bgm_http_post@L775
 - `scripts/vstudio/bgm_segments.py` (613L): clamp_bgm_crossfade_sec@L15, extract_project_chapters_for_bgm@L33, compute_default_chapter_ranges@L56, has_raw_bgm_segments@L81, parse_raw_bgm_segments@L88, enrich_bgm_segments@L174, sanitize_bgm_segments_for_save@L197, resolve_chapter_bgm_plan@L241, validate_bgm_config_for_lint@L346, format_normalized_bgm_summary@L469, apply_cli_bgm_overrides_impl@L497, build_saved_bgm_entry@L550
 - `scripts/vstudio/capture_runner.py` (183L): resolve_capture_spec@L14, run_capture_if_needed@L48, CaptureScheduler@L73
-- `scripts/vstudio/chapter_builders.py` (844L): TTSCacheMissError@L111, build_chapters_clone_mode@L130, build_chapters_passthrough_mode@L394, export_srt@L600, export_review_srt@L604, build_qa_sheet_ffmpeg_cmd@L612, generate_qa_contact_sheet@L632, compute_voice_waveform_frames@L641, compute_synthetic_waveform_frames@L727, build_chapters_dry_preview_mode@L752
-- `scripts/vstudio/config.py` (749L): load_local_config@L31, detect_binary@L57, is_macos_stable_chrome_path@L81, detect_remotion_headless_shell@L138, detect_remotion_chrome_for_testing@L148, detect_playwright_chromium_executable@L174, detect_system_chrome_executable@L224, detect_chrome_executable@L263, resolve_render_browser_config@L315, detect_node_executable@L393, find_banned_sfx_reason@L675, find_banned_bgm_reason@L697, sha256_str@L728, compute_runtime_source_hash@L732
+- `scripts/vstudio/chapter_builders.py` (692L): TTSCacheMissError@L122, build_chapters_clone_mode@L141, build_chapters_passthrough_mode@L405, export_srt@L448, export_review_srt@L452, build_qa_sheet_ffmpeg_cmd@L460, generate_qa_contact_sheet@L480, compute_voice_waveform_frames@L489, compute_synthetic_waveform_frames@L575, build_chapters_dry_preview_mode@L600
+- `scripts/vstudio/config.py` (755L): load_local_config@L31, detect_binary@L57, is_macos_stable_chrome_path@L81, detect_remotion_headless_shell@L138, detect_remotion_chrome_for_testing@L148, detect_playwright_chromium_executable@L174, detect_system_chrome_executable@L224, detect_chrome_executable@L263, resolve_render_browser_config@L315, detect_node_executable@L393, find_banned_sfx_reason@L675, find_banned_bgm_reason@L697, sha256_str@L728, compute_runtime_source_hash@L732
 - `scripts/vstudio/en_num_norm.py` (327L): verbalize_en_cardinal@L65
-- `scripts/vstudio/encode_profile.py` (120L): normalize_codec@L37, resolve_encode_profile@L48, resolve_master_output_suffix@L85, build_encode_cache_signature@L97
-- `scripts/vstudio/exporter.py` (843L): resolve_default_render_concurrency@L68, resolve_chapter_render_plan@L84, ensure_cached_remotion_bundle@L116, ensure_remotion_headless_shell@L173, stage_scene_media_files@L200, build_remotion_render_cmd@L251, build_exporter_arg_parser@L307, main@L363
+- `scripts/vstudio/encode_profile.py` (177L): normalize_codec@L38, resolve_encode_profile@L49, resolve_master_output_suffix@L86, build_encode_cache_signature@L98, build_exporter_arg_parser@L124
+- `scripts/vstudio/exporter.py` (810L): resolve_default_render_concurrency@L70, resolve_chapter_render_plan@L86, ensure_cached_remotion_bundle@L118, ensure_remotion_headless_shell@L175, stage_scene_media_files@L202, build_remotion_render_cmd@L253, main@L309
+- `scripts/vstudio/fs_sync.py` (169L): make_unique_tmp_path@L24, atomic_write_bytes@L33, atomic_write_text@L45, atomic_write_json@L50, project_edit_lock@L59, bgm_remix_lock@L72, safe_double_encoded_script_json@L83, check_http_host_and_fetch_site@L103, check_http_mutation_headers@L124, verify_request_auth_token@L152
 - `scripts/vstudio/handoff.py` (389L): parse_script_review_timeline@L27, generate_handoff_markdown@L175, write_stage2_handoff@L367, emit_handoff_if_requested@L380
-- `scripts/vstudio/hyperframes_manager.py` (694L): hyperframes_state_previews_dir@L33, hyperframes_running_dir@L40, preview_session_file_for_dir@L49, is_hyperframes_project_dir@L54, discover_hyperframes_subdirs@L62, detect_hyperframes_executable@L78, is_hyperframes_preview_server_command@L147, list_running_hyperframes_previews@L287, build_hyperframes_status@L374, stop_hyperframes_previews@L473, open_url_in_system_browser@L576, start_hyperframes_preview@L588, open_running_hyperframes_preview@L640, handle_hyperframes_post@L657
-- `scripts/vstudio/linter.py` (832L): describe_primitives@L17, audit_scene_canvas_copy@L101, get_english_vocab_diagnostic@L282, audit_bilingual_prosody@L308, audit_evidence_ratio@L379, format_evidence_telemetry@L478, is_zh_outro_signoff@L515, is_en_outro_signoff@L520, is_outro_signoff_clause@L524, audit_outro_closure@L532, lint_project@L573
-- `scripts/vstudio/mlx_audio_daemon.py` (741L): RemoteSTTResult@L46, create_local_stt_engine@L55, MLXAudioModelPool@L83, create_mlx_http_server@L233, get_mlx_audio_daemon_status@L414, unload_mlx_audio_daemon_models@L441, stop_mlx_audio_daemon@L469, ensure_mlx_audio_daemon@L505, RemoteSTTEngineClient@L609, is_mlx_daemon_enabled@L706
+- `scripts/vstudio/hyperframes_manager.py` (735L): hyperframes_state_previews_dir@L33, hyperframes_running_dir@L40, preview_session_file_for_dir@L49, is_hyperframes_project_dir@L54, discover_hyperframes_subdirs@L62, detect_hyperframes_executable@L78, is_hyperframes_preview_server_command@L147, list_running_hyperframes_previews@L287, build_hyperframes_status@L374, stop_hyperframes_previews@L469, open_url_in_system_browser@L600, start_hyperframes_preview@L615, open_running_hyperframes_preview@L667, handle_hyperframes_post@L693
+- `scripts/vstudio/linter.py` (834L): describe_primitives@L19, audit_scene_canvas_copy@L103, get_english_vocab_diagnostic@L284, audit_bilingual_prosody@L310, audit_evidence_ratio@L381, format_evidence_telemetry@L480, is_zh_outro_signoff@L517, is_en_outro_signoff@L522, is_outro_signoff_clause@L526, audit_outro_closure@L534, lint_project@L575
+- `scripts/vstudio/mlx_audio_daemon.py` (744L): RemoteSTTResult@L48, create_local_stt_engine@L57, MLXAudioModelPool@L85, create_mlx_http_server@L236, get_mlx_audio_daemon_status@L417, unload_mlx_audio_daemon_models@L444, stop_mlx_audio_daemon@L472, ensure_mlx_audio_daemon@L508, RemoteSTTEngineClient@L612, is_mlx_daemon_enabled@L709
+- `scripts/vstudio/passthrough_builder.py` (230L): build_chapters_passthrough_impl@L20
 - `scripts/vstudio/preview_review.py` (430L): has_distinct_phonetic_tts@L39, compute_scene_content_hash@L50, compute_and_apply_preview_diff@L91, write_script_review_sheet@L259, build_storyboard_still_cmd@L335, render_storyboard_sheet_jpg@L365
-- `scripts/vstudio/project_discovery.py` (808L): compute_file_sha256@L106, safe_slug_name@L166, read_json_dict@L170, dir_size_bytes@L180, inspect_cache_breakdown@L240, resolve_preview_paths@L279, stage_single_media_ref@L298, find_edition_cover@L337, find_edition_publish_guide_html@L411, inspect_edition@L465, discover_project_dir@L582, build_primitive_specs@L662, import_project_asset@L728, clean_project_cache@L764
-- `scripts/vstudio/project_editor.py` (700L): fast_patch_preview_bundle@L67, rebuild_dry_preview_bundle@L200, compute_dirty_tts_clauses@L222, EditHistoryStore@L261, apply_project_patch@L489, apply_undo_or_redo@L557, set_project_avatar_visibility@L595, set_project_waveform_visibility@L654
+- `scripts/vstudio/project_assets_and_cache.py` (266L): build_primitive_specs@L94, import_project_asset@L173, clean_project_cache@L214
+- `scripts/vstudio/project_discovery.py` (626L): compute_file_sha256@L31, safe_slug_name@L91, read_json_dict@L97, dir_size_bytes@L107, inspect_cache_breakdown@L167, resolve_preview_paths@L206, stage_single_media_ref@L239, find_edition_cover@L283, find_edition_publish_guide_html@L368, inspect_edition@L431, discover_project_dir@L549
+- `scripts/vstudio/project_editor.py` (704L): fast_patch_preview_bundle@L67, rebuild_dry_preview_bundle@L200, compute_dirty_tts_clauses@L222, EditHistoryStore@L261, apply_project_patch@L498, apply_undo_or_redo@L565, set_project_avatar_visibility@L601, set_project_waveform_visibility@L659
 - `scripts/vstudio/render_planner.py` (532L): compute_chapter_frame_count@L15, split_frame_range@L23, plan_render_tasks@L73, pack_tasks_for_workers@L212, concat_video_chunks_lossless@L258, execute_render_tasks@L370, execute_batch_render_tasks@L402, format_render_task_label@L496
-- `scripts/vstudio/review_server.py` (558L): build_review_index_html@L55, ReviewServerState@L110, ReviewRequestHandler@L189, create_review_server@L505, main@L522
-- `scripts/vstudio/scene_render_cache.py` (415L): assemble_job_bundle_dir@L36, quantize_chapter_flex_weights@L56, build_chapter_render_cache_key@L68, partition_chapter_into_scene_segments@L136, build_scene_render_cache_key@L208, prepare_chapter_scene_plan@L346
-- `scripts/vstudio/schema_validator.py` (111L): validate_scene_data_schema@L51
-- `scripts/vstudio/studio_daemon.py` (829L): is_port_listening@L42, atomic_write_json@L50, parse_remotion_studio_html@L58, inspect_studio_port@L96, resolve_preview_key@L126, choose_studio_port_from_states@L163, list_active_studios@L208, print_chapter_timeline_summary@L217, resolve_project_public_root@L231, stage_preview_bundle@L269, ensure_review_app_built@L468, stop_project_studio@L543, launch_or_refresh_studio@L594
-- `scripts/vstudio/text_norm.py` (633L): count_units@L16, count_cjk@L20, derive_display_text_from_tts@L24, extract_clause_review_text@L48, normalize_clause_entry@L59, normalize_project_clauses@L100, verbalize_zh_cardinal@L219, normalize_tts_text@L446
-- `scripts/vstudio/thumb_cache.py` (124L): get_or_build_cached_thumb@L72
-- `scripts/vstudio/tts_synth.py` (843L): decode_and_resample_tts_wav@L31, compute_semantic_pause_ms@L115, synth_and_align_clause@L327, synth_and_align_group@L538
-- `scripts/vstudio/voice_registry.py` (434L): tts_server_lock@L40, resolve_voice_aux_refs@L74, load_voice_registry@L86, resolve_voice_entry@L118, resolve_voice_preset@L132, ensure_voice_weights_on_server@L172, normalize_clause_rms@L206, ensure_tts_server@L224, get_tts_server_status@L302, unload_tts_server_models@L366, stop_tts_server@L407
-- `scripts/vstudio/workspace_jobs.py` (696L): build_job_command@L46, default_desktop_state_path@L173, parse_job_progress@L180, JobRecord@L207, JobManager@L263, WorkspaceState@L416
-- `scripts/vstudio/workspace_server.py` (399L): build_workspace_index_html@L40, _WorkspaceHTTPServer@L64, WorkspaceRequestHandler@L73, create_workspace_server@L326, main@L336
+- `scripts/vstudio/review_server.py` (587L): build_review_index_html@L60, ReviewServerState@L115, ReviewRequestHandler@L195, create_review_server@L534, main@L551
+- `scripts/vstudio/scene_render_cache.py` (450L): assemble_job_bundle_dir@L36, quantize_chapter_flex_weights@L56, build_chapter_render_cache_key@L68, partition_chapter_into_scene_segments@L136, build_scene_render_cache_key@L226, prepare_chapter_scene_plan@L369
+- `scripts/vstudio/schema_validator.py` (214L): validate_scene_data_schema@L174
+- `scripts/vstudio/studio_daemon.py` (841L): is_port_listening@L42, atomic_write_json@L50, parse_remotion_studio_html@L56, inspect_studio_port@L94, resolve_preview_key@L124, choose_studio_port_from_states@L161, list_active_studios@L206, print_chapter_timeline_summary@L215, resolve_project_public_root@L229, stage_preview_bundle@L271, ensure_review_app_built@L473, stop_project_studio@L548, launch_or_refresh_studio@L599
+- `scripts/vstudio/text_norm.py` (634L): count_units@L18, count_cjk@L22, derive_display_text_from_tts@L26, extract_clause_review_text@L50, normalize_clause_entry@L61, normalize_project_clauses@L102, verbalize_zh_cardinal@L222, normalize_tts_text@L449
+- `scripts/vstudio/thumb_cache.py` (125L): get_or_build_cached_thumb@L73
+- `scripts/vstudio/tts_synth.py` (836L): decode_and_resample_tts_wav@L33, compute_semantic_pause_ms@L113, synth_and_align_clause@L313, synth_and_align_group@L525
+- `scripts/vstudio/voice_registry.py` (455L): tts_server_lock@L40, resolve_voice_aux_refs@L88, load_voice_registry@L100, resolve_voice_entry@L132, resolve_voice_preset@L146, ensure_voice_weights_on_server@L186, normalize_clause_rms@L220, ensure_tts_server@L238, get_tts_server_status@L319, unload_tts_server_models@L383, stop_tts_server@L428
+- `scripts/vstudio/workspace_jobs.py` (794L): build_job_command@L46, default_desktop_state_path@L182, parse_job_progress@L189, JobRecord@L216, JobManager@L274, WorkspaceState@L489
+- `scripts/vstudio/workspace_server.py` (476L): build_workspace_index_html@L48, _WorkspaceHTTPServer@L72, WorkspaceRequestHandler@L82, create_workspace_server@L396, main@L411
 - `scripts/vstudio/api/__init__.py` (1L)
-- `scripts/vstudio/api/editor_and_review_routes.py` (327L): notes_paths@L30, handle_editor_and_review_get@L35, handle_editor_and_review_post@L226
-- `scripts/vstudio/api/jobs_routes.py` (110L): serve_sse_job@L13, handle_jobs_get@L43, handle_jobs_delete@L60, handle_jobs_post@L69
-- `scripts/vstudio/api/workspace_routes.py` (196L): handle_workspace_get@L22, handle_workspace_post@L98
+- `scripts/vstudio/api/editor_and_review_routes.py` (349L): notes_paths@L31, handle_editor_and_review_get@L37, handle_editor_and_review_post@L236
+- `scripts/vstudio/api/jobs_routes.py` (124L): serve_sse_job@L13, handle_jobs_get@L49, handle_jobs_delete@L66, handle_jobs_post@L75
+- `scripts/vstudio/api/workspace_routes.py` (207L): handle_workspace_get@L22, handle_workspace_post@L98
 
 ## 7. Targeted Verification Suites (Zero Log Noise)
 

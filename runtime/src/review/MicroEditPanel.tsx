@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   countCjkChars,
   getDesktopBridge,
@@ -120,21 +120,25 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
 
   const rawScene = currentEntry?.scene || null;
   const primSpec = rawScene ? editorState?.specs?.primitives?.[rawScene.primitive] || null : null;
+  const latestProjectFileRef = useRef<string>(editorState?.projectFile || '');
+  latestProjectFileRef.current = editorState?.projectFile || '';
 
-  // Reset local text drafts whenever selected scene or disk hash changes
+  // Reset local text drafts & stale conflict banners whenever selected scene, project file, or disk hash changes
   useEffect(() => {
     setFieldDrafts({});
     setClauseDrafts({});
+    setConflictInfo(null);
     setErrMsg('');
     setRawJsonErr('');
     if (rawScene) {
       setRawJsonDraft(JSON.stringify(rawScene.data || {}, null, 2));
     }
-  }, [rawScene?.id, editorState?.sourceHash]);
+  }, [rawScene?.id, editorState?.sourceHash, editorState?.projectFile]);
 
   const commitPatch = useCallback(
     async (ops: PatchOp[], label: string, force = false) => {
       if (!editorState) return;
+      const reqProjectFile = editorState.projectFile;
       setSaving(true);
       setErrMsg('');
       setConflictInfo(null);
@@ -144,6 +148,9 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
           baseHash: editorState.sourceHash,
           force,
         });
+        if (latestProjectFileRef.current !== reqProjectFile) {
+          return;
+        }
         if (res.conflict) {
           setConflictInfo({ ops, label });
           return;
@@ -367,8 +374,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                const n = Number(draft);
-                if (!Number.isNaN(n)) commitValue(n);
+                e.currentTarget.blur();
               }
             }}
           />
@@ -406,7 +412,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
             </span>
             <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
               {desktop && (
-                <button className="rv-mini amber" onClick={() => handleAssetDropOrPick(k, null)}>
+                <button className="rv-mini active" onClick={() => handleAssetDropOrPick(k, null)}>
                   选文件
                 </button>
               )}
@@ -435,7 +441,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
             <div style={{ display: 'flex', gap: 4 }}>
               {isDirtyJson && (
                 <button
-                  className="rv-mini amber"
+                  className="rv-mini active"
                   onClick={() => {
                     try {
                       const parsed = JSON.parse(draft);
@@ -565,7 +571,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
             <IconRedo size={11} />
           </button>
           <button
-            className={`rv-mini ${lintCount === 0 ? 'ok' : 'amber'}`}
+            className={`rv-mini ${lintCount === 0 ? 'ok' : 'active'}`}
             onClick={() => setShowLintDrawer((v) => !v)}
             title="查看实时 Schema 与 6-8-12 排版检查结果"
           >
@@ -579,7 +585,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
         {editorState.history.externalChanged && (
           <div className="vs-me-banner amber">
             <span>检测到 Agent 或外部编辑器修改了 JSON</span>
-            <button className="rv-mini amber" onClick={handleReloadExternal}>
+            <button className="rv-mini active" onClick={handleReloadExternal}>
               <IconRefresh size={11} /> 立即重载
             </button>
           </div>
@@ -770,7 +776,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
                   重置
                 </button>
                 <button
-                  className="rv-mini amber"
+                  className="rv-mini active"
                   onClick={() => {
                     try {
                       const parsed = JSON.parse(rawJsonDraft);
@@ -816,7 +822,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
                     ))}
                   </select>
                   <button
-                    className="rv-mini amber"
+                    className="rv-mini active"
                     style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: '4px 10px' }}
                     disabled={!addFieldKey}
                     onClick={() => {
@@ -1060,6 +1066,7 @@ export const MicroEditPanel: React.FC<MicroEditPanelProps> = ({
               <div className="vs-me-field">
                 <span className="vs-me-label-row">工程标题 (title)</span>
                 <input
+                  key={`${editorState.projectFile}_${editorState.sourceHash}`}
                   className="vs-input"
                   defaultValue={editorState.source.title || ''}
                   onBlur={(e) => {

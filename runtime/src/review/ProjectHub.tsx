@@ -24,7 +24,7 @@ import {
   IconX,
 } from './Icons';
 import { formatTimecode } from './timelineIndex';
-import { CacheCleanModal, RemoveRecentModal, StopAllHyperframesModal } from './ExportAndJobsModal';
+import { CacheCleanModal, RemoveRecentModal, StopAllHyperframesModal, StopAllStudiosModal } from './ExportAndJobsModal';
 
 function compactHfLabel(name: string): string {
   const cleaned = name.replace(/^(?:hyperframes|hf)[_-]+/i, '');
@@ -38,6 +38,7 @@ interface ProjectHubProps {
   onOpenProject: (targetPath: string, editionId?: string) => Promise<void>;
   onReturnToActive: () => void;
   onRefreshStatus: () => Promise<void>;
+  onActiveProjectCacheCleaned?: (projectDir: string, closedActive: boolean) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -48,6 +49,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onOpenProject,
   onReturnToActive,
   onRefreshStatus,
+  onActiveProjectCacheCleaned,
   onToast,
 }) => {
   const desktop = getDesktopBridge();
@@ -64,6 +66,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [hfBusyKey, setHfBusyKey] = useState('');
   const [hfStoppingAll, setHfStoppingAll] = useState(false);
   const [showStopAllHfModal, setShowStopAllHfModal] = useState(false);
+  const [showStopAllStudiosModal, setShowStopAllStudiosModal] = useState(false);
   const [cleanTarget, setCleanTarget] = useState<ProjectSummary | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProjectSummary | null>(null);
   const [unloadingMlx, setUnloadingMlx] = useState(false);
@@ -171,11 +174,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             : `已释放 ${formatBytes(res.reclaimedBytes)} 渲染缓存（保留真声预览与配音）`
         );
         await onRefreshStatus();
+        if (onActiveProjectCacheCleaned) {
+          await onActiveProjectCacheCleaned(proj.projectDir, Boolean(res.closedActiveProject));
+        }
       } catch (err) {
         onToast(`清理失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [onRefreshStatus, onToast]
+    [onActiveProjectCacheCleaned, onRefreshStatus, onToast]
   );
 
   const handleConfirmRemoveRecent = useCallback(
@@ -446,7 +452,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               value={manualPath}
               onChange={(e) => setManualPath(e.target.value)}
             />
-            <button className="rv-btn amber" type="submit" disabled={!manualPath.trim() || Boolean(openingPath)}>
+            <button className="rv-btn secondary-strong" type="submit" disabled={!manualPath.trim() || Boolean(openingPath)}>
               打开
             </button>
           </form>
@@ -968,8 +974,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   className="rv-mini"
                   style={{ color: 'var(--coral-text)', borderColor: 'rgba(229, 72, 77, 0.35)' }}
                   disabled={stoppingPort !== null}
-                  onClick={() => handleStopStudios({ all: true })}
-                  title="关闭后台全部旧的 localhost:3310+ 网页预览服务进程（不删任何工程文件）"
+                  onClick={() => setShowStopAllStudiosModal(true)}
+                  title="关闭后台全部旧的 localhost:3310+ 网页预览服务进程（需二次确认，不删任何工程文件）"
                 >
                   <IconTrash size={11} />
                   {stoppingPort === 'all' ? '正在关闭…' : `停止全部旧端口 (${liveStudios.length})`}
@@ -1169,6 +1175,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           summary={hfSummary}
           onClose={() => setShowStopAllHfModal(false)}
           onConfirm={handleConfirmStopAllHyperframes}
+        />
+      )}
+      {showStopAllStudiosModal && liveStudios.length > 0 && (
+        <StopAllStudiosModal
+          count={liveStudios.length}
+          onClose={() => setShowStopAllStudiosModal(false)}
+          onConfirm={() => handleStopStudios({ all: true })}
         />
       )}
     </div>

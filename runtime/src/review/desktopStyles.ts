@@ -875,8 +875,8 @@ export const DESKTOP_EXTRA_STYLES = `
   color: #D4D4D4;
 }
 .vs-bgm-cov-cell.overlap {
-  border-color: rgba(245, 166, 35, 0.65);
-  color: var(--amber);
+  border-color: rgba(229, 72, 77, 0.55);
+  color: var(--coral-text);
 }
 .vs-bgm-track-seg-pill {
   font-size: 9.5px;

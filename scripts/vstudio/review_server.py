@@ -29,17 +29,22 @@ from pathlib import Path
 from typing import Any
 
 from .bgm_library import handle_bgm_http_get, handle_bgm_http_post
+from .fs_sync import (
+    atomic_write_text as _atomic_write_text,
+    check_http_host_and_fetch_site,
+    check_http_mutation_headers,
+    safe_double_encoded_script_json,
+)
 
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _MAX_NOTES_BODY_BYTES = 2 * 1024 * 1024
 
 
-def _atomic_write_text(target: Path, content: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(target)
+def _safe_review_slug(raw_slug: Any) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw_slug or "project"))
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip("._-")
+    return cleaned or "project"
 
 
 def _read_json_safe(path: Path) -> dict[str, Any]:
@@ -59,7 +64,7 @@ def build_review_index_html(meta: dict[str, Any], app_hash: str = "") -> str:
         "engine": "review-player",
     }
     # Double-encoded JSON string matches Remotion Studio's exact `window.remotion_inputProps` format
-    encoded_props = json.dumps(json.dumps(enriched, ensure_ascii=False))
+    encoded_props = safe_double_encoded_script_json(enriched)
     title = html_lib.escape(str(enriched.get("projectTitle") or enriched.get("slug") or "Video Studio Review"))
     ver_q = f"?v={urllib.parse.quote(app_hash)}" if app_hash else ""
     return (
@@ -133,30 +138,31 @@ class ReviewServerState:
         return ""
 
     def resolve_bundle_path(self, identity: dict[str, Any]) -> Path:
-        preview_key = str(identity.get("previewKey") or "")
-        if preview_key:
-            cand = self.public_root / preview_key / "preview_bundle.json"
-            if cand.is_file():
+        preview_key = str(identity.get("previewKey") or "").strip("/")
+        if preview_key and ".." not in Path(preview_key).parts:
+            cand = (self.public_root / preview_key / "preview_bundle.json").resolve()
+            if cand.is_relative_to(self.public_root) and cand.is_file():
                 return cand
-        slug = str(identity.get("slug") or "")
-        if slug:
-            cand2 = self.public_root / f"preview_{slug}" / "preview_bundle.json"
-            if cand2.is_file():
+        raw_slug = identity.get("slug") or ""
+        if raw_slug:
+            safe_slug = _safe_review_slug(raw_slug)
+            cand2 = (self.public_root / f"preview_{safe_slug}" / "preview_bundle.json").resolve()
+            if cand2.is_relative_to(self.public_root) and cand2.is_file():
                 return cand2
         return self.props_path
 
     def storyboard_path(self, identity: dict[str, Any]) -> Path | None:
-        slug = str(identity.get("slug") or "")
-        if not slug:
+        raw_slug = identity.get("slug") or ""
+        if not raw_slug:
             return None
-        p = self.out_dir / f"{slug}_storyboard_sheet.jpg"
-        return p if p.is_file() else None
+        safe_slug = _safe_review_slug(raw_slug)
+        p = (self.out_dir / f"{safe_slug}_storyboard_sheet.jpg").resolve()
+        return p if p.is_relative_to(self.out_dir) and p.is_file() else None
 
     def notes_paths(self, identity: dict[str, Any]) -> tuple[Path, Path]:
-        slug = str(identity.get("slug") or "project")
-        safe_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", slug).strip("_") or "project"
+        safe_slug = _safe_review_slug(identity.get("slug") or "project")
         cache_json = self.out_dir / ".vstudio_cache" / f"review_notes_{safe_slug}.json"
-        out_md = self.out_dir / f"{slug}_review_notes.md"
+        out_md = self.out_dir / f"{safe_slug}_review_notes.md"
         return cache_json, out_md
 
     def resolve_project_context(self, identity: dict[str, Any]) -> tuple[Path | None, Path | None]:
@@ -198,6 +204,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
     def state(self) -> ReviewServerState:
         return self.server.review_state  # type: ignore[attr-defined]
 
+    def _bound_host_port(self) -> tuple[str, int]:
+        addr = self.server.server_address
+        return str(addr[0]), int(addr[1])
+
     def _send_bytes(
         self,
         body: bytes,
@@ -205,12 +215,18 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         status: int = HTTPStatus.OK,
         cache_control: str = "no-store",
         head_only: bool = False,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.send_header("Connection", "close")
             self.end_headers()
             if not head_only and body:
@@ -304,6 +320,10 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         return cand
 
     def _handle_read(self, head_only: bool) -> None:
+        b_host, b_port = self._bound_host_port()
+        if not check_http_host_and_fetch_site(self.headers, b_host, b_port):
+            self._send_json({"ok": False, "error": "Host or Sec-Fetch-Site not allowed"}, status=HTTPStatus.FORBIDDEN, head_only=head_only)
+            return
         parsed = urllib.parse.urlsplit(self.path)
         req_path = parsed.path or "/"
         qs = urllib.parse.parse_qs(parsed.query)
@@ -320,7 +340,12 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
         if req_path in ("/", "/index.html"):
             html_str = build_review_index_html(identity, app_hash=self.state.app_hash())
-            self._send_bytes(html_str.encode("utf-8"), "text/html; charset=utf-8", head_only=head_only)
+            self._send_bytes(
+                html_str.encode("utf-8"),
+                "text/html; charset=utf-8",
+                head_only=head_only,
+                extra_headers={"Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"},
+            )
             return
 
         if req_path == "/app.js":
@@ -409,16 +434,20 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         self._handle_read(head_only=True)
 
     def do_POST(self) -> None:  # noqa: N802
-        origin = (self.headers.get("Origin") or "").strip()
-        if origin and not (
-            origin.startswith("http://127.0.0.1:")
-            or origin.startswith("http://localhost:")
-            or origin in {"http://127.0.0.1", "http://localhost"}
-        ):
-            self._send_json({"ok": False, "error": "Origin not allowed"}, status=HTTPStatus.FORBIDDEN)
+        b_host, b_port = self._bound_host_port()
+        ok_hdrs, reason = check_http_mutation_headers(self.headers, b_host, b_port, require_json_content_type=True)
+        if not ok_hdrs:
+            self._send_json({"ok": False, "error": reason}, status=HTTPStatus.FORBIDDEN)
             return
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path not in ("/api/notes", "/api/bgm/import", "/api/bgm/ensure-dir", "/api/project/bgm"):
+        if parsed.path not in (
+            "/api/notes",
+            "/api/bgm/import",
+            "/api/bgm/ensure-dir",
+            "/api/project/bgm",
+            "/api/project/avatar",
+            "/api/project/waveform",
+        ):
             self._send_bytes(b"Not Found", "text/plain", status=HTTPStatus.NOT_FOUND)
             return
 

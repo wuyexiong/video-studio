@@ -8,9 +8,11 @@ export {
   CacheCleanModal,
   RemoveRecentModal,
   StopAllHyperframesModal,
+  StopAllStudiosModal,
   type CacheCleanModalProps,
   type RemoveRecentModalProps,
   type StopAllHyperframesModalProps,
+  type StopAllStudiosModalProps,
 } from './modals/HubConfirmModals';
 export {
   ClearNotesModal,

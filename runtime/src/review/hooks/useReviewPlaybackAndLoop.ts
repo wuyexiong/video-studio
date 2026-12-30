@@ -17,6 +17,8 @@ export function useReviewPlaybackAndLoop(params: {
   fullIndex: FullTimelineIndex;
   diffIndex: DiffTimelineIndex;
   bundleVersion?: string;
+  playerMounted?: boolean;
+  playerInstanceKey?: string;
   showTimelineStudio: boolean;
   setShowTimelineStudio: React.Dispatch<React.SetStateAction<boolean>>;
   timelineBridgeRef: React.MutableRefObject<TimelineStudioBridge | null>;
@@ -26,6 +28,8 @@ export function useReviewPlaybackAndLoop(params: {
     fullIndex,
     diffIndex,
     bundleVersion,
+    playerMounted = true,
+    playerInstanceKey = '',
     showTimelineStudio,
     setShowTimelineStudio,
     timelineBridgeRef,
@@ -55,6 +59,7 @@ export function useReviewPlaybackAndLoop(params: {
   }, []);
 
   useEffect(() => {
+    if (!playerMounted) return;
     const p = playerRef.current;
     if (!p) return;
     try {
@@ -63,7 +68,7 @@ export function useReviewPlaybackAndLoop(params: {
     } catch {
       // ignore
     }
-  }, [isMuted, viewMode, bundleVersion]);
+  }, [isMuted, viewMode, bundleVersion, playerMounted, playerInstanceKey]);
 
   const effectiveFullFrame = useMemo(() => {
     if (viewMode === 'diff' && diffIndex.segments.length > 0) {
@@ -79,28 +84,46 @@ export function useReviewPlaybackAndLoop(params: {
   const activeScene = activeLocation.scene;
   const activeClause = activeLocation.clause;
 
+  const maxLoopEndFrame = Math.max(1, fullIndex.totalFrames >= 4 ? fullIndex.totalFrames - 2 : fullIndex.totalFrames - 1);
+
+  const buildSceneLoopRange = useCallback(
+    (sc: { globalStartFrame: number; globalEndFrame: number; sceneId: string }): LoopRange => {
+      const startF = Math.max(0, Math.min(maxLoopEndFrame - 1, sc.globalStartFrame));
+      const endF = Math.min(maxLoopEndFrame, Math.max(startF + 1, Math.min(sc.globalEndFrame - 1, Math.max(startF + 10, sc.globalEndFrame - 2))));
+      return { startFrame: startF, endFrame: endF, label: sc.sceneId };
+    },
+    [maxLoopEndFrame]
+  );
+
+  const buildClauseLoopRange = useCallback(
+    (
+      sc: { globalEndFrame: number; sceneId: string },
+      cl: { globalStartFrame: number; globalEndFrame: number; clauseIdx1: number }
+    ): LoopRange => {
+      const startF = Math.max(0, Math.min(maxLoopEndFrame - 1, cl.globalStartFrame));
+      const rawEnd = Math.min(sc.globalEndFrame - 1, Math.max(cl.globalStartFrame + 8, cl.globalEndFrame + 4));
+      const endF = Math.min(maxLoopEndFrame, Math.max(startF + 1, rawEnd));
+      return { startFrame: startF, endFrame: endF, label: `${sc.sceneId} 句#${cl.clauseIdx1}` };
+    },
+    [maxLoopEndFrame]
+  );
+
   const effectiveLoopRange: LoopRange | null = useMemo(() => {
     if (loopMode === 'off' || viewMode !== 'full') return null;
-    if (loopTarget) return loopTarget;
-    if (loopMode === 'scene' && activeScene) {
+    if (loopTarget) {
       return {
-        startFrame: activeScene.globalStartFrame,
-        endFrame: Math.max(activeScene.globalStartFrame + 10, activeScene.globalEndFrame - 2),
-        label: activeScene.sceneId,
+        ...loopTarget,
+        endFrame: Math.min(maxLoopEndFrame, Math.max(loopTarget.startFrame + 1, loopTarget.endFrame)),
       };
+    }
+    if (loopMode === 'scene' && activeScene) {
+      return buildSceneLoopRange(activeScene);
     }
     if (loopMode === 'clause' && activeScene && activeClause) {
-      return {
-        startFrame: activeClause.globalStartFrame,
-        endFrame: Math.min(
-          activeScene.globalEndFrame - 1,
-          Math.max(activeClause.globalStartFrame + 8, activeClause.globalEndFrame + 4)
-        ),
-        label: `${activeScene.sceneId} 句#${activeClause.clauseIdx1}`,
-      };
+      return buildClauseLoopRange(activeScene, activeClause);
     }
     return null;
-  }, [loopMode, loopTarget, viewMode, activeScene, activeClause]);
+  }, [loopMode, loopTarget, viewMode, activeScene, activeClause, maxLoopEndFrame, buildSceneLoopRange, buildClauseLoopRange]);
 
   useEffect(() => {
     loopModeRef.current = loopMode;
@@ -108,6 +131,7 @@ export function useReviewPlaybackAndLoop(params: {
   }, [loopMode, effectiveLoopRange]);
 
   useEffect(() => {
+    if (!playerMounted) return;
     const player = playerRef.current;
     if (!player) return;
 
@@ -135,10 +159,20 @@ export function useReviewPlaybackAndLoop(params: {
       setIsPlaying(false);
       setCurrentFrame(player.getCurrentFrame());
     };
+    const onEnded: CallbackListener<'ended'> = () => {
+      if (loopModeRef.current !== 'off' && loopRangeRef.current) {
+        const lr = loopRangeRef.current;
+        player.seekTo(lr.startFrame);
+        lastFrameCommitRef.current = performance.now();
+        setCurrentFrame(lr.startFrame);
+        player.play();
+      }
+    };
 
     player.addEventListener('frameupdate', onFrameUpdate);
     player.addEventListener('play', onPlay);
     player.addEventListener('pause', onPause);
+    player.addEventListener('ended', onEnded);
 
     if (pendingSeekRef.current) {
       const target = pendingSeekRef.current;
@@ -152,8 +186,9 @@ export function useReviewPlaybackAndLoop(params: {
       player.removeEventListener('frameupdate', onFrameUpdate);
       player.removeEventListener('play', onPlay);
       player.removeEventListener('pause', onPause);
+      player.removeEventListener('ended', onEnded);
     };
-  }, [viewMode, bundleVersion, showTimelineStudio]);
+  }, [viewMode, bundleVersion, showTimelineStudio, playerMounted, playerInstanceKey]);
 
   const seekFullAndPlay = useCallback(
     (frame: number, shouldPlay = true, syncLoopTarget = true) => {
@@ -161,20 +196,9 @@ export function useReviewPlaybackAndLoop(params: {
       if (syncLoopTarget && loopMode !== 'off') {
         const destLoc = resolveActivePlayhead(fullIndex, clamped);
         if (loopMode === 'scene' && destLoc.scene) {
-          setLoopTarget({
-            startFrame: destLoc.scene.globalStartFrame,
-            endFrame: Math.max(destLoc.scene.globalStartFrame + 10, destLoc.scene.globalEndFrame - 2),
-            label: destLoc.scene.sceneId,
-          });
+          setLoopTarget(buildSceneLoopRange(destLoc.scene));
         } else if (loopMode === 'clause' && destLoc.scene && destLoc.clause) {
-          setLoopTarget({
-            startFrame: destLoc.clause.globalStartFrame,
-            endFrame: Math.min(
-              destLoc.scene.globalEndFrame - 1,
-              Math.max(destLoc.clause.globalStartFrame + 8, destLoc.clause.globalEndFrame + 4)
-            ),
-            label: `${destLoc.scene.sceneId} 句#${destLoc.clause.clauseIdx1}`,
-          });
+          setLoopTarget(buildClauseLoopRange(destLoc.scene, destLoc.clause));
         }
       }
       if (viewMode !== 'full') {
@@ -190,7 +214,7 @@ export function useReviewPlaybackAndLoop(params: {
         if (shouldPlay) p.play();
       }
     },
-    [fullIndex, loopMode, viewMode]
+    [fullIndex, loopMode, viewMode, buildSceneLoopRange, buildClauseLoopRange]
   );
 
   const cycleLoopMode = useCallback(() => {
@@ -200,26 +224,15 @@ export function useReviewPlaybackAndLoop(params: {
         setLoopTarget(null);
         showToast('循环已关闭');
       } else if (next === 'scene' && activeScene) {
-        setLoopTarget({
-          startFrame: activeScene.globalStartFrame,
-          endFrame: Math.max(activeScene.globalStartFrame + 10, activeScene.globalEndFrame - 2),
-          label: activeScene.sceneId,
-        });
+        setLoopTarget(buildSceneLoopRange(activeScene));
         showToast(`已开启单幕循环：${activeScene.sceneId}`);
       } else if (next === 'clause' && activeScene && activeClause) {
-        setLoopTarget({
-          startFrame: activeClause.globalStartFrame,
-          endFrame: Math.min(
-            activeScene.globalEndFrame - 1,
-            Math.max(activeClause.globalStartFrame + 8, activeClause.globalEndFrame + 4)
-          ),
-          label: `${activeScene.sceneId} 句#${activeClause.clauseIdx1}`,
-        });
+        setLoopTarget(buildClauseLoopRange(activeScene, activeClause));
         showToast(`已开启单句循环：${activeScene.sceneId} 句#${activeClause.clauseIdx1}`);
       }
       return next;
     });
-  }, [activeScene, activeClause, showToast]);
+  }, [activeScene, activeClause, showToast, buildSceneLoopRange, buildClauseLoopRange]);
 
   const jumpAdjacentScene = useCallback(
     (delta: -1 | 1) => {

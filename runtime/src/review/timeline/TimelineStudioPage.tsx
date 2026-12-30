@@ -179,7 +179,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
     toggleSnap: () => void;
   } | null>(null);
 
-  const projectContextKey = `${slug}::${activeEdition?.editionId || ''}::${playerInputProps.mode || ''}`;
+  const projectContextKey = `${activeProject?.projectDir || ''}::${slug}::${activeEdition?.editionId || ''}::${playerInputProps.mode || ''}`;
   const playerKey = `nle_${projectContextKey}_${model.totalFrames}`;
 
   useEffect(() => {
@@ -235,7 +235,11 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
       const f = e.detail.frame;
       const playingNow = player.isPlaying();
       const lr = loopRangeRef.current;
-      if (lr && playingNow && f >= lr.endFrame) {
+      const wrapThreshold =
+        lr && lr.endFrame >= model.totalFrames - 1 && lr.endFrame > lr.startFrame + 1
+          ? lr.endFrame - 1
+          : lr?.endFrame ?? Infinity;
+      if (lr && playingNow && f >= wrapThreshold) {
         player.seekTo(lr.startFrame);
         lastFrameCommitRef.current = performance.now();
         setCurrentFrame(lr.startFrame);
@@ -253,14 +257,25 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
       setIsPlaying(false);
       setCurrentFrame(player.getCurrentFrame());
     };
+    const onEnded: CallbackListener<'ended'> = () => {
+      const lr = loopRangeRef.current;
+      if (lr) {
+        player.seekTo(lr.startFrame);
+        lastFrameCommitRef.current = performance.now();
+        setCurrentFrame(lr.startFrame);
+        player.play();
+      }
+    };
 
     player.addEventListener('frameupdate', onFrameUpdate);
     player.addEventListener('play', onPlay);
     player.addEventListener('pause', onPause);
+    player.addEventListener('ended', onEnded);
     return () => {
       player.removeEventListener('frameupdate', onFrameUpdate);
       player.removeEventListener('play', onPlay);
       player.removeEventListener('pause', onPause);
+      player.removeEventListener('ended', onEnded);
     };
   }, [playerKey, projectContextKey, model.totalFrames]);
 
@@ -494,6 +509,11 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
       } else if (!e.shiftKey && lower === 'm') {
         e.preventDefault();
         onToggleMute();
+      } else if (!e.shiftKey && e.key === ' ') {
+        e.preventDefault();
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.tagName === 'BUTTON') targetEl.blur();
+        playerRef.current?.toggle();
       } else if (!e.shiftKey && lower === 'k') {
         e.preventDefault();
         playerRef.current?.pause();
@@ -702,7 +722,7 @@ export const TimelineStudioPage: React.FC<TimelineStudioPageProps> = ({
                   initiallyMuted={isMuted}
                   controls={false}
                   clickToPlay
-                  spaceKeyToPlayOrPause
+                  spaceKeyToPlayOrPause={false}
                   acknowledgeRemotionLicense
                   style={{ width: '100%', height: '100%' }}
                 />

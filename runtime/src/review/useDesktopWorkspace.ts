@@ -15,6 +15,7 @@ export type InspectorTab = 'review' | 'edit';
 
 interface UseDesktopWorkspaceParams {
   bundleVersionRef: React.MutableRefObject<string>;
+  modalOrBusyRef?: React.MutableRefObject<boolean>;
   onFetchBundle: (isReload?: boolean, silentToast?: boolean) => Promise<void>;
   onBeforeContextSwitch?: () => Promise<void>;
   onResetEditionUi: () => void;
@@ -25,6 +26,7 @@ interface UseDesktopWorkspaceParams {
 
 export function useDesktopWorkspace({
   bundleVersionRef,
+  modalOrBusyRef,
   onFetchBundle,
   onBeforeContextSwitch,
   onResetEditionUi,
@@ -50,11 +52,16 @@ export function useDesktopWorkspace({
   const [logsByJob, setLogsByJob] = useState<Record<string, string[]>>({});
   const activeEventSourcesRef = useRef<Record<string, EventSource>>({});
   const sourceHashRef = useRef<string>('');
+  const editorFetchSeqRef = useRef<number>(0);
+  const activeProjectDirRef = useRef<string>('');
+  activeProjectDirRef.current = activeProject?.projectDir || '';
 
   const fetchEditorSource = useCallback(async () => {
     if (!wsMode) return;
+    const seq = ++editorFetchSeqRef.current;
     try {
       const res = await workspaceApi.getEditorSource();
+      if (seq !== editorFetchSeqRef.current) return;
       if (res.ok) {
         setEditorState(res);
         sourceHashRef.current = res.sourceHash;
@@ -90,8 +97,10 @@ export function useDesktopWorkspace({
               if (desktop) {
                 desktop.notify('Video Studio 任务完成', snap.label, snap.outputPath || snap.outDir);
               }
-              onFetchBundle(true, true);
-              fetchEditorSource();
+              if (!snap.projectDir || !activeProjectDirRef.current || snap.projectDir === activeProjectDirRef.current) {
+                onFetchBundle(true, true);
+                fetchEditorSource();
+              }
               workspaceApi
                 .getStatus()
                 .then((st) => {
@@ -437,6 +446,7 @@ export function useDesktopWorkspace({
     if (!wsMode) return;
     const onWorkspaceKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (modalOrBusyRef?.current) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       const lower = e.key.toLowerCase();
@@ -475,6 +485,9 @@ export function useDesktopWorkspace({
   useEffect(() => {
     if (!desktop) return;
     const offMenu = desktop.onMenuAction((action) => {
+      if (modalOrBusyRef?.current && action !== 'toggle-jobs') {
+        return;
+      }
       if (action === 'open-project') {
         desktop.openProjectDialog().then((p) => {
           if (p) void handleOpenProject(p);

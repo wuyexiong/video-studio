@@ -5,14 +5,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from .avatar import extract_clause_avatar_mood, extract_scene_avatar_fields, resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack
 from .config import sha256_str
+from .fs_sync import atomic_write_json, atomic_write_text, project_edit_lock
 from .linter import lint_project
 from .project_discovery import (  # noqa: F401 - re-exported for cohesive API
     MEDIA_FIELD_KEYS,
@@ -27,7 +28,6 @@ from .project_discovery import (  # noqa: F401 - re-exported for cohesive API
     safe_slug_name,
     stage_single_media_ref,
 )
-from .studio_daemon import atomic_write_json
 from .text_norm import derive_display_text_from_tts, extract_clause_review_text, normalize_clause_entry
 
 
@@ -262,7 +262,9 @@ class EditHistoryStore:
     """Persistent per-edition JSON undo/redo ring buffer (up to 50 steps) with external-change hash tracking."""
 
     def __init__(self, out_dir: Path, slug: str, max_steps: int = 50) -> None:
-        self.hist_dir = out_dir / ".vstudio_cache" / f"edit_history_{safe_slug_name(slug)}"
+        out_res = out_dir.resolve()
+        self._lock_dir = out_res.parent if out_res.name.startswith("video_output") else out_res
+        self.hist_dir = out_res / ".vstudio_cache" / f"edit_history_{safe_slug_name(slug)}"
         self.meta_path = self.hist_dir / "index.json"
         self.max_steps = max(5, int(max_steps))
 
@@ -279,8 +281,9 @@ class EditHistoryStore:
 
     def _write_snapshot(self, raw_text: str) -> str:
         self.hist_dir.mkdir(parents=True, exist_ok=True)
-        snap_id = f"snap_{int(time.time() * 1000)}_{hashlib.sha256(raw_text.encode('utf-8')).hexdigest()[:8]}.json"
-        (self.hist_dir / snap_id).write_text(raw_text, encoding="utf-8")
+        digest = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()[:8]
+        snap_id = f"snap_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}_{digest}.json"
+        atomic_write_text(self.hist_dir / snap_id, raw_text)
         return snap_id
 
     def _prune_unused(self, meta: dict[str, Any]) -> None:
@@ -288,53 +291,59 @@ class EditHistoryStore:
         keep.add("index.json")
         if self.hist_dir.is_dir():
             for f in self.hist_dir.iterdir():
-                if f.is_file() and f.name not in keep:
+                if f.is_file() and not f.name.startswith(".") and f.name not in keep:
                     f.unlink(missing_ok=True)
 
     def record_before_write(self, prev_raw_text: str, new_hash: str, label: str) -> dict[str, Any]:
-        meta = self._load_meta()
-        meta["undo"].append(
-            {
-                "file": self._write_snapshot(prev_raw_text),
-                "label": label or "微剪修改",
-                "ts": round(time.time(), 3),
-                "hash": hashlib.sha256(prev_raw_text.encode("utf-8")).hexdigest(),
-            }
-        )
-        meta["undo"] = meta["undo"][-self.max_steps :]
-        meta["redo"] = []
-        meta["lastWrittenHash"] = new_hash
-        self._save_meta(meta)
-        self._prune_unused(meta)
-        return self.status(current_hash=new_hash)
+        with project_edit_lock(self._lock_dir):
+            meta = self._load_meta()
+            meta["undo"].append(
+                {
+                    "file": self._write_snapshot(prev_raw_text),
+                    "label": label or "微剪修改",
+                    "ts": round(time.time(), 3),
+                    "hash": hashlib.sha256(prev_raw_text.encode("utf-8")).hexdigest(),
+                }
+            )
+            meta["undo"] = meta["undo"][-self.max_steps :]
+            meta["redo"] = []
+            meta["lastWrittenHash"] = new_hash
+            self._save_meta(meta)
+            self._prune_unused(meta)
+            return self.status(current_hash=new_hash)
 
     def set_known_hash(self, file_hash: str) -> None:
-        meta = self._load_meta()
-        meta["lastWrittenHash"] = file_hash
-        self._save_meta(meta)
+        with project_edit_lock(self._lock_dir):
+            meta = self._load_meta()
+            meta["lastWrittenHash"] = file_hash
+            self._save_meta(meta)
 
     def _pop(self, src_key: str, dst_key: str, current_raw_text: str) -> tuple[str, str] | None:
-        meta = self._load_meta()
-        if not meta[src_key]:
-            return None
-        entry = meta[src_key].pop()
-        snap_path = self.hist_dir / entry["file"]
-        if not snap_path.is_file():
+        with project_edit_lock(self._lock_dir):
+            meta = self._load_meta()
+            if not meta[src_key]:
+                return None
+            entry = meta[src_key].pop()
+            snap_path = self.hist_dir / entry["file"]
+            if not snap_path.is_file():
+                self._save_meta(meta)
+                return None
+            restored_text = snap_path.read_text(encoding="utf-8")
+            parsed_check = json.loads(restored_text)
+            if not isinstance(parsed_check, dict):
+                raise ValueError("Corrupted edit history snapshot (root is not a JSON object)")
+            meta[dst_key].append(
+                {
+                    "file": self._write_snapshot(current_raw_text),
+                    "label": entry.get("label", "修改"),
+                    "ts": round(time.time(), 3),
+                    "hash": hashlib.sha256(current_raw_text.encode("utf-8")).hexdigest(),
+                }
+            )
+            meta["lastWrittenHash"] = hashlib.sha256(restored_text.encode("utf-8")).hexdigest()
             self._save_meta(meta)
-            return None
-        restored_text = snap_path.read_text(encoding="utf-8")
-        meta[dst_key].append(
-            {
-                "file": self._write_snapshot(current_raw_text),
-                "label": entry.get("label", "修改"),
-                "ts": round(time.time(), 3),
-                "hash": hashlib.sha256(current_raw_text.encode("utf-8")).hexdigest(),
-            }
-        )
-        meta["lastWrittenHash"] = hashlib.sha256(restored_text.encode("utf-8")).hexdigest()
-        self._save_meta(meta)
-        self._prune_unused(meta)
-        return restored_text, str(entry.get("label") or "修改")
+            self._prune_unused(meta)
+            return restored_text, str(entry.get("label") or "修改")
 
     def pop_undo(self, current_raw_text: str) -> tuple[str, str] | None:
         return self._pop("undo", "redo", current_raw_text)
@@ -499,153 +508,149 @@ def apply_project_patch(
     if not ops:
         raise ValueError("ops must be a non-empty list")
 
-    orig_raw_text = proj_file.read_text(encoding="utf-8")
-    current_hash = hashlib.sha256(orig_raw_text.encode("utf-8")).hexdigest()
-    if base_hash and not force and base_hash != current_hash:
+    with project_edit_lock(proj_dir):
+        orig_raw_text = proj_file.read_text(encoding="utf-8")
+        current_hash = hashlib.sha256(orig_raw_text.encode("utf-8")).hexdigest()
+        if base_hash and not force and base_hash != current_hash:
+            return {
+                "ok": False,
+                "conflict": True,
+                "error": "Project file was modified externally (e.g. by Agent or IDE).",
+                "currentHash": current_hash,
+            }
+
+        proj = json.loads(orig_raw_text)
+        slug = safe_slug_name(str(proj.get("slug") or proj_file.stem))
+        mutated = copy.deepcopy(proj)
+        max_tier = "instant"
+        auto_labels: list[str] = []
+        for op in ops:
+            tier, op_lbl = _apply_single_op(mutated, op)
+            if _TIER_RANK[tier] > _TIER_RANK[max_tier]:
+                max_tier = tier
+            auto_labels.append(op_lbl)
+
+        lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+        new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+        new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+        atomic_write_text(proj_file, new_raw_text)
+
+        hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+            orig_raw_text, new_hash, label.strip() or " · ".join(auto_labels[:2])
+        )
+        paths = resolve_preview_paths(proj_dir, out_dir, slug)
+        existing_identity = read_json_dict(paths["studioPropsPath"])
+        needs_rebuild = ""
+        if max_tier == "instant":
+            new_identity = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+        elif str(existing_identity.get("mode") or "") == "dry-preview" or not paths["bundlePath"].is_file():
+            new_identity = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
+        else:
+            new_identity = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+            needs_rebuild = "preview"
+
         return {
-            "ok": False,
-            "conflict": True,
-            "error": "Project file was modified externally (e.g. by Agent or IDE).",
-            "currentHash": current_hash,
+            "ok": True,
+            "tier": max_tier,
+            "needsRebuild": needs_rebuild,
+            "sourceHash": new_hash,
+            "bundleVersion": str((new_identity or existing_identity).get("bundleVersion") or ""),
+            "lintWarnings": lint_warnings,
+            "history": hist_status,
+            "dirtyTts": compute_dirty_tts_clauses(mutated, read_json_dict(paths["bundlePath"])),
+            "source": mutated,
         }
-
-    proj = json.loads(orig_raw_text)
-    slug = str(proj.get("slug") or proj_file.stem)
-    mutated = copy.deepcopy(proj)
-    max_tier = "instant"
-    auto_labels: list[str] = []
-    for op in ops:
-        tier, op_lbl = _apply_single_op(mutated, op)
-        if _TIER_RANK[tier] > _TIER_RANK[max_tier]:
-            max_tier = tier
-        auto_labels.append(op_lbl)
-
-    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
-    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
-    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
-    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(new_raw_text, encoding="utf-8")
-    tmp_p.replace(proj_file)
-
-    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
-        orig_raw_text, new_hash, label.strip() or " · ".join(auto_labels[:2])
-    )
-    paths = resolve_preview_paths(proj_dir, out_dir, slug)
-    existing_identity = read_json_dict(paths["studioPropsPath"])
-    needs_rebuild = ""
-    if max_tier == "instant":
-        new_identity = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
-    elif str(existing_identity.get("mode") or "") == "dry-preview" or not paths["bundlePath"].is_file():
-        new_identity = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
-    else:
-        new_identity = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
-        needs_rebuild = "preview"
-
-    return {
-        "ok": True,
-        "tier": max_tier,
-        "needsRebuild": needs_rebuild,
-        "sourceHash": new_hash,
-        "bundleVersion": str((new_identity or existing_identity).get("bundleVersion") or ""),
-        "lintWarnings": lint_warnings,
-        "history": hist_status,
-        "dirtyTts": compute_dirty_tts_clauses(mutated, read_json_dict(paths["bundlePath"])),
-        "source": mutated,
-    }
 
 
 def apply_undo_or_redo(proj_file: Path, out_dir: Path, direction: str = "undo") -> dict[str, Any]:
     """Undo or redo the last micro-edit snapshot and hot-refresh the preview bundle."""
     proj_file, proj_dir, out_dir = proj_file.resolve(), proj_file.resolve().parent, out_dir.resolve()
-    cur_text = proj_file.read_text(encoding="utf-8")
-    slug = str(json.loads(cur_text).get("slug") or proj_file.stem)
-    hist = EditHistoryStore(out_dir, slug)
-    res = hist.pop_undo(cur_text) if direction == "undo" else hist.pop_redo(cur_text)
-    if res is None:
-        return {"ok": False, "error": "Nothing to undo" if direction == "undo" else "Nothing to redo"}
-    restored_text, label = res
+    with project_edit_lock(proj_dir):
+        cur_text = proj_file.read_text(encoding="utf-8")
+        slug = safe_slug_name(str(json.loads(cur_text).get("slug") or proj_file.stem))
+        hist = EditHistoryStore(out_dir, slug)
+        res = hist.pop_undo(cur_text) if direction == "undo" else hist.pop_redo(cur_text)
+        if res is None:
+            return {"ok": False, "error": "Nothing to undo" if direction == "undo" else "Nothing to redo"}
+        restored_text, label = res
 
-    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(restored_text, encoding="utf-8")
-    tmp_p.replace(proj_file)
+        restored_proj = json.loads(restored_text)
+        atomic_write_text(proj_file, restored_text)
+        new_hash = hashlib.sha256(restored_text.encode("utf-8")).hexdigest()
+        lint_warnings = lint_project(copy.deepcopy(restored_proj), strict_sync=False, proj_dir=proj_dir)
+        paths = resolve_preview_paths(proj_dir, out_dir, slug)
+        existing_identity = read_json_dict(paths["studioPropsPath"])
+        if str(existing_identity.get("mode") or "") == "dry-preview":
+            new_identity = rebuild_dry_preview_bundle(restored_proj, proj_dir, out_dir)
+        else:
+            new_identity = fast_patch_preview_bundle(restored_proj, proj_dir, out_dir, slug)
 
-    restored_proj = json.loads(restored_text)
-    new_hash = hashlib.sha256(restored_text.encode("utf-8")).hexdigest()
-    lint_warnings = lint_project(copy.deepcopy(restored_proj), strict_sync=False, proj_dir=proj_dir)
-    paths = resolve_preview_paths(proj_dir, out_dir, slug)
-    existing_identity = read_json_dict(paths["studioPropsPath"])
-    if str(existing_identity.get("mode") or "") == "dry-preview":
-        new_identity = rebuild_dry_preview_bundle(restored_proj, proj_dir, out_dir)
-    else:
-        new_identity = fast_patch_preview_bundle(restored_proj, proj_dir, out_dir, slug)
-
-    return {
-        "ok": True,
-        "direction": direction,
-        "label": label,
-        "sourceHash": new_hash,
-        "bundleVersion": str((new_identity or existing_identity).get("bundleVersion") or ""),
-        "lintWarnings": lint_warnings,
-        "history": hist.status(current_hash=new_hash),
-        "dirtyTts": compute_dirty_tts_clauses(restored_proj, read_json_dict(paths["bundlePath"])),
-        "source": restored_proj,
-    }
+        return {
+            "ok": True,
+            "direction": direction,
+            "label": label,
+            "sourceHash": new_hash,
+            "bundleVersion": str((new_identity or existing_identity).get("bundleVersion") or ""),
+            "lintWarnings": lint_warnings,
+            "history": hist.status(current_hash=new_hash),
+            "dirtyTts": compute_dirty_tts_clauses(restored_proj, read_json_dict(paths["bundlePath"])),
+            "source": restored_proj,
+        }
 
 
 def set_project_avatar_visibility(proj_file: Path, out_dir: Path, enabled: bool) -> dict[str, Any]:
     """Atomically toggle Little Bear IP (`avatar`) on/off in `video_project*.json` and hot-patch preview bundle in <50ms."""
     proj_file, proj_dir, out_dir = proj_file.resolve(), proj_file.resolve().parent, out_dir.resolve()
-    orig_raw_text = proj_file.read_text(encoding="utf-8")
-    proj = json.loads(orig_raw_text)
-    slug = str(proj.get("slug") or proj_file.stem)
+    with project_edit_lock(proj_dir):
+        orig_raw_text = proj_file.read_text(encoding="utf-8")
+        proj = json.loads(orig_raw_text)
+        slug = safe_slug_name(str(proj.get("slug") or proj_file.stem))
 
-    mutated = copy.deepcopy(proj)
-    prev_av = mutated.get("avatar")
-    if enabled:
-        if isinstance(prev_av, dict):
-            next_av: Any = {**prev_av, "enabled": True}
+        mutated = copy.deepcopy(proj)
+        prev_av = mutated.get("avatar")
+        if enabled:
+            if isinstance(prev_av, dict):
+                next_av: Any = {**prev_av, "enabled": True}
+            else:
+                next_av = "default"
+            mutated["avatar"] = next_av
+            av_cfg = resolve_avatar_config(mutated, proj_dir=proj_dir)
+            if not av_cfg:
+                raise ValueError(
+                    "未检测到全局默认小熊 IP 素材包，请在 .vstudio.local.json 中配置 \"default_avatar\" 目录路径"
+                )
         else:
-            next_av = "default"
-        mutated["avatar"] = next_av
-        av_cfg = resolve_avatar_config(mutated, proj_dir=proj_dir)
-        if not av_cfg:
-            raise ValueError(
-                "未检测到全局默认小熊 IP 素材包，请在 .vstudio.local.json 中配置 \"default_avatar\" 目录路径"
-            )
-    else:
-        if isinstance(prev_av, dict):
-            next_av = {**prev_av, "enabled": False}
-        else:
-            next_av = False
-        mutated["avatar"] = next_av
-        av_cfg = None
+            if isinstance(prev_av, dict):
+                next_av = {**prev_av, "enabled": False}
+            else:
+                next_av = False
+            mutated["avatar"] = next_av
+            av_cfg = None
 
-    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
-    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
-    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
-    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(new_raw_text, encoding="utf-8")
-    tmp_p.replace(proj_file)
+        lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+        new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+        new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+        atomic_write_text(proj_file, new_raw_text)
 
-    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
-        orig_raw_text, new_hash, "显示小熊 IP" if enabled else "隐藏小熊 IP"
-    )
-    paths = resolve_preview_paths(proj_dir, out_dir, slug)
-    existing_identity = read_json_dict(paths["studioPropsPath"])
-    patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
-    if patched is None and not paths["bundlePath"].is_file():
-        patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
+        hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+            orig_raw_text, new_hash, "显示小熊 IP" if enabled else "隐藏小熊 IP"
+        )
+        paths = resolve_preview_paths(proj_dir, out_dir, slug)
+        existing_identity = read_json_dict(paths["studioPropsPath"])
+        patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+        if patched is None and not paths["bundlePath"].is_file():
+            patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
 
-    return {
-        "ok": True,
-        "avatarEnabled": bool(av_cfg),
-        "rawAvatar": mutated["avatar"],
-        "packName": str((av_cfg or {}).get("packName") or ""),
-        "sourceHash": new_hash,
-        "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
-        "lintWarnings": lint_warnings,
-        "history": hist_status,
-    }
+        return {
+            "ok": True,
+            "avatarEnabled": bool(av_cfg),
+            "rawAvatar": mutated["avatar"],
+            "packName": str((av_cfg or {}).get("packName") or ""),
+            "sourceHash": new_hash,
+            "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
+            "lintWarnings": lint_warnings,
+            "history": hist_status,
+        }
 
 
 _VALID_WAVEFORM_STYLES = {"silk_prism", "silk_ribbon", "bars"}
@@ -659,42 +664,41 @@ def set_project_waveform_visibility(
 ) -> dict[str, Any]:
     """Atomically toggle bottom-right voice waveform HUD (`show_waveform`) in `video_project*.json` and hot-patch preview bundle in <50ms."""
     proj_file, proj_dir, out_dir = proj_file.resolve(), proj_file.resolve().parent, out_dir.resolve()
-    orig_raw_text = proj_file.read_text(encoding="utf-8")
-    proj = json.loads(orig_raw_text)
-    slug = str(proj.get("slug") or proj_file.stem)
+    with project_edit_lock(proj_dir):
+        orig_raw_text = proj_file.read_text(encoding="utf-8")
+        proj = json.loads(orig_raw_text)
+        slug = safe_slug_name(str(proj.get("slug") or proj_file.stem))
 
-    mutated = copy.deepcopy(proj)
-    show_wf = bool(enabled)
-    mutated["show_waveform"] = show_wf
-    if style is not None:
-        clean_style = str(style).strip().lower()
-        if clean_style not in _VALID_WAVEFORM_STYLES:
-            raise ValueError(f"Unsupported waveform_style: {style!r}")
-        mutated["waveform_style"] = clean_style
-    wf_style = str(mutated.get("waveform_style") or "silk_prism")
+        mutated = copy.deepcopy(proj)
+        show_wf = bool(enabled)
+        mutated["show_waveform"] = show_wf
+        if style is not None:
+            clean_style = str(style).strip().lower()
+            if clean_style not in _VALID_WAVEFORM_STYLES:
+                raise ValueError(f"Unsupported waveform_style: {style!r}")
+            mutated["waveform_style"] = clean_style
+        wf_style = str(mutated.get("waveform_style") or "silk_prism")
 
-    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
-    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
-    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
-    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(new_raw_text, encoding="utf-8")
-    tmp_p.replace(proj_file)
+        lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+        new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+        new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+        atomic_write_text(proj_file, new_raw_text)
 
-    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
-        orig_raw_text, new_hash, "显示右下角声纹波纹" if show_wf else "隐藏右下角声纹波纹"
-    )
-    paths = resolve_preview_paths(proj_dir, out_dir, slug)
-    existing_identity = read_json_dict(paths["studioPropsPath"])
-    patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
-    if patched is None and not paths["bundlePath"].is_file():
-        patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
+        hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+            orig_raw_text, new_hash, "显示右下角声纹波纹" if show_wf else "隐藏右下角声纹波纹"
+        )
+        paths = resolve_preview_paths(proj_dir, out_dir, slug)
+        existing_identity = read_json_dict(paths["studioPropsPath"])
+        patched = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+        if patched is None and not paths["bundlePath"].is_file():
+            patched = rebuild_dry_preview_bundle(mutated, proj_dir, out_dir)
 
-    return {
-        "ok": True,
-        "showWaveform": show_wf,
-        "waveformStyle": wf_style,
-        "sourceHash": new_hash,
-        "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
-        "lintWarnings": lint_warnings,
-        "history": hist_status,
-    }
+        return {
+            "ok": True,
+            "showWaveform": show_wf,
+            "waveformStyle": wf_style,
+            "sourceHash": new_hash,
+            "bundleVersion": str((patched or existing_identity).get("bundleVersion") or ""),
+            "lintWarnings": lint_warnings,
+            "history": hist_status,
+        }

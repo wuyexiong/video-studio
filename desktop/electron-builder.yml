@@ -7,9 +7,12 @@ directories:
 files:
   - dist/**/*
   - package.json
+afterPack: scripts/after-pack-sign.mjs
 mac:
   category: public.app-category.video
   icon: assets/icon.icns
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
   target:
     - target: dir
       arch:
@@ -20,12 +23,6 @@ mac:
       - CFBundleURLName: Video Studio Protocol
         CFBundleURLSchemes:
           - vstudio
-    CFBundleDocumentTypes:
-      - CFBundleTypeName: Video Studio Project JSON
-        CFBundleTypeRole: Editor
-        LSHandlerRank: Alternate
-        CFBundleTypeExtensions:
-          - json
 dmg:
   title: Video Studio
   backgroundColor: "#171719"

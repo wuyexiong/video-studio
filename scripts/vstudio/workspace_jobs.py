@@ -16,7 +16,8 @@ from typing import Any
 
 from .avatar import resolve_avatar_config
 from .bgm_library import clamp_bgm_duck_db, clamp_bgm_gain_db
-from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable
+from .config import CHROME_PATH, FFMPEG, NODE_BIN, SKILL_ROOT, detect_chrome_executable, find_banned_bgm_reason
+from .fs_sync import atomic_write_json, project_edit_lock
 from .encode_profile import (
     DEFAULT_CODEC,
     DEFAULT_CRF_BY_CODEC,
@@ -36,7 +37,6 @@ from .project_editor import (
     resolve_preview_paths,
 )
 from .review_server import _read_json_safe
-from .studio_daemon import atomic_write_json
 
 
 _MAX_RECENT_PROJECTS = 24
@@ -130,7 +130,10 @@ def build_job_command(
     elif raw_avatar is True or (isinstance(raw_avatar, str) and raw_avatar.strip().lower() in {"on", "true", "default"}):
         cmd.extend(["--avatar", "default"])
     elif isinstance(raw_avatar, str) and raw_avatar.strip() and raw_avatar.strip().lower() != "auto":
-        cmd.extend(["--avatar", raw_avatar.strip()])
+        av_val = raw_avatar.strip()
+        if av_val.startswith("-"):
+            raise ValueError("Invalid avatar path/name (cannot start with '-')")
+        cmd.extend(["--avatar", av_val])
     elif payload.get("noAvatar") is True:
         cmd.append("--no-avatar")
 
@@ -155,7 +158,13 @@ def build_job_command(
     else:
         if has_custom_bgm:
             assert isinstance(raw_bgm, str)
-            cmd.extend(["--bgm", raw_bgm.strip()])
+            bgm_val = raw_bgm.strip()
+            if bgm_val.startswith("-"):
+                raise ValueError("Invalid BGM path/name (cannot start with '-')")
+            banned = find_banned_bgm_reason(bgm_val)
+            if banned:
+                raise ValueError(f"Banned BGM track: {banned}")
+            cmd.extend(["--bgm", bgm_val])
         if payload.get("bgmGainDb") is not None:
             cmd.extend(["--bgm-gain-db", str(clamp_bgm_gain_db(payload.get("bgmGainDb")))])
         if payload.get("bgmDuckDb") is not None:
@@ -233,7 +242,9 @@ class JobRecord:
         self.error = ""
         self.output_path = ""
         self.logs: list[str] = []
+        self.log_seq: int = 0
         self.proc: subprocess.Popen[str] | None = None
+        self.proc_lock = threading.Lock()
         self.cond = threading.Condition()
 
     def to_dict(self, include_logs: bool = False) -> dict[str, Any]:
@@ -253,7 +264,7 @@ class JobRecord:
             "returnCode": self.return_code,
             "error": self.error,
             "outputPath": self.output_path,
-            "logCount": len(self.logs),
+            "logCount": self.log_seq,
         }
         if include_logs:
             d["logs"] = list(self.logs[-200:])
@@ -276,19 +287,41 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def find_running_job_for(self, project_dir: str, edition_id: str) -> JobRecord | None:
+    def find_running_job_for(self, project_dir: str, edition_id: str | None = None) -> JobRecord | None:
         resolved_dir = str(Path(project_dir).resolve())
         with self._lock:
-            for jid in reversed(self._order):
-                rec = self._jobs.get(jid)
-                if (
-                    rec is not None
-                    and rec.status == "running"
-                    and rec.edition_id == edition_id
-                    and str(Path(rec.project_dir).resolve()) == resolved_dir
-                ):
-                    return rec
+            return self._find_running_unlocked(resolved_dir, edition_id)
+
+    def _find_running_unlocked(self, resolved_dir: str, edition_id: str | None = None) -> JobRecord | None:
+        for jid in reversed(self._order):
+            rec = self._jobs.get(jid)
+            if (
+                rec is not None
+                and rec.status == "running"
+                and (edition_id is None or rec.edition_id == edition_id)
+                and str(Path(rec.project_dir).resolve()) == resolved_dir
+            ):
+                return rec
         return None
+
+    def _prune_old_jobs_unlocked(self, max_keep: int = 48) -> None:
+        if len(self._order) <= max_keep:
+            return
+        keep_ids: list[str] = []
+        terminal_kept = 0
+        for jid in reversed(self._order):
+            rec = self._jobs.get(jid)
+            if rec is None:
+                continue
+            if rec.status == "running":
+                keep_ids.append(jid)
+            elif terminal_kept < max_keep:
+                keep_ids.append(jid)
+                terminal_kept += 1
+            else:
+                self._jobs.pop(jid, None)
+        keep_ids.reverse()
+        self._order = keep_ids
 
     def start_subprocess_job(
         self,
@@ -301,16 +334,59 @@ class JobManager:
         cmd: list[str],
         cwd: Path,
         expected_output: str = "",
+        prevent_duplicate_edition: bool = False,
     ) -> JobRecord:
+        resolved_dir = str(Path(project_dir).resolve())
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         rec = JobRecord(job_id, kind, label, project_dir, edition_id, slug, out_dir, cmd)
         rec.output_path = expected_output
         with self._lock:
+            if prevent_duplicate_edition:
+                existing = self._find_running_unlocked(resolved_dir, edition_id)
+                if existing is not None:
+                    raise RuntimeError(f"当前版本已有后台任务「{existing.label}」正在运行，请等待完成或先点击停止。")
             self._jobs[job_id] = rec
             self._order.append(job_id)
+            self._prune_old_jobs_unlocked()
+
+        def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+            with rec.proc_lock:
+                if proc.poll() is None:
+                    if os.name != "nt":
+                        try:
+                            os.killpg(proc.pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            return
+                    else:
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=2.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if os.name != "nt":
+                    # Even if group leader exited, escalate SIGKILL if any grandchild in pgid survived holding pipes
+                    try:
+                        os.killpg(proc.pid, 0)
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                elif proc.poll() is None:
+                    proc.kill()
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        pass
 
         def _runner() -> None:
+            proc: subprocess.Popen[str] | None = None
             try:
+                with rec.cond:
+                    if rec.status == "cancelled":
+                        rec.finished_at = round(time.time(), 3)
+                        rec.stage = "已取消"
+                        rec.cond.notify_all()
+                        return
                 env = dict(os.environ)
                 env["PYTHONUNBUFFERED"] = "1"
                 extra_dirs: list[str] = []
@@ -331,17 +407,25 @@ class JobManager:
                     env=env,
                     start_new_session=(os.name != "nt"),
                 )
-                rec.proc = proc
+                cancelled_on_spawn = False
+                with rec.cond:
+                    rec.proc = proc
+                    if rec.status == "cancelled":
+                        cancelled_on_spawn = True
+                if cancelled_on_spawn:
+                    _terminate_process_group(proc)
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
                     line = raw_line.rstrip("\r\n")
                     with rec.cond:
                         rec.logs.append(line)
+                        rec.log_seq += 1
                         if len(rec.logs) > 400:
                             rec.logs = rec.logs[-400:]
                         rec.progress, rec.stage = parse_job_progress(line, rec.progress, rec.stage)
                         rec.cond.notify_all()
-                rc = proc.wait()
+                with rec.proc_lock:
+                    rc = proc.wait()
                 with rec.cond:
                     rec.return_code = rc
                     rec.finished_at = round(time.time(), 3)
@@ -363,8 +447,16 @@ class JobManager:
                     rec.stage = "启动异常"
                     rec.error = str(exc)
                     rec.logs.append(f"[ERROR] {exc}")
+                    rec.log_seq += 1
                     rec.cond.notify_all()
+            finally:
+                if proc is not None and proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
 
+        rec._killer = _terminate_process_group  # type: ignore[attr-defined]
         threading.Thread(target=_runner, name=f"vstudio-{job_id}", daemon=True).start()
         return rec
 
@@ -378,30 +470,11 @@ class JobManager:
             rec.status = "cancelled"
             rec.stage = "正在终止..."
             proc = rec.proc
+            killer = getattr(rec, "_killer", None)
             rec.cond.notify_all()
-        if proc and proc.poll() is None:
+        if proc is not None and callable(killer):
             try:
-                if os.name != "nt":
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        return True
-                else:
-                    proc.terminate()
-                try:
-                    proc.wait(timeout=2.5)
-                except subprocess.TimeoutExpired:
-                    if os.name != "nt":
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        proc.kill()
-                    try:
-                        proc.wait(timeout=1.5)
-                    except subprocess.TimeoutExpired:
-                        pass
+                killer(proc)
             except Exception:
                 pass
         return True
@@ -420,6 +493,7 @@ class WorkspaceState:
         self.dist_dir = dist_dir.resolve()
         self.state_path = (state_path or default_desktop_state_path()).resolve()
         self._lock = threading.RLock()
+        self._context_gen: int = 0
         self.active_project_dir: Path | None = None
         self.active_edition_id: str = ""
         self._active_fast_meta: dict[str, Any] | None = None
@@ -524,18 +598,18 @@ class WorkspaceState:
             self._save_persisted()
 
     def open_project(self, target_path: str | Path, edition_id: str | None = None, auto_dry_preview: bool = True) -> dict[str, Any]:
-        with self._lock:
-            info = discover_project_dir(target_path)
-            editions = info["editions"]
-            chosen = next((ed for ed in editions if edition_id and ed["editionId"] == edition_id), None)
-            if chosen is None:
-                chosen = next((ed for ed in editions if ed["editionId"] == info["defaultEditionId"]), editions[0])
+        info = discover_project_dir(target_path)
+        editions = info["editions"]
+        chosen = next((ed for ed in editions if edition_id and ed["editionId"] == edition_id), None)
+        if chosen is None:
+            chosen = next((ed for ed in editions if ed["editionId"] == info["defaultEditionId"]), editions[0])
 
-            proj_dir = Path(info["projectDir"]).resolve()
-            proj_file = Path(chosen["projectFile"]).resolve()
-            out_dir = Path(chosen["outDir"]).resolve()
-            slug = str(chosen["slug"])
+        proj_dir = Path(info["projectDir"]).resolve()
+        proj_file = Path(chosen["projectFile"]).resolve()
+        out_dir = Path(chosen["outDir"]).resolve()
+        slug = str(chosen["slug"])
 
+        with project_edit_lock(proj_dir):
             try:
                 proj_obj = json.loads(proj_file.read_text(encoding="utf-8"))
             except Exception as exc:
@@ -575,9 +649,12 @@ class WorkspaceState:
                 except Exception:
                     pass
 
+        with self._lock:
+            self._context_gen += 1
             self.active_project_dir = proj_dir
             self.active_edition_id = chosen["editionId"]
             self._active_fast_meta = {
+                "gen": self._context_gen,
                 "projDir": proj_dir,
                 "projFile": proj_file,
                 "outDir": out_dir,
@@ -589,9 +666,21 @@ class WorkspaceState:
 
     def close_project(self) -> None:
         with self._lock:
+            self._context_gen += 1
             self.active_project_dir = None
             self.active_edition_id = ""
             self._active_fast_meta = None
+
+    def close_if_active(self, target_dir: Path) -> bool:
+        resolved = target_dir.resolve()
+        with self._lock:
+            if self.active_project_dir is not None and self.active_project_dir.resolve() == resolved:
+                self._context_gen += 1
+                self.active_project_dir = None
+                self.active_edition_id = ""
+                self._active_fast_meta = None
+                return True
+            return False
 
     def active_fast_paths(self) -> dict[str, Any] | None:
         """Zero-walk fast-path returning active project paths without re-scanning `.vstudio_cache` or `preview_bundle.json`."""
@@ -600,7 +689,13 @@ class WorkspaceState:
                 self._active_fast_meta = None
                 return None
             meta = self._active_fast_meta
-        if meta is None or not Path(meta["projFile"]).is_file():
+            valid_meta = (
+                meta is not None
+                and meta.get("gen") == self._context_gen
+                and meta.get("projDir") == self.active_project_dir
+                and meta.get("edition", {}).get("editionId") == self.active_edition_id
+            )
+        if not valid_meta or meta is None or not Path(meta["projFile"]).is_file():
             return self.active_paths()
         proj_dir: Path = meta["projDir"]
         out_dir: Path = meta["outDir"]
@@ -631,21 +726,24 @@ class WorkspaceState:
             return info, chosen
 
     def active_paths(self) -> dict[str, Any] | None:
-        info, chosen = self.get_active_context()
-        if not info or not chosen:
-            return None
-        proj_dir = Path(info["projectDir"]).resolve()
-        proj_file = Path(chosen["projectFile"]).resolve()
-        out_dir = Path(chosen["outDir"]).resolve()
-        slug = str(chosen["slug"])
         with self._lock:
-            self._active_fast_meta = {
-                "projDir": proj_dir,
-                "projFile": proj_file,
-                "outDir": out_dir,
-                "slug": slug,
-                "edition": dict(chosen),
-            }
+            gen_before = self._context_gen
+            info, chosen = self.get_active_context()
+            if not info or not chosen:
+                return None
+            proj_dir = Path(info["projectDir"]).resolve()
+            proj_file = Path(chosen["projectFile"]).resolve()
+            out_dir = Path(chosen["outDir"]).resolve()
+            slug = str(chosen["slug"])
+            if self._context_gen == gen_before and self.active_project_dir == proj_dir:
+                self._active_fast_meta = {
+                    "gen": self._context_gen,
+                    "projDir": proj_dir,
+                    "projFile": proj_file,
+                    "outDir": out_dir,
+                    "slug": slug,
+                    "edition": dict(chosen),
+                }
         return {
             "project": info,
             "edition": chosen,

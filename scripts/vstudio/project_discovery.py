@@ -10,91 +10,16 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .avatar import resolve_avatar_config
-from .config import VALID_PRIMITIVES, sha256_str
-from .schema_validator import (
-    PRIMITIVE_ALLOWED_KEYS,
-    PRIMITIVE_ALLOWED_MODES,
-    PRIMITIVE_SPECIFIC_KEYS,
-    UNIVERSAL_HEADER_KEYS,
-    VALID_TONES,
-    _LIST_KEYS,
-    _NUMERIC_KEYS,
-)
+from .config import RUNTIME_DIR, sha256_str
 from .hyperframes_manager import discover_hyperframes_subdirs
+from .project_assets_and_cache import (  # noqa: F401
+    ALLOWED_ASSET_EXTS,
+    MEDIA_FIELD_KEYS,
+    build_primitive_specs,
+    clean_project_cache,
+    import_project_asset,
+)
 from .studio_daemon import resolve_preview_key
-
-
-MEDIA_FIELD_KEYS = ("imageFile", "secondaryImageFile", "videoFile", "avatarFile")
-ALLOWED_ASSET_EXTS = {
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".svg",
-    ".gif",
-    ".mp4",
-    ".mov",
-    ".webm",
-    ".wav",
-    ".m4a",
-    ".mp3",
-}
-_PILL_BUDGET_KEYS = {
-    "badge",
-    "leftPill",
-    "rightPill",
-    "topPillTag",
-    "clickedLabel",
-    "primaryAction",
-    "secondaryAction",
-    "topPill",
-}
-_TITLE_BUDGET_KEYS = {
-    "title",
-    "topTitle",
-    "headline",
-    "header",
-    "leftTitle",
-    "rightTitle",
-    "arch1Title",
-    "arch2Title",
-    "baseTitle",
-    "hubTitle",
-    "centerTitle",
-    "role",
-    "hudTitle",
-    "cardTitle",
-    "lockTitle",
-    "specTitle",
-    "appTitle",
-    "prodTitle",
-    "cleanVmTitle",
-    "manifestTitle",
-    "windowTitle",
-    "heading",
-    "docTitle",
-}
-_DETAIL_BUDGET_KEYS = {
-    "subtitle",
-    "subheadline",
-    "detail",
-    "note",
-    "metricLabel",
-    "hudSubtext",
-    "leftSub",
-    "rightSub",
-    "leftDetail",
-    "rightDetail",
-    "arch1Desc",
-    "arch2Desc",
-    "bottomCaption",
-    "failBanner",
-    "footerWarning",
-    "footnote",
-    "caption",
-    "subText",
-}
 
 
 _FILE_SHA256_CACHE: dict[str, tuple[int, int, str]] = {}
@@ -164,7 +89,9 @@ def _read_bundle_duration_fast(bundle_path: Path) -> tuple[float, str]:
 
 
 def safe_slug_name(slug: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(slug or "project")).strip("_") or "project"
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(slug or "project"))
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip("._-")
+    return cleaned or "project"
 
 
 def read_json_dict(path: Path) -> dict[str, Any]:
@@ -278,13 +205,27 @@ def _resolve_edition_out_dir(proj_dir: Path, proj_file: Path, lang: str) -> Path
 
 def resolve_preview_paths(proj_dir: Path, out_dir: Path, slug: str) -> dict[str, Path]:
     """Locate staged preview studio props, preview bundle JSON, and public root for an edition."""
-    studio_props_path = out_dir / f"preview_{slug}_studio_props.json"
-    preview_props_path = out_dir / f"preview_{slug}_props.json"
+    proj_dir_res = proj_dir.resolve()
+    out_dir_res = out_dir.resolve()
+    safe_slug = safe_slug_name(slug)
+    studio_props_path = out_dir_res / f"preview_{safe_slug}_studio_props.json"
+    preview_props_path = out_dir_res / f"preview_{safe_slug}_props.json"
     identity = read_json_dict(studio_props_path)
-    pub_root_str = str(identity.get("publicRoot") or "")
-    public_root = Path(pub_root_str).resolve() if pub_root_str else (out_dir / ".vstudio_cache" / "studio_public").resolve()
-    preview_key = str(identity.get("previewKey") or "") or resolve_preview_key(slug, proj_dir, public_root=public_root)
-    preview_pub_dir = public_root / preview_key
+    default_pub = (out_dir_res / ".vstudio_cache" / "studio_public").resolve()
+    runtime_pub = (RUNTIME_DIR / "public").resolve()
+    pub_root_str = str(identity.get("publicRoot") or "").strip()
+    public_root = default_pub
+    if pub_root_str:
+        cand_pub = Path(pub_root_str).resolve()
+        if cand_pub.is_relative_to(proj_dir_res) or cand_pub.is_relative_to(out_dir_res) or cand_pub.is_relative_to(runtime_pub):
+            public_root = cand_pub
+    raw_key = str(identity.get("previewKey") or "").strip("/")
+    default_key = resolve_preview_key(safe_slug, proj_dir_res, public_root=public_root)
+    preview_key = raw_key if (raw_key and ".." not in Path(raw_key).parts) else default_key
+    preview_pub_dir = (public_root / preview_key).resolve()
+    if not preview_pub_dir.is_relative_to(public_root):
+        preview_key = default_key
+        preview_pub_dir = (public_root / preview_key).resolve()
     return {
         "studioPropsPath": studio_props_path,
         "previewPropsPath": preview_props_path,
@@ -296,12 +237,17 @@ def resolve_preview_paths(proj_dir: Path, out_dir: Path, slug: str) -> dict[str,
 
 
 def stage_single_media_ref(proj_dir: Path, raw_ref: str, preview_pub_dir: Path, preview_rel: str) -> str:
-    if not raw_ref:
+    if not raw_ref or "\x00" in raw_ref:
         return ""
     if raw_ref.startswith(f"{preview_rel}/") and (preview_pub_dir / raw_ref[len(preview_rel) + 1 :]).is_file():
         return raw_ref
-    src_f = (proj_dir / raw_ref).resolve()
-    if not src_f.is_file():
+    if Path(raw_ref).is_absolute():
+        return ""
+    proj_dir_res = proj_dir.resolve()
+    src_f = (proj_dir_res / raw_ref).resolve()
+    if not src_f.is_relative_to(proj_dir_res) or not src_f.is_file():
+        return ""
+    if src_f.suffix.lower() not in ALLOWED_ASSET_EXTS:
         return ""
     f_st = src_f.stat()
     f_sig = sha256_str(f"{src_f}|{f_st.st_size}|{f_st.st_mtime_ns}")[:8]
@@ -342,20 +288,30 @@ def find_edition_cover(proj_dir: Path, lang: str, out_dir: Path, slug: str) -> t
       3. Project-root `cover*` / `thumbnail*` image
       4. Fallback to `<out_dir>/<slug>_qa_sheet.jpg` or `<out_dir>/<slug>_storyboard_sheet.jpg`
     """
+    proj_dir_res = proj_dir.resolve()
+    out_dir_res = out_dir.resolve()
+
+    def _contained_file(p: Path) -> bool:
+        try:
+            rp = p.resolve()
+            return p.is_file() and (rp.is_relative_to(proj_dir_res) or rp.is_relative_to(out_dir_res))
+        except OSError:
+            return False
+
     folder_order = ("covers_en", "covers") if lang == "en" else ("covers", "covers_en")
     for folder_name in folder_order:
         cdir = proj_dir / folder_name
-        if not cdir.is_dir():
+        if not cdir.is_dir() or cdir.is_symlink():
             continue
         cands: list[Path] = []
         for p in cdir.iterdir():
             if p.name.startswith("."):
                 continue
-            if p.is_file() and p.suffix.lower() in _COVER_IMAGE_EXTS:
+            if _contained_file(p) and p.suffix.lower() in _COVER_IMAGE_EXTS:
                 cands.append(p)
-            elif p.is_dir():
+            elif p.is_dir() and not p.is_symlink():
                 for sub in p.iterdir():
-                    if not sub.name.startswith(".") and sub.is_file() and sub.suffix.lower() in _COVER_IMAGE_EXTS:
+                    if not sub.name.startswith(".") and _contained_file(sub) and sub.suffix.lower() in _COVER_IMAGE_EXTS:
                         cands.append(sub)
         if cands:
             cands.sort(key=_score_cover_candidate, reverse=True)
@@ -364,7 +320,7 @@ def find_edition_cover(proj_dir: Path, lang: str, out_dir: Path, slug: str) -> t
     root_cands = [
         p
         for p in proj_dir.iterdir()
-        if p.is_file()
+        if _contained_file(p)
         and not p.name.startswith(".")
         and p.suffix.lower() in _COVER_IMAGE_EXTS
         and any(k in p.stem.lower() for k in ("cover", "thumb", "poster"))
@@ -373,11 +329,12 @@ def find_edition_cover(proj_dir: Path, lang: str, out_dir: Path, slug: str) -> t
         root_cands.sort(key=_score_cover_candidate, reverse=True)
         return root_cands[0].resolve(), "cover"
 
-    qa_path = out_dir / f"{slug}_qa_sheet.jpg"
-    if qa_path.is_file():
+    safe_slug = safe_slug_name(slug)
+    qa_path = out_dir / f"{safe_slug}_qa_sheet.jpg"
+    if _contained_file(qa_path):
         return qa_path.resolve(), "qa"
-    sb_path = out_dir / f"{slug}_storyboard_sheet.jpg"
-    if sb_path.is_file():
+    sb_path = out_dir / f"{safe_slug}_storyboard_sheet.jpg"
+    if _contained_file(sb_path):
         return sb_path.resolve(), "storyboard"
     return None, ""
 
@@ -417,9 +374,18 @@ def find_edition_publish_guide_html(proj_dir: Path, lang: str, out_dir: Path) ->
         then falls back to EN publish HTML if only EN exists.
     Searches project root first (so relative `./covers/...` paths resolve cleanly), then `out_dir`.
     """
+    proj_dir_res = proj_dir.resolve()
+    out_dir_res = out_dir.resolve()
     search_dirs: list[Path] = [proj_dir]
-    if out_dir.resolve() != proj_dir.resolve() and out_dir.is_dir():
+    if out_dir_res != proj_dir_res and out_dir.is_dir() and not out_dir.is_symlink():
         search_dirs.append(out_dir)
+
+    def _is_safe_guide(cand: Path) -> bool:
+        try:
+            rp = cand.resolve()
+            return cand.is_file() and (rp.is_relative_to(proj_dir_res) or rp.is_relative_to(out_dir_res))
+        except OSError:
+            return False
 
     primary_names = _EN_PUBLISH_HTML_NAMES if lang == "en" else _ZH_PUBLISH_HTML_NAMES
     fallback_names = _ZH_PUBLISH_HTML_NAMES if lang == "en" else _EN_PUBLISH_HTML_NAMES
@@ -427,7 +393,7 @@ def find_edition_publish_guide_html(proj_dir: Path, lang: str, out_dir: Path) ->
     for d in search_dirs:
         for fname in primary_names:
             cand = d / fname
-            if cand.is_file():
+            if _is_safe_guide(cand):
                 return cand.resolve()
 
     def _scan_publish_htmls(want_en: bool) -> Path | None:
@@ -435,7 +401,7 @@ def find_edition_publish_guide_html(proj_dir: Path, lang: str, out_dir: Path) ->
             cands: list[Path] = []
             try:
                 for p in d.iterdir():
-                    if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in {".html", ".htm"}:
+                    if not _is_safe_guide(p) or p.name.startswith(".") or p.suffix.lower() not in {".html", ".htm"}:
                         continue
                     low = p.stem.lower()
                     if "publish" not in low:
@@ -456,7 +422,7 @@ def find_edition_publish_guide_html(proj_dir: Path, lang: str, out_dir: Path) ->
     for d in search_dirs:
         for fname in fallback_names:
             cand = d / fname
-            if cand.is_file():
+            if _is_safe_guide(cand):
                 return cand.resolve()
 
     return _scan_publish_htmls(lang != "en")
@@ -478,8 +444,9 @@ def inspect_edition(proj_dir: Path, proj_file: Path) -> dict[str, Any]:
         lang = "en" if raw.get("default_preset") == "en" or edition_id.endswith("_en") else "zh"
         label = edition_id
 
-    slug = str(raw.get("slug") or proj_file.stem)
-    title = str(raw.get("title") or slug)
+    raw_slug = str(raw.get("slug") or proj_file.stem)
+    slug = safe_slug_name(raw_slug)
+    title = str(raw.get("title") or raw_slug)
     out_dir = _resolve_edition_out_dir(proj_dir, proj_file, lang)
     chapters = raw.get("chapters") if isinstance(raw.get("chapters"), list) else []
     scene_count = 0
@@ -657,152 +624,3 @@ def discover_project_dir(target_path: Path | str) -> dict[str, Any]:
         "ttsCacheBytes": sum(int(ed.get("ttsCacheBytes") or 0) for ed in editions),
         "updatedAt": max((float(ed.get("updatedAt") or 0.0) for ed in editions), default=0.0),
     }
-
-
-def build_primitive_specs(proj: dict[str, Any] | None = None, proj_dir: Path | None = None) -> dict[str, Any]:
-    """Export schema metadata for all 40 primitives + copy-diet budgets + active avatar moods."""
-    primitives_meta: dict[str, Any] = {}
-    for prim in sorted(VALID_PRIMITIVES):
-        fields_meta: dict[str, dict[str, Any]] = {}
-        for k in sorted(PRIMITIVE_ALLOWED_KEYS.get(prim, set())):
-            if k in {"tone", "topAccentTone"}:
-                ftype = "tone"
-            elif k == "mode" and prim in PRIMITIVE_ALLOWED_MODES:
-                ftype = "mode"
-            elif k == "objectFit":
-                ftype = "enum"
-            elif k in {"fullBleed", "showTrunkLock", "showRecIndicator", "highlightLastRule"}:
-                ftype = "boolean"
-            elif k in MEDIA_FIELD_KEYS:
-                ftype = "media"
-            elif k in _NUMERIC_KEYS or k.endswith("Clause") or (k == "rows" and prim != "row_permission_table"):
-                ftype = "number"
-            elif k in _LIST_KEYS:
-                ftype = "json"
-            else:
-                ftype = "string"
-
-            f_info: dict[str, Any] = {"type": ftype, "section": "header" if k in UNIVERSAL_HEADER_KEYS else "specific"}
-            if k in _PILL_BUDGET_KEYS:
-                f_info["cjkBudget"] = {"target": 6, "max": 7, "kind": "pill"}
-            elif k in _TITLE_BUDGET_KEYS:
-                f_info["cjkBudget"] = {"target": 8, "max": 9, "kind": "title"}
-            elif k in _DETAIL_BUDGET_KEYS:
-                f_info["cjkBudget"] = {"target": 12, "max": 14, "kind": "detail"}
-            if ftype == "mode":
-                f_info["options"] = sorted(PRIMITIVE_ALLOWED_MODES[prim])
-            elif ftype == "tone":
-                f_info["options"] = sorted(VALID_TONES)
-            elif k == "objectFit":
-                f_info["options"] = ["contain", "cover"]
-            fields_meta[k] = f_info
-
-        primitives_meta[prim] = {
-            "headerKeys": sorted(UNIVERSAL_HEADER_KEYS),
-            "specificKeys": sorted(PRIMITIVE_SPECIFIC_KEYS.get(prim, set())),
-            "modes": sorted(PRIMITIVE_ALLOWED_MODES.get(prim, set())),
-            "fields": fields_meta,
-        }
-
-    avatar_moods = ["normal", "hello", "idea", "emphasize", "inspect", "approve", "question", "awkward", "wait", "alert"]
-    avatar_pack_name = ""
-    if proj is not None:
-        try:
-            av_cfg = resolve_avatar_config(proj, proj_dir=proj_dir)
-            if av_cfg and av_cfg.get("availableMoods"):
-                avatar_moods = sorted(set(["normal", *av_cfg["availableMoods"]]))
-                avatar_pack_name = str(av_cfg.get("packName") or "")
-        except Exception:
-            pass
-
-    return {
-        "primitives": primitives_meta,
-        "tones": sorted(VALID_TONES),
-        "mediaFields": list(MEDIA_FIELD_KEYS),
-        "availableAvatarMoods": avatar_moods,
-        "avatarPackName": avatar_pack_name,
-        "sceneTotalCjkLimit": 45,
-    }
-
-
-def import_project_asset(
-    proj_dir: Path,
-    edition_lang: str,
-    source_path: Path,
-    out_dir: Path | None = None,
-    slug: str = "",
-) -> dict[str, Any]:
-    """Copy a local image/video/audio file into `<proj_dir>/assets/<lang>/` and return its project-relative path."""
-    proj_dir = proj_dir.resolve()
-    src = Path(source_path).expanduser().resolve()
-    if not src.is_file():
-        raise FileNotFoundError(f"Asset file not found: {src}")
-    ext = src.suffix.lower()
-    if ext not in ALLOWED_ASSET_EXTS:
-        raise ValueError(f"Unsupported asset file type '{ext}'. Allowed: {sorted(ALLOWED_ASSET_EXTS)}")
-
-    assets_dir = proj_dir / "assets" / ("en" if edition_lang == "en" else "zh")
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    if src.is_relative_to(proj_dir):
-        rel_path = src.relative_to(proj_dir).as_posix()
-        dst = src
-    else:
-        clean_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", src.stem).strip("_") or "asset"
-        dst = assets_dir / f"{clean_stem}_{compute_file_sha256(src)[:8]}{ext}"
-        if not dst.is_file():
-            shutil.copy2(src, dst)
-        rel_path = dst.relative_to(proj_dir).as_posix()
-
-    staged_url = ""
-    if out_dir and slug:
-        paths = resolve_preview_paths(proj_dir, out_dir, slug)
-        if paths["bundlePath"].is_file():
-            staged_url = stage_single_media_ref(proj_dir, rel_path, paths["previewPubDir"], str(paths["previewKey"]))
-    return {"ok": True, "relativePath": rel_path, "absolutePath": str(dst), "fileName": dst.name, "stagedPath": staged_url}
-
-
-def clean_project_cache(proj_dir: Path, mode: str = "all") -> dict[str, Any]:
-    """
-    Safely clean `.vstudio_cache` under `video_output*` inside `proj_dir` while ALWAYS preserving
-    tiny user metadata (`review_notes_*.json`, `edit_history_*`, `prev_preview_manifest_*`), project JSONs, and final exports.
-    - mode="render": removes only heavy disposable render/export/temp caches (keeps real-voice preview & TTS cache!).
-    - mode="all": removes render + TTS + staged preview (`studio_public/`) and stale `preview_*_props.json` pointers.
-    """
-    clean_mode = "render" if str(mode or "").strip().lower() == "render" else "all"
-    proj_dir = proj_dir.resolve()
-    reclaimed = 0
-    removed_paths: list[str] = []
-    for child in proj_dir.iterdir():
-        if not (child.is_dir() and child.name.startswith("video_output")):
-            continue
-        cache_dir = child / ".vstudio_cache"
-        if cache_dir.is_dir():
-            entries = list(cache_dir.iterdir())
-            stale_chaps = _find_stale_chapter_wavs(entries)
-            for entry in entries:
-                kind = _classify_cache_entry(entry.name, stale_chap_wavs=stale_chaps)
-                if kind == "keep":
-                    continue
-                if clean_mode == "render" and kind in {"preview", "tts"}:
-                    continue
-                try:
-                    sz = dir_size_bytes(entry) if entry.is_dir() else entry.stat().st_size
-                except OSError:
-                    sz = 0
-                if entry.is_dir():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    entry.unlink(missing_ok=True)
-                reclaimed += sz
-                removed_paths.append(str(entry))
-        if clean_mode == "all":
-            for stale_name in ("preview_*_studio_props.json", "preview_*_props.json"):
-                for stale_f in child.glob(stale_name):
-                    if stale_f.is_file():
-                        try:
-                            reclaimed += stale_f.stat().st_size
-                        except OSError:
-                            pass
-                        stale_f.unlink(missing_ok=True)
-                        removed_paths.append(str(stale_f))
-    return {"ok": True, "mode": clean_mode, "reclaimedBytes": reclaimed, "removedDirs": removed_paths}

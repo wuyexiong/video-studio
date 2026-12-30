@@ -16,9 +16,13 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 if __name__ == "__main__":
-    try:
-        import numpy  # noqa: F401
-    except ModuleNotFoundError:
+    _need_reexec = sys.version_info < (3, 10)
+    if not _need_reexec:
+        try:
+            import numpy  # noqa: F401
+        except ModuleNotFoundError:
+            _need_reexec = True
+    if _need_reexec:
         _root = Path(__file__).resolve().parent.parent
         _cand_py = os.environ.get("VSTUDIO_PYTHON")
         if not _cand_py:
@@ -34,57 +38,24 @@ if __name__ == "__main__":
             os.execv(_cand_py, [_cand_py, *sys.argv])
 
 from vstudio.config import (
-    SKILL_ROOT,
-    RUNTIME_DIR,
-    CAPTURE_SCRIPT,
-    REMOTION_BIN,
-    CHROME_PATH,
-    FFMPEG,
+    SKILL_ROOT, RUNTIME_DIR, CAPTURE_SCRIPT, REMOTION_BIN, CHROME_PATH, FFMPEG,
     DEFAULT_VOICE_ID, DEFAULT_AVATAR_DIR, AVATAR_DEFAULTS, TTS_API_URL,
-    VOICE_CLONE_ROOT,
-    VOICE_REGISTRY_PATH,
-    PROMPT_DIR,
-    VOICE_PRESETS,
-    VALID_PRIMITIVES,
-    EMOJI_RE,
-    NUMBER_CHARS,
-    detect_binary,
-    detect_chrome_executable,
-    load_local_config,
-    sha256_str,
-    compute_runtime_source_hash,
+    VOICE_CLONE_ROOT, VOICE_REGISTRY_PATH, PROMPT_DIR, VOICE_PRESETS, VALID_PRIMITIVES,
+    EMOJI_RE, NUMBER_CHARS, detect_binary, detect_chrome_executable, load_local_config,
+    sha256_str, compute_runtime_source_hash,
 )
 from vstudio.avatar import (
-    discover_avatar_sprites,
-    extract_clause_avatar_mood,
-    extract_scene_avatar_fields,
-    is_chinese_video_project,
-    resolve_avatar_config,
-    resolve_default_show_subtitles,
-    stage_avatar_pack,
+    discover_avatar_sprites, extract_clause_avatar_mood, extract_scene_avatar_fields,
+    is_chinese_video_project, resolve_avatar_config, resolve_default_show_subtitles, stage_avatar_pack,
 )
 from vstudio.voice_registry import (
-    _ACTIVE_SERVER_WEIGHTS,
-    resolve_voice_aux_refs,
-    load_voice_registry,
-    resolve_voice_entry,
-    resolve_voice_preset,
-    ensure_voice_weights_on_server,
-    normalize_clause_rms,
-    ensure_tts_server,
+    _ACTIVE_SERVER_WEIGHTS, resolve_voice_aux_refs, load_voice_registry, resolve_voice_entry,
+    resolve_voice_preset, ensure_voice_weights_on_server, normalize_clause_rms, ensure_tts_server,
 )
 from vstudio.text_norm import (
-    count_units,
-    count_cjk,
-    derive_display_text_from_tts,
-    normalize_clause_entry,
-    normalize_project_clauses,
-    _LETTER_ACRONYMS,
-    _HOT_WHOLE_WORDS,
-    _PRESERVE_EXACT_CASE,
-    _fmt_num_str,
-    verbalize_zh_cardinal, verbalize_en_cardinal,
-    normalize_tts_text,
+    count_units, count_cjk, derive_display_text_from_tts, normalize_clause_entry,
+    normalize_project_clauses, _LETTER_ACRONYMS, _HOT_WHOLE_WORDS, _PRESERVE_EXACT_CASE,
+    _fmt_num_str, verbalize_zh_cardinal, verbalize_en_cardinal, normalize_tts_text,
 )
 from vstudio.linter import (
     describe_primitives, audit_scene_canvas_copy, audit_evidence_ratio, format_evidence_telemetry,
@@ -176,59 +147,23 @@ from vstudio.preview_review import (
 )
 
 __all__ = [
-    "SKILL_ROOT",
-    "RUNTIME_DIR",
-    "CAPTURE_SCRIPT",
-    "REMOTION_BIN",
-    "CHROME_PATH",
-    "FFMPEG",
+    "SKILL_ROOT", "RUNTIME_DIR", "CAPTURE_SCRIPT", "REMOTION_BIN", "CHROME_PATH", "FFMPEG",
     "DEFAULT_VOICE_ID", "DEFAULT_AVATAR_DIR", "AVATAR_DEFAULTS", "TTS_API_URL",
     "discover_avatar_sprites", "extract_clause_avatar_mood", "extract_scene_avatar_fields", "is_chinese_video_project", "resolve_avatar_config", "resolve_default_show_subtitles", "stage_avatar_pack",
-    "detect_binary",
-    "detect_chrome_executable",
-    "load_local_config",
-    "VOICE_CLONE_ROOT",
-    "VOICE_REGISTRY_PATH",
-    "PROMPT_DIR",
-    "VOICE_PRESETS",
-    "_ACTIVE_SERVER_WEIGHTS",
-    "resolve_voice_aux_refs",
-    "load_voice_registry",
-    "resolve_voice_entry",
-    "resolve_voice_preset",
-    "ensure_voice_weights_on_server",
-    "normalize_clause_rms",
-    "VALID_PRIMITIVES",
-    "EMOJI_RE",
-    "count_units",
-    "count_cjk",
-    "derive_display_text_from_tts",
-    "normalize_clause_entry",
-    "normalize_project_clauses",
-    "describe_primitives",
-    "_LETTER_ACRONYMS",
-    "_HOT_WHOLE_WORDS",
-    "_PRESERVE_EXACT_CASE",
-    "_fmt_num_str",
-    "verbalize_zh_cardinal", "verbalize_en_cardinal",
-    "normalize_tts_text",
+    "detect_binary", "detect_chrome_executable", "load_local_config",
+    "VOICE_CLONE_ROOT", "VOICE_REGISTRY_PATH", "PROMPT_DIR", "VOICE_PRESETS", "_ACTIVE_SERVER_WEIGHTS",
+    "resolve_voice_aux_refs", "load_voice_registry", "resolve_voice_entry", "resolve_voice_preset",
+    "ensure_voice_weights_on_server", "normalize_clause_rms", "VALID_PRIMITIVES", "EMOJI_RE",
+    "count_units", "count_cjk", "derive_display_text_from_tts", "normalize_clause_entry", "normalize_project_clauses", "describe_primitives",
+    "_LETTER_ACRONYMS", "_HOT_WHOLE_WORDS", "_PRESERVE_EXACT_CASE", "_fmt_num_str",
+    "verbalize_zh_cardinal", "verbalize_en_cardinal", "normalize_tts_text",
     "audit_scene_canvas_copy", "audit_evidence_ratio", "format_evidence_telemetry",
     "OUTRO_SIGNOFF_ZH", "OUTRO_SIGNOFF_EN", "is_outro_signoff_clause", "audit_outro_closure",
     "parse_script_review_timeline", "generate_handoff_markdown", "write_stage2_handoff",
-    "sha256_str",
-    "compute_runtime_source_hash",
-    "NUMBER_CHARS",
-    "_KNOWN_EN_VOCAB_CACHE",
-    "_WHISPER_EN_EQUIVALENTS",
-    "_get_known_english_vocab",
-    "_is_known_english_word",
-    "audit_bilingual_prosody",
-    "lint_project",
-    "PRIMITIVE_ALLOWED_KEYS",
-    "PRIMITIVE_ALLOWED_MODES",
-    "UNIVERSAL_HEADER_KEYS",
-    "validate_scene_data_schema",
-    "ensure_tts_server",
+    "sha256_str", "compute_runtime_source_hash", "NUMBER_CHARS",
+    "_KNOWN_EN_VOCAB_CACHE", "_WHISPER_EN_EQUIVALENTS", "_get_known_english_vocab", "_is_known_english_word",
+    "audit_bilingual_prosody", "lint_project",
+    "PRIMITIVE_ALLOWED_KEYS", "PRIMITIVE_ALLOWED_MODES", "UNIVERSAL_HEADER_KEYS", "validate_scene_data_schema", "ensure_tts_server",
     "onset_safe_trim_48k",
     "_has_punct_between_tokens",
     "compact_intra_clause_silences",

@@ -66,8 +66,9 @@ export function useReviewKeyboardAndMenu(params: {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '4' && !(wsMode && showHub)) {
         e.preventDefault();
         if (showTimelineStudio) {
@@ -110,6 +111,10 @@ export function useReviewKeyboardAndMenu(params: {
           showToast(!prev ? '已静音预览' : '已恢复预览声音');
           return !prev;
         });
+      } else if (!e.shiftKey && e.key === ' ' && viewMode !== 'storyboard') {
+        e.preventDefault();
+        if (tag === 'BUTTON') targetEl?.blur();
+        playerRef.current?.toggle();
       } else if (!e.shiftKey && lower === 'k' && viewMode !== 'storyboard') {
         e.preventDefault();
         playerRef.current?.pause();

@@ -1,5 +1,7 @@
 """Singleton warm MLX Audio Daemon (Qwen3-ForcedAligner + Whisper ASR) with idle auto-unload and client proxy."""
 
+from __future__ import annotations
+
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -122,10 +124,12 @@ class MLXAudioModelPool:
 
     def _get_or_load(self, slot: str, model_name: str, disable_vad_pretrim: bool = False):
         key = f"{slot}:{model_name}"
-        eng = self._models.get(key)
+        with self._meta_lock:
+            eng = self._models.get(key)
         if eng is None:
             eng = self._engine_factory(model_name, disable_vad_pretrim=disable_vad_pretrim)
-            self._models[key] = eng
+            with self._meta_lock:
+                self._models[key] = eng
         return eng
 
     def align(self, audio_path: str, text: str, language: str = "Chinese", model_name: str | None = None) -> dict:
@@ -178,9 +182,8 @@ class MLXAudioModelPool:
             with self._meta_lock:
                 if not force and self._active_requests > 0:
                     return []
-                keys = list(self._models.keys())
-            for k in keys:
-                eng = self._models.pop(k, None)
+                popped = [(k, self._models.pop(k, None)) for k in list(self._models.keys())]
+            for k, eng in popped:
                 if eng is not None and hasattr(eng, "unload"):
                     try:
                         eng.unload()
@@ -292,7 +295,7 @@ def create_mlx_http_server(
                     return
 
                 if self.path == "/unload":
-                    unloaded = model_pool.unload_all(force=True)
+                    unloaded = model_pool.unload_all(force=bool(body.get("force", False)))
                     self._send_json(200, {"ok": True, "unloaded": unloaded})
                     return
 

@@ -740,7 +740,13 @@ def compute_runtime_source_hash() -> str:
                 h.update(b"\0")
                 h.update(p.read_bytes())
                 h.update(b"\0")
-    for extra in (SKILL_ROOT / "resources" / "design_tokens.json", RUNTIME_DIR / "package.json"):
+    for extra in (
+        SKILL_ROOT / "resources" / "design_tokens.json",
+        RUNTIME_DIR / "package.json",
+        RUNTIME_DIR / "package-lock.json",
+        RUNTIME_DIR / "scripts" / "batch-render.mjs",
+        RUNTIME_DIR / "scripts" / "ffmpeg-override.mjs",
+    ):
         if extra.is_file():
             h.update(extra.relative_to(SKILL_ROOT).as_posix().encode("utf-8"))
             h.update(b"\0")

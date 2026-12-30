@@ -3,6 +3,7 @@ import type { ReviewNoteEntry } from './timelineIndex';
 
 export interface NotesPersistSnapshot {
   slug?: string;
+  editionId?: string;
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
   notesMarkdown: string;
@@ -13,6 +14,7 @@ export interface NotesAutosaveController {
   markDirty: () => void;
   scheduleDebounced: (delayMs: number) => void;
   flush: () => Promise<boolean>;
+  commitImmediate: (nextSnap: NotesPersistSnapshot) => Promise<boolean>;
   cancel: () => void;
   isDirty: () => boolean;
   flushBeacon: (sendBeaconFn?: (url: string, data: BodyInit) => boolean) => boolean;
@@ -103,6 +105,8 @@ export function createNotesAutosaveController(options: {
     if (!sender) return false;
     try {
       const body = JSON.stringify({
+        slug: snap.slug,
+        editionId: snap.editionId,
         notes: snap.notes,
         approved: snap.approvedScenes,
         markdown: snap.notesMarkdown,
@@ -118,6 +122,12 @@ export function createNotesAutosaveController(options: {
     }
   };
 
+  const commitImmediate = async (nextSnap: NotesPersistSnapshot): Promise<boolean> => {
+    snap = nextSnap;
+    dirty = true;
+    return flush();
+  };
+
   return {
     updateSnapshot: (next) => {
       snap = next;
@@ -125,6 +135,7 @@ export function createNotesAutosaveController(options: {
     markDirty,
     scheduleDebounced,
     flush,
+    commitImmediate,
     cancel,
     isDirty: () => dirty,
     flushBeacon,
@@ -134,6 +145,7 @@ export function createNotesAutosaveController(options: {
 export interface UseNotesAutosaveParams {
   slug?: string;
   editionId?: string;
+  projectDir?: string;
   bundleVersion?: string;
   notes: Record<string, ReviewNoteEntry>;
   approvedScenes: Record<string, boolean>;
@@ -148,6 +160,7 @@ export interface UseNotesAutosaveParams {
 export function useNotesAutosave({
   slug,
   editionId,
+  projectDir,
   bundleVersion,
   notes,
   approvedScenes,
@@ -158,21 +171,30 @@ export function useNotesAutosave({
   onToast,
   delayMs = 450,
 }: UseNotesAutosaveParams) {
-  const initializedRef = useRef<boolean>(false);
+  const hydratedScopeRef = useRef<string>('');
+  const scopeKey = slug ? `${projectDir || ''}::${editionId || ''}::${slug}` : '';
 
   const persistToServer = useCallback(
     async (
       nextNotes: Record<string, ReviewNoteEntry>,
       nextApproved: Record<string, boolean>,
       nextMarkdown: string,
-      silent = false
+      silent = false,
+      overrideSlug?: string,
+      overrideEditionId?: string
     ): Promise<boolean> => {
       if (!silent) setSaveState('saving');
       try {
         const res = await fetch('/api/notes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notes: nextNotes, approved: nextApproved, markdown: nextMarkdown }),
+          body: JSON.stringify({
+            slug: overrideSlug ?? slug,
+            editionId: overrideEditionId ?? editionId,
+            notes: nextNotes,
+            approved: nextApproved,
+            markdown: nextMarkdown,
+          }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -189,7 +211,7 @@ export function useNotesAutosave({
         return false;
       }
     },
-    [onToast, setSaveState]
+    [editionId, onToast, setSaveState, slug]
   );
 
   const persistRef = useRef(persistToServer);
@@ -198,11 +220,11 @@ export function useNotesAutosave({
   const controllerRef = useRef<NotesAutosaveController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createNotesAutosaveController({
-      persist: (s) => persistRef.current(s.notes, s.approvedScenes, s.notesMarkdown, true),
+      persist: (s) => persistRef.current(s.notes, s.approvedScenes, s.notesMarkdown, true, s.slug, s.editionId),
       onStateChange: (st) => setSaveState(st),
     });
   }
-  controllerRef.current.updateSnapshot({ slug, notes, approvedScenes, notesMarkdown });
+  controllerRef.current.updateSnapshot({ slug, editionId, notes, approvedScenes, notesMarkdown });
 
   const cancelAutosave = useCallback(() => {
     controllerRef.current?.cancel();
@@ -210,7 +232,7 @@ export function useNotesAutosave({
 
   const resetPersistence = useCallback(() => {
     controllerRef.current?.cancel();
-    initializedRef.current = false;
+    hydratedScopeRef.current = '';
   }, []);
 
   const markNotesDirty = useCallback(() => {
@@ -221,13 +243,32 @@ export function useNotesAutosave({
     await controllerRef.current?.flush();
   }, []);
 
-  // Restore notes & approvals from server / localStorage when a slug/edition loads
+  const commitNotesImmediate = useCallback(
+    async (
+      nextNotes: Record<string, ReviewNoteEntry>,
+      nextApproved: Record<string, boolean>,
+      nextMarkdown: string
+    ): Promise<boolean> => {
+      if (!controllerRef.current) return false;
+      return controllerRef.current.commitImmediate({
+        slug,
+        editionId,
+        notes: nextNotes,
+        approvedScenes: nextApproved,
+        notesMarkdown: nextMarkdown,
+      });
+    },
+    [editionId, slug]
+  );
+
+  // Restore notes & approvals from server / localStorage ONLY BEFORE enabling localStorage mirroring
   useEffect(() => {
-    if (!slug || initializedRef.current) return;
-    initializedRef.current = true;
+    if (!slug || !scopeKey || hydratedScopeRef.current === scopeKey) return;
     let cancelled = false;
-    const lsNotesKey = `vstudio_player_notes_${slug}`;
-    const lsAppKey = `vstudio_player_approved_${slug}`;
+    const lsNotesKey = `vstudio_player_notes_${scopeKey}`;
+    const lsAppKey = `vstudio_player_approved_${scopeKey}`;
+    const legacyNotesKey = `vstudio_player_notes_${slug}`;
+    const legacyAppKey = `vstudio_player_approved_${slug}`;
     (async () => {
       try {
         const res = await fetch('/api/notes', { cache: 'no-store' });
@@ -239,42 +280,49 @@ export function useNotesAutosave({
           const hasSrvApp = payload?.approved && Object.keys(payload.approved).length > 0;
           if (hasSrvNotes) setNotes(payload.notes);
           if (hasSrvApp) setApprovedScenes(payload.approved);
-          if (hasSrvNotes || hasSrvApp) return;
+          if (hasSrvNotes || hasSrvApp) {
+            hydratedScopeRef.current = scopeKey;
+            return;
+          }
         }
       } catch {
-        // fallback to localStorage
+        // fallback to localStorage crash-recovery snapshot below
       }
       if (cancelled) return;
       try {
-        const rawN = localStorage.getItem(lsNotesKey);
+        const rawN = localStorage.getItem(lsNotesKey) ?? localStorage.getItem(legacyNotesKey);
         if (rawN) {
           const parsed = JSON.parse(rawN);
           if (parsed && typeof parsed === 'object') setNotes(parsed);
         }
-        const rawA = localStorage.getItem(lsAppKey);
+        const rawA = localStorage.getItem(lsAppKey) ?? localStorage.getItem(legacyAppKey);
         if (rawA) {
           const parsedA = JSON.parse(rawA);
           if (parsedA && typeof parsedA === 'object') setApprovedScenes(parsedA);
         }
       } catch {
         // ignore
+      } finally {
+        if (!cancelled) {
+          hydratedScopeRef.current = scopeKey;
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [slug, editionId, bundleVersion, setApprovedScenes, setNotes]);
+  }, [slug, scopeKey, editionId, bundleVersion, setApprovedScenes, setNotes]);
 
-  // Mirror to localStorage for fast crash recovery
+  // Mirror to localStorage for fast crash recovery ONLY after initial restore completed for this exact scope
   useEffect(() => {
-    if (!slug || !initializedRef.current) return;
+    if (!slug || !scopeKey || hydratedScopeRef.current !== scopeKey) return;
     try {
-      localStorage.setItem(`vstudio_player_notes_${slug}`, JSON.stringify(notes));
-      localStorage.setItem(`vstudio_player_approved_${slug}`, JSON.stringify(approvedScenes));
+      localStorage.setItem(`vstudio_player_notes_${scopeKey}`, JSON.stringify(notes));
+      localStorage.setItem(`vstudio_player_approved_${scopeKey}`, JSON.stringify(approvedScenes));
     } catch {
       // ignore
     }
-  }, [slug, notes, approvedScenes]);
+  }, [slug, scopeKey, notes, approvedScenes]);
 
   // Debounced background persist after user edits notes/tags
   useEffect(() => {
@@ -294,5 +342,5 @@ export function useNotesAutosave({
     };
   }, []);
 
-  return { persistToServer, markNotesDirty, flushDirtyNotes, cancelAutosave, resetPersistence };
+  return { persistToServer, commitNotesImmediate, markNotesDirty, flushDirtyNotes, cancelAutosave, resetPersistence };
 }

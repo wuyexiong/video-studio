@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   formatBytes,
   getDesktopBridge,
@@ -26,6 +26,7 @@ import {
 
 interface BgmStudioPanelProps {
   isOpen: boolean;
+  projectContextKey?: string;
   isDryPreview: boolean;
   mainPlayerIsPlaying: boolean;
   onClose: () => void;
@@ -109,6 +110,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   isOpen,
+  projectContextKey = '',
   isDryPreview,
   mainPlayerIsPlaying,
   onClose,
@@ -153,6 +155,9 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
   const onBgmStatusChangeRef = useRef(onBgmStatusChange);
   onBgmStatusChangeRef.current = onBgmStatusChange;
   const prevIsOpenRef = useRef<boolean>(false);
+  const prevContextKeyRef = useRef<string>(projectContextKey);
+  const latestContextKeyRef = useRef<string>(projectContextKey);
+  latestContextKeyRef.current = projectContextKey;
   const [auditionTrackId, setAuditionTrackId] = useState<string>('');
   const [auditionPlaying, setAuditionPlaying] = useState<boolean>(false);
   const [auditionCurSec, setAuditionCurSec] = useState<number>(0);
@@ -299,17 +304,21 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
 
   useEffect(() => {
     const wasOpen = prevIsOpenRef.current;
+    const contextChanged = prevContextKeyRef.current !== projectContextKey;
     prevIsOpenRef.current = isOpen;
-    if (isOpen && !wasOpen) {
+    prevContextKeyRef.current = projectContextKey;
+    if (isOpen && (!wasOpen || contextChanged)) {
+      stopAudition();
       setRemixStage('idle');
       setRemixSnap(null);
       setRemixDoneText('');
       setRemixElapsedSec(0);
+      setErrMsg('');
       void loadLibrary(false);
     } else if (!isOpen && wasOpen) {
       stopAudition();
     }
-  }, [isOpen, loadLibrary, stopAudition]);
+  }, [isOpen, projectContextKey, loadLibrary, stopAudition]);
 
   useEffect(() => {
     if (!remixing) return;
@@ -348,11 +357,23 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
     }
   }, [mainPlayerIsPlaying, auditionPlaying, stopAudition]);
 
-  useEffect(() => {
+  // Synchronous pre-unmount cleanup: pause & detach <audio> BEFORE React 18 nulls `audioRef.current`
+  useLayoutEffect(() => {
+    if (!isOpen) return;
     return () => {
-      stopAudition();
+      const el = audioRef.current;
+      if (el) {
+        try {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        } catch {
+          // ignore
+        }
+      }
+      setAuditionPlaying(false);
     };
-  }, [stopAudition]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -681,7 +702,11 @@ export const BgmStudioPanel: React.FC<BgmStudioPanelProps> = ({
               mute_scenes: muteScenes,
               remixPreview,
             };
+      const submitContext = latestContextKeyRef.current;
       const res = await workspaceApi.saveProjectBgm(payload);
+      if (latestContextKeyRef.current !== submitContext) {
+        return;
+      }
       onBgmStatusChange?.(Boolean(res.bgm?.enabled));
       if (remixPreview) {
         setRemixStage('reloading');

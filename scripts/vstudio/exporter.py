@@ -1,6 +1,7 @@
 """Remotion render CLI builder, persistent bundle cache, parallel capture scheduler, and CLI entrypoint."""
 
-import argparse
+from __future__ import annotations
+
 from contextlib import contextmanager
 import json
 import os
@@ -27,8 +28,9 @@ from .mlx_audio_daemon import get_mlx_audio_daemon_status, stop_mlx_audio_daemon
 from .voice_registry import get_tts_server_status, unload_tts_server_models
 from .encode_profile import (
     DEFAULT_CODEC, DEFAULT_COLOR_SPACE, DEFAULT_JPEG_QUALITY, DEFAULT_X264_PRESET,
-    VALID_CODECS, VALID_X264_PRESETS, resolve_encode_profile, resolve_master_output_suffix,
+    VALID_CODECS, VALID_X264_PRESETS, build_exporter_arg_parser, resolve_encode_profile, resolve_master_output_suffix,
 )
+from .fs_sync import make_unique_tmp_path
 from .render_planner import execute_batch_render_tasks, execute_render_tasks, format_render_task_label, plan_render_tasks
 from .scene_render_cache import (
     _hardlink_or_copy, assemble_job_bundle_dir, build_chapter_render_cache_key,
@@ -232,7 +234,7 @@ def stage_scene_media_files(
                 st = src_f.stat()
                 latest_mtime = max(latest_mtime, st.st_mtime)
                 sc_mtime = max(sc_mtime, st.st_mtime)
-                dst_name = f"{src_f.stem}_{sha256_str(f'{src_f}|{st.st_size}')[:6]}{src_f.suffix}"
+                dst_name = f"{src_f.stem}_{sha256_str(f'{src_f}|{st.st_size}|{st.st_mtime_ns}')[:6]}{src_f.suffix}"
                 dst_p = dst_dir / dst_name
                 if not dst_p.is_file():
                     _hardlink_or_copy(src_f, dst_p)
@@ -302,62 +304,6 @@ def build_remotion_render_cmd(
     if concurrency:
         cmd.append(f"--concurrency={concurrency}")
     return cmd
-
-
-def build_exporter_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="AGY video-studio Master Builder (16:9 Widescreen + Isolated Multi-Project Studio Preview)")
-    parser.add_argument("--project", required=False, help="Path to video_project.json")
-    parser.add_argument("--out-dir", required=False, help="Output directory for MP4, SRT, and preview props")
-    parser.add_argument("--aspects", default="16x9", help="Deprecated/compatibility flag; always renders 16x9 (1920x1080)")
-    parser.add_argument("--voice", type=str, default=None, help="Override voice ID or alias from voices/registry.json (e.g. default, narrator, female_01, 女声)")
-    parser.add_argument("--avatar", type=str, default=None, help="Override PNGTuber avatar pack ('default', pack directory path, or 'none' to disable)")
-    parser.add_argument("--no-avatar", action="store_true", help="Disable PNGTuber avatar overlay (including Chinese default IP avatar or project-configured avatar)")
-    parser.add_argument("--no-subtitles", action="store_true", help="Hide burned-in bottom subtitles in rendered MP4/storyboard (SRT & zh.srt still export)")
-    parser.add_argument("--subtitles", action="store_true", help="Force-enable burned-in bottom subtitles even if show_subtitles=false in video_project.json")
-    parser.add_argument("--no-waveform", action="store_true", help="Hide bottom-right real-time voice waveform HUD in rendered MP4/preview")
-    parser.add_argument("--waveform", action="store_true", help="Force-enable bottom-right real-time voice waveform HUD even if show_waveform=false in video_project.json")
-    parser.add_argument("--bgm", type=str, default=None, help="Temporarily specify or override BGM track filename/path (resolved via resolve_bgm_file without editing JSON)")
-    parser.add_argument("--no-bgm", action="store_true", help="Disable background music (BGM) during preview/export while keeping voiceover and SFX intact (zero TTS rebuild)")
-    parser.add_argument("--bgm-gain-db", type=float, default=None, help="Temporarily override BGM base gain in dB (default: -28.0, clamped to -48..-12)")
-    parser.add_argument("--bgm-duck-db", type=float, default=None, help="Temporarily override BGM voice-ducking attenuation in dB (default: -7.0, clamped to -24..0)")
-    parser.add_argument("--speed", type=float, default=None, help="Override TTS speed_factor")
-    parser.add_argument("--fps", type=int, default=None, help="Override video frame rate (e.g. 30 or 60)")
-    parser.add_argument("--resolution", choices=["1080p", "4k"], default=None, help="Output resolution preset: 1080p (1920x1080, scale=1) or 4k (3840x2160, scale=2)")
-    parser.add_argument("--codec", choices=list(VALID_CODECS), default=DEFAULT_CODEC, help="Video codec: h265 (default, HEVC hvc1 + SIMD/NEON, ~30%% smaller files) or h264 (AVC Tier A fallback)")
-    parser.add_argument("--crf", type=int, default=None, help="Constant Rate Factor (default: 20 for h265, 19 for h264; lower=higher quality)")
-    parser.add_argument("--x264-preset", choices=list(VALID_X264_PRESETS), default=None, help="Software encoder speed/compression preset (default: fast for h265, medium for h264)")
-    parser.add_argument("--jpeg-quality", type=int, default=DEFAULT_JPEG_QUALITY, help="Remotion intermediate JPEG frame capture quality 70-100 (default: 95)")
-    parser.add_argument("--hardware-encoding", action="store_true", help="Opt-in to VideoToolbox hardware encoding instead of default compact libx264 CRF")
-    parser.add_argument("--concurrency", type=str, default=None, help="Per-chapter Remotion render concurrency (default: empirically optimal 6 tabs/browser on 12+ cores)")
-    parser.add_argument("--parallel-chapters", type=int, default=None, help="Number of chapters to render in parallel (default: auto 2-3 workers on 12-18+ core CPUs)")
-    parser.add_argument("--render-browser", type=str, default=None, help="Render browser override: auto (prefers chrome-headless-shell), chrome (system Chrome), or executable path")
-    parser.add_argument("--gl", type=str, default=None, help="Chromium GL renderer override (default: angle on macOS)")
-    parser.add_argument("--no-scene-cache", action="store_true", help="Disable scene-level incremental MP4 caching and render whole chapters")
-    parser.add_argument("--voice-file", type=str, default=None, help="Optional raw human .wav/.m4a for passthrough mode")
-    parser.add_argument("--lint-only", action="store_true")
-    parser.add_argument("--write-handoff", action="store_true", help="Generate deterministic ./stage2_handoff.md (timestamps, Guard table, captures, cover candidates)")
-    parser.add_argument("--handoff-out", type=str, default=None, help="Optional output path for --write-handoff")
-    parser.add_argument("--strict-sync", action="store_true", help="Raise error on any CJK mismatch between display_text and tts_text")
-    parser.add_argument("--dry-preview", action="store_true", help="Gate 1 (<2s): Silent layout & pacing preview in Remotion Studio (skips TTS, captures & MP4 render)")
-    parser.add_argument("--preview", action="store_true", help="Gate 2 (~1m): Synthesize voice + align + capture web streams, then preview full video in isolated Remotion Studio without MP4 encoding")
-    parser.add_argument("--export", action="store_true", help="Gate 3: Render & losslessly stitch final 16:9 MP4 master (default when --dry-preview/--preview are omitted)")
-    parser.add_argument("--preview-port", type=int, default=None, help="Optional preferred port for Remotion Studio; auto-assigns an isolated port starting from 3310 if omitted or occupied by another project")
-    parser.add_argument("--foreground-studio", action="store_true", help="Run Remotion Studio in foreground blocking mode instead of detached background daemon")
-    parser.add_argument("--list-studios", action="store_true", help="List all active Remotion Studio preview servers across ports 3310..3359 and exit")
-    parser.add_argument("--mlx-status", action="store_true", help="Show status of the singleton warm MLX Align/ASR daemon and exit")
-    parser.add_argument("--stop-mlx-daemon", action="store_true", help="Stop the singleton warm MLX Align/ASR daemon (releasing GPU memory) and exit")
-    parser.add_argument("--tts-status", action="store_true", help="Show status and resident memory of the local TTS service and exit")
-    parser.add_argument("--unload-tts", action="store_true", help="Unload resident TTS model weights to release unified RAM and exit")
-    parser.add_argument("--describe-primitives", type=str, default=None, help="Print exact JSON schema & sub-mode notes for comma-separated primitives (e.g. 'chapter_card,flow_3node') and exit")
-    parser.add_argument("--stop-studio", action="store_true", help="Stop the background Remotion Studio server belonging to --project and exit")
-    parser.add_argument("--no-studio", action="store_true", help="In --dry-preview/--preview mode, stage preview bundle & exit immediately without starting Preview Studio process")
-    parser.add_argument("--classic-studio", action="store_true", help="Use legacy Remotion CLI Webpack Studio instead of the built-in two-way @remotion/player Review Studio")
-    parser.add_argument("--no-open", action="store_true", help="Start Preview Studio server without auto-opening a browser window")
-    parser.add_argument("--verbose-render", action="store_true", help="Show verbose per-frame Remotion render logs instead of clean --log=error output")
-    parser.add_argument("--no-storyboard", action="store_true", help="Skip rendering the <slug>_storyboard_sheet.jpg all-scene grid during --dry-preview/--preview")
-    parser.add_argument("--no-qa-sheet", action="store_true", help="Skip generating the post-export 2x3 QA contact sheet image")
-    parser.add_argument("--force-render", action="store_true")
-    return parser
 
 
 def main(argv: list[str] | None = None):
@@ -618,7 +564,10 @@ def main(argv: list[str] | None = None):
     export_pub_root = export_bundle_dir / "public"
     job_pub_dir = export_pub_root / job_rel
     runtime_src_hash = compute_runtime_source_hash()
+    batch_mode_enabled = bool(BATCH_RENDER_SCRIPT.is_file() and os.environ.get("VSTUDIO_DISABLE_BATCH_RENDER") != "1")
+    cache_rt_hash = runtime_src_hash if batch_mode_enabled else f"{runtime_src_hash}_cli"
     render_muted = True  # Master WAV is always muxed losslessly onto video in step 4 (-map 0:v:0 -map 1:a:0)
+    ephemeral_files: list[Path] = []
 
     total_ch = len(chapters)
     comp_id = "Studio16x9"
@@ -688,7 +637,7 @@ def main(argv: list[str] | None = None):
                 stable_job_rel=stable_job_rel,
                 job_rel=job_rel,
                 audio_filename=Path(ch["audioAbsPath"]).name,
-                runtime_src_hash=runtime_src_hash,
+                runtime_src_hash=cache_rt_hash,
                 render_scale=render_scale,
                 hardware_encoding=enc["hardware_encoding"],
                 crf=enc["crf"],
@@ -702,8 +651,9 @@ def main(argv: list[str] | None = None):
             if enc["codec"] == "h265":
                 spec_tag = f"{spec_tag}_h265"
             chap_mp4 = cache_dir / f"render_{slug}_{spec_tag}_ch{c_num:02d}_{render_key}.mp4"
-            props_file = cache_dir / f"props_{slug}_{spec_tag}_ch{c_num:02d}.json"
+            props_file = cache_dir / f".props_{slug}_{spec_tag}_ch{c_num:02d}_{os.getpid()}.json"
             props_file.write_text(props_json, encoding="utf-8")
+            ephemeral_files.append(props_file)
             asset_updated = chap_mp4.exists() and (latest_asset_mtime > chap_mp4.stat().st_mtime)
             needs_render = bool(args.force_render or not chap_mp4.exists() or asset_updated)
             job_entry: dict = {
@@ -718,7 +668,7 @@ def main(argv: list[str] | None = None):
             if needs_render and not args.no_scene_cache:
                 scene_segs = prepare_chapter_scene_plan(
                     job=job_entry, payload=payload, per_scene_mtimes=per_scene_mtimes, avatar_mtime=avatar_mtime,
-                    stable_job_rel=stable_job_rel, job_rel=job_rel, runtime_src_hash=runtime_src_hash,
+                    stable_job_rel=stable_job_rel, job_rel=job_rel, runtime_src_hash=cache_rt_hash,
                     cache_dir=cache_dir, slug=slug, fps=fps, render_scale=render_scale,
                     hardware_encoding=enc["hardware_encoding"], crf=enc["crf"], x264_preset=enc["preset"],
                     muted=render_muted, force_render=args.force_render, codec=enc["codec"],
@@ -790,16 +740,21 @@ def main(argv: list[str] | None = None):
         elif jobs_to_render:
             def _render_single_task(task: dict, out_p: Path) -> None:
                 print(f"[Render] {_task_label(task)}...")
-                render_cmd = build_remotion_render_cmd(
-                    remotion_bin=REMOTION_BIN, comp_id=comp_id, chap_mp4=out_p, export_pub_root=export_pub_root,
-                    props_file=task["job"]["props_file"], chrome_path=browser_exec or "", render_scale=render_scale,
-                    crf=enc["crf"], hardware_encoding=enc["hardware_encoding"], concurrency=effective_concurrency,
-                    verbose_render=args.verbose_render, entry_point=render_entry,
-                    use_prebuilt_bundle=use_prebuilt_bundle, x264_preset=enc["preset"],
-                    muted=render_muted, frame_range=task["frame_range"], gl_renderer=gl_renderer,
-                    codec=enc["codec"], jpeg_quality=enc["jpeg_quality"],
-                )
-                subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
+                tmp_out = make_unique_tmp_path(out_p, ".mp4")
+                try:
+                    render_cmd = build_remotion_render_cmd(
+                        remotion_bin=REMOTION_BIN, comp_id=comp_id, chap_mp4=tmp_out, export_pub_root=export_pub_root,
+                        props_file=task["job"]["props_file"], chrome_path=browser_exec or "", render_scale=render_scale,
+                        crf=enc["crf"], hardware_encoding=enc["hardware_encoding"], concurrency=effective_concurrency,
+                        verbose_render=args.verbose_render, entry_point=render_entry,
+                        use_prebuilt_bundle=use_prebuilt_bundle, x264_preset=enc["preset"],
+                        muted=render_muted, frame_range=task["frame_range"], gl_renderer=gl_renderer,
+                        codec=enc["codec"], jpeg_quality=enc["jpeg_quality"],
+                    )
+                    subprocess.run(render_cmd, cwd=str(RUNTIME_DIR), check=True)
+                    tmp_out.replace(out_p)
+                finally:
+                    tmp_out.unlink(missing_ok=True)
 
             execute_render_tasks(
                 jobs_to_render=jobs_to_render, render_tasks=render_tasks, parallel_workers=parallel_workers,
@@ -810,7 +765,8 @@ def main(argv: list[str] | None = None):
         out_suffix = resolve_master_output_suffix(render_scale, fps, codec=enc["codec"])
         final_mp4 = out_dir / f"{slug}_{out_suffix}.mp4"
         master_pcm = np.concatenate([sf.read(ch["audioAbsPath"], dtype="float32")[0] for ch in chapters])
-        master_wav_all = cache_dir / f"master_{slug}_full.wav"
+        master_wav_all = cache_dir / f".master_{slug}_full_{os.getpid()}.wav"
+        ephemeral_files.append(master_wav_all)
         sf.write(str(master_wav_all), master_pcm, 48000, subtype="PCM_16")
         mux_tag_args = ["-tag:v", "hvc1"] if enc["codec"] == "h265" else []
         if len(chap_mp4s) == 1:
@@ -818,16 +774,22 @@ def main(argv: list[str] | None = None):
         else:
             # Concatenate lossless PCM chapter WAVs directly & mux onto concatenated video
             # to eliminate any per-chapter AAC encoder priming sample drift across 10-minute videos!
-            concat_txt = cache_dir / f"concat_{slug}_{out_suffix}.txt"
+            concat_txt = cache_dir / f".concat_{slug}_{out_suffix}_{os.getpid()}.txt"
+            ephemeral_files.append(concat_txt)
             concat_txt.write_text("\n".join(f"file '{_ffmpeg_concat_escape(p)}'" for p in chap_mp4s) + "\n", encoding="utf-8")
             mux_in = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
-        subprocess.run([
-            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            *mux_in, "-i", str(master_wav_all),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", *mux_tag_args, "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", str(final_mp4)
-        ], check=True)
+        tmp_final_mp4 = make_unique_tmp_path(final_mp4, ".mp4")
+        try:
+            subprocess.run([
+                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                *mux_in, "-i", str(master_wav_all),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", *mux_tag_args, "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", str(tmp_final_mp4)
+            ], check=True)
+            tmp_final_mp4.replace(final_mp4)
+        finally:
+            tmp_final_mp4.unlink(missing_ok=True)
 
         total_dur_sec = float(chapters[0]["globalTotalDurationSec"])
         bgm_summary = format_active_bgm_summary(proj.get("bgm"), proj_dir=proj_dir, total_chapters=len(chapters) or None)
@@ -839,5 +801,10 @@ def main(argv: list[str] | None = None):
             if generate_qa_contact_sheet(final_mp4, qa_sheet_path, total_dur_sec):
                 print(f"==> QA Contact Sheet (6-frame 2x3 grid): {qa_sheet_path}")
     finally:
+        for eph in ephemeral_files:
+            try:
+                eph.unlink(missing_ok=True)
+            except OSError:
+                pass
         # Clean temporary per-process export bundle dir (including staged hardlinked public/)
         shutil.rmtree(export_bundle_dir, ignore_errors=True)

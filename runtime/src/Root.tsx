@@ -759,7 +759,10 @@ export const StudioRoot: React.FC = () => {
                   const ch =
                     resolvedList.find((c) => c.chapterIndex === win.chapterIndex) || resolvedList[0];
                   const chFps = ch?.fps || fps;
-                  return acc + Math.max(15, Math.round((win.clipEndSec - win.clipStartSec) * chFps));
+                  const chTotalFrames = Math.max(15, Math.round((ch?.chapterDurationSec || 1) * chFps));
+                  const startFrame = Math.max(0, Math.round(win.clipStartSec * chFps));
+                  const endFrame = Math.min(chTotalFrames, Math.max(startFrame + 15, Math.round(win.clipEndSec * chFps)));
+                  return acc + Math.max(15, endFrame - startFrame);
                 }, 0)
               : Math.round(3 * fps);
 

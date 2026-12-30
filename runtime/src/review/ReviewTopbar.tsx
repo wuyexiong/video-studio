@@ -189,7 +189,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             title="一键显示 / 隐藏画面中的小熊 IP 形象（同步写回工程配置并即时热刷新预览）"
           >
             {avatarToggling ? <IconSpinner size={12} /> : <IconAvatarBear size={12} />}
-            小熊:{avatarEnabled ? '开' : '关'}
+            <span className="rv-hide-tight">小熊:</span>{avatarEnabled ? '开' : '关'}
           </button>
           <button
             type="button"
@@ -199,7 +199,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             title="一键显示 / 隐藏画面右下角的声纹波纹（同步写回工程配置并即时热刷新预览）"
           >
             {waveformToggling ? <IconSpinner size={12} /> : <IconWaveform size={12} />}
-            声纹:{waveformEnabled ? '开' : '关'}
+            <span className="rv-hide-tight">声纹:</span>{waveformEnabled ? '开' : '关'}
           </button>
           <button
             type="button"
@@ -208,7 +208,7 @@ export const ReviewTopbar: React.FC<ReviewTopbarProps> = React.memo(({
             title="打开 BGM 曲库试听、音量闪避调节与秒级预览重混面板"
           >
             {bgmRemixing ? <IconSpinner size={12} /> : <IconMusic size={12} />}
-            {bgmRemixing ? 'BGM:重混中' : `BGM:${bgmEnabled ? '开' : '关'}`}
+            {bgmRemixing ? 'BGM:重混' : <><span className="rv-hide-tight">BGM:</span>{bgmEnabled ? '开' : '关'}</>}
           </button>
           <ReviewSubModeToggle
             mode={effectiveReviewSubMode}

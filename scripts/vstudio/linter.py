@@ -1,5 +1,7 @@
 """On-demand primitive catalog lookup, 6-8-12 canvas copy diet, OOV/coarticulation audit, and storyboard linter."""
 
+from __future__ import annotations
+
 import json
 import pickle
 import re

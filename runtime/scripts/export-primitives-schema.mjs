@@ -21,6 +21,81 @@ const OUT_JSON = path.join(REPO_ROOT, 'resources', 'primitives_schema.json');
 const require = createRequire(path.join(RUNTIME_DIR, 'package.json'));
 const esbuild = require('esbuild');
 
+function serializeZodNode(rawNode) {
+  let cur = rawNode;
+  let optional = false;
+  while (cur && cur._def && (cur._def.typeName === 'ZodOptional' || cur._def.typeName === 'ZodNullable')) {
+    if (cur._def.typeName === 'ZodOptional') optional = true;
+    cur = cur._def.innerType;
+  }
+  const tn = cur?._def?.typeName;
+  let spec;
+  if (tn === 'ZodString') {
+    spec = { kind: 'string' };
+  } else if (tn === 'ZodBoolean') {
+    spec = { kind: 'boolean' };
+  } else if (tn === 'ZodNull') {
+    spec = { kind: 'null' };
+  } else if (tn === 'ZodLiteral') {
+    spec = { kind: 'literal', value: cur._def.value };
+  } else if (tn === 'ZodEnum') {
+    spec = { kind: 'enum', values: [...cur._def.values] };
+  } else if (tn === 'ZodNumber') {
+    spec = { kind: 'number' };
+    for (const chk of cur._def.checks || []) {
+      if (chk.kind === 'int') spec.int = true;
+      else if (chk.kind === 'min') {
+        spec.min = chk.value;
+        if (chk.inclusive === false) spec.minExclusive = true;
+      } else if (chk.kind === 'max') {
+        spec.max = chk.value;
+        if (chk.inclusive === false) spec.maxExclusive = true;
+      }
+    }
+  } else if (tn === 'ZodArray') {
+    const inner = serializeZodNode(cur._def.type);
+    delete inner.optional;
+    spec = { kind: 'array', items: inner };
+  } else if (tn === 'ZodTuple') {
+    spec = {
+      kind: 'tuple',
+      items: (cur._def.items || []).map((it) => {
+        const s = serializeZodNode(it);
+        delete s.optional;
+        return s;
+      }),
+    };
+  } else if (tn === 'ZodUnion') {
+    spec = {
+      kind: 'union',
+      options: (cur._def.options || []).map((opt) => {
+        const s = serializeZodNode(opt);
+        delete s.optional;
+        return s;
+      }),
+    };
+  } else if (tn === 'ZodObject') {
+    const props = {};
+    const required = [];
+    for (const k of Object.keys(cur.shape).sort()) {
+      const propSpec = serializeZodNode(cur.shape[k]);
+      if (!propSpec.optional) required.push(k);
+      delete propSpec.optional;
+      props[k] = propSpec;
+    }
+    spec = {
+      kind: 'object',
+      strict: cur._def.unknownKeys === 'strict',
+      required,
+      properties: props,
+    };
+  } else {
+    spec = { kind: 'any' };
+  }
+  if (optional) spec.optional = true;
+  return spec;
+}
+
 export function buildPrimitivesSchemaSpec() {
   const res = esbuild.buildSync({
     entryPoints: [path.join(RUNTIME_DIR, 'src/core/schemas.ts')],
@@ -37,16 +112,27 @@ export function buildPrimitivesSchemaSpec() {
   const universalSet = new Set(universalHeaderKeys);
   const validTones = [...ToneSchema._def.values].sort();
 
+  const universalFieldSpecs = {};
+  for (const k of universalHeaderKeys) {
+    const s = serializeZodNode(UniversalHeaderFields[k]);
+    delete s.optional;
+    universalFieldSpecs[k] = s;
+  }
+
   const primitives = {};
   const typesByKey = new Map();
 
   for (const prim of Object.keys(PRIMITIVE_DATA_SCHEMAS).sort()) {
     const schema = PRIMITIVE_DATA_SCHEMAS[prim];
     const specificKeys = [];
+    const specificFieldSpecs = {};
     let modes = [];
 
     for (const [k, rawField] of Object.entries(schema.shape)) {
-      if (!universalSet.has(k)) specificKeys.push(k);
+      const isUniv = universalSet.has(k);
+      if (!isUniv) {
+        specificKeys.push(k);
+      }
       let cur = rawField;
       while (cur._def.typeName === 'ZodOptional' || cur._def.typeName === 'ZodNullable') {
         cur = cur._def.innerType;
@@ -59,9 +145,16 @@ export function buildPrimitivesSchemaSpec() {
       typesByKey.get(k).add(tn);
     }
 
+    for (const k of specificKeys.sort()) {
+      const s = serializeZodNode(schema.shape[k]);
+      delete s.optional;
+      specificFieldSpecs[k] = s;
+    }
+
     primitives[prim] = {
       specificKeys: specificKeys.sort(),
       modes,
+      specificFieldSpecs,
     };
   }
 
@@ -80,6 +173,7 @@ export function buildPrimitivesSchemaSpec() {
     _generatedFrom: 'runtime/src/core/schemas.ts',
     validTones,
     universalHeaderKeys,
+    universalFieldSpecs,
     numericKeys,
     listKeys,
     primitives,

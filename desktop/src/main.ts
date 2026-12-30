@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell, type IpcMainInvokeEvent } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import readline from 'node:readline';
 
 import {
   isValidEngineRoot,
-  resolveAugmentedPath,
+  resolveAugmentedPathAsync,
   resolveEngineRoot,
   resolvePythonBin,
   saveEngineRootPreference,
@@ -18,6 +19,17 @@ app.setName('Video Studio');
 
 const WINDOW_BOUNDS_PATH = path.join(os.homedir(), '.config', 'video-studio', 'window_bounds.json');
 
+const SAFE_OPEN_FILE_EXTS = new Set([
+  '.html', '.htm', '.md', '.txt', '.pdf', '.json', '.srt',
+  '.mp4', '.mov', '.webm', '.png', '.jpg', '.jpeg', '.webp',
+  '.gif', '.svg', '.wav', '.mp3', '.m4a', '.flac', '.ogg',
+]);
+
+const MACOS_BUNDLE_DIR_EXTS = new Set([
+  '.app', '.scptd', '.workflow', '.action', '.pkg', '.mpkg',
+  '.plugin', '.bundle', '.framework', '.kext', '.xpc', '.prefpane', '.qlgenerator',
+]);
+
 interface PendingOpen {
   targetPath: string;
   editionId?: string;
@@ -26,6 +38,9 @@ interface PendingOpen {
 let mainWindow: BrowserWindow | null = null;
 let daemonProc: ChildProcess | null = null;
 let daemonUrl = '';
+let daemonOrigin = '';
+let daemonAuthToken = '';
+let savedEngineRoot = '';
 let pendingOpen: PendingOpen | null = null;
 let rendererReadyForExternal = false;
 let isQuitting = false;
@@ -117,17 +132,54 @@ async function ensureEngineRootInteractive(): Promise<string | null> {
   return chosen;
 }
 
-function startWorkspaceDaemon(engineRoot: string): Promise<string> {
+function openSafeExternalHttpUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+      shell.openExternal(parsed.toString()).catch(() => {});
+    }
+  } catch {
+    // ignore malformed external URL
+  }
+}
+
+function isTrustedIpcSender(event: IpcMainInvokeEvent): boolean {
+  if (!daemonOrigin) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== mainWindow.webContents.mainFrame) return false;
+  try {
+    return new URL(frame.url).origin === daemonOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function isMacBundleDirectory(realDirPath: string): boolean {
+  if (process.platform !== 'darwin') return false;
+  const lower = realDirPath.toLowerCase();
+  for (const ext of MACOS_BUNDLE_DIR_EXTS) {
+    if (lower.endsWith(ext)) return true;
+  }
+  return fs.existsSync(path.join(realDirPath, 'Contents', 'Info.plist'));
+}
+
+async function startWorkspaceDaemon(engineRoot: string): Promise<string> {
+  const pythonBin = resolvePythonBin(engineRoot);
+  const augmentedPath = await resolveAugmentedPathAsync(engineRoot, pythonBin);
+  const authToken = crypto.randomBytes(32).toString('base64url');
+
   return new Promise((resolve, reject) => {
-    const pythonBin = resolvePythonBin(engineRoot);
     const scriptsDir = path.join(engineRoot, 'scripts');
     const distDir = path.join(engineRoot, 'runtime', '.vstudio_review_dist');
     const env = {
       ...process.env,
       PYTHONUNBUFFERED: '1',
       PYTHONPATH: process.env.PYTHONPATH ? `${scriptsDir}${path.delimiter}${process.env.PYTHONPATH}` : scriptsDir,
+      VSTUDIO_AUTH_TOKEN: authToken,
       // Ensure Homebrew + fnm/nvm/volta/mise Node + Python tool paths exist when launched from Finder/Dock
-      PATH: resolveAugmentedPath(engineRoot, pythonBin),
+      PATH: augmentedPath,
     };
 
     const args = ['-m', 'vstudio.workspace_server', '--host', '127.0.0.1', '--port', '0', '--parent-pid', String(process.pid)];
@@ -141,6 +193,7 @@ function startWorkspaceDaemon(engineRoot: string): Promise<string> {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     daemonProc = child;
+    daemonAuthToken = authToken;
 
     let settled = false;
     const stderrLines: string[] = [];
@@ -148,6 +201,11 @@ function startWorkspaceDaemon(engineRoot: string): Promise<string> {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
         reject(new Error(`Timed out waiting for workspace_server.py.\n${stderrLines.slice(-15).join('\n')}`));
       }
     }, 20000);
@@ -160,7 +218,9 @@ function startWorkspaceDaemon(engineRoot: string): Promise<string> {
           if (info?.url) {
             settled = true;
             clearTimeout(timer);
-            resolve(String(info.url));
+            const resolvedUrl = String(info.url);
+            daemonOrigin = new URL(resolvedUrl).origin;
+            resolve(resolvedUrl);
           }
         } catch (err) {
           settled = true;
@@ -185,6 +245,13 @@ function startWorkspaceDaemon(engineRoot: string): Promise<string> {
     });
 
     child.on('exit', (code) => {
+      if (daemonProc === child) {
+        daemonProc = null;
+        if (!isQuitting) {
+          daemonUrl = '';
+          daemonOrigin = '';
+        }
+      }
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -213,24 +280,17 @@ async function createMainWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
     },
   });
 
   mainWindow = win;
+  rendererReadyForExternal = false;
 
   win.once('ready-to-show', () => {
     win.show();
     win.focus();
-  });
-
-  win.webContents.on('did-finish-load', () => {
-    if (pendingOpen) {
-      const item = pendingOpen;
-      pendingOpen = null;
-      win.webContents.send('vstudio:open-project', item.targetPath, item.editionId);
-    }
   });
 
   win.on('close', () => {
@@ -244,27 +304,68 @@ async function createMainWindow(): Promise<void> {
     }
   });
 
-  // Open external links in default macOS browser rather than hijacking the Studio window
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
-      return { action: 'allow' };
+  // Prevent main window from navigating away from the authenticated Workspace host page
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const u = new URL(targetUrl);
+      if (u.origin === daemonOrigin && (u.pathname === '/' || u.pathname === '/index.html' || u.pathname === '/__vstudio_auth')) {
+        return;
+      }
+    } catch {
+      // block malformed navigation below
     }
-    shell.openExternal(url).catch(() => {});
+    event.preventDefault();
+    openSafeExternalHttpUrl(targetUrl);
+  });
+
+  // Open external HTTP(S) links in macOS browser; only allow locked-down (no-preload) media preview popups on exact daemon origin
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const u = new URL(url);
+      if (
+        daemonOrigin &&
+        u.origin === daemonOrigin &&
+        !u.username &&
+        !u.password &&
+        (u.pathname === '/api/storyboard.jpg' || u.pathname.startsWith('/public/'))
+      ) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            webPreferences: {
+              preload: undefined,
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+              webSecurity: true,
+            },
+          },
+        };
+      }
+    } catch {
+      return { action: 'deny' };
+    }
+    openSafeExternalHttpUrl(url);
     return { action: 'deny' };
   });
 
-  await win.loadURL(daemonUrl);
+  const bootUrl = daemonAuthToken
+    ? `${daemonUrl}/__vstudio_auth?token=${encodeURIComponent(daemonAuthToken)}`
+    : daemonUrl;
+  await win.loadURL(bootUrl);
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('desktop:consumePendingOpen', () => {
+  ipcMain.handle('desktop:consumePendingOpen', (ev) => {
+    if (!isTrustedIpcSender(ev)) return null;
     rendererReadyForExternal = true;
     const item = pendingOpen;
     pendingOpen = null;
     return item;
   });
 
-  ipcMain.handle('dialog:openProject', async () => {
+  ipcMain.handle('dialog:openProject', async (ev) => {
+    if (!isTrustedIpcSender(ev)) return null;
     const win = mainWindow || BrowserWindow.getFocusedWindow();
     const opts: Electron.OpenDialogOptions = {
       title: '打开 Video Studio 工程文件夹或 video_project.json',
@@ -276,7 +377,8 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('dialog:pickAsset', async (_ev, kind: 'image' | 'video' | 'audio' | 'any') => {
+  ipcMain.handle('dialog:pickAsset', async (ev, kind: 'image' | 'video' | 'audio' | 'any') => {
+    if (!isTrustedIpcSender(ev)) return null;
     const win = mainWindow || BrowserWindow.getFocusedWindow();
     const filters =
       kind === 'image'
@@ -296,14 +398,16 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('shell:revealInFinder', async (_ev, targetPath: string) => {
+  ipcMain.handle('shell:revealInFinder', async (ev, targetPath: string) => {
+    if (!isTrustedIpcSender(ev)) return;
     if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return;
     if (fs.existsSync(targetPath)) {
       shell.showItemInFolder(targetPath);
     }
   });
 
-  ipcMain.handle('shell:openSharedBgmDir', async (): Promise<{ dir: string; error: string }> => {
+  ipcMain.handle('shell:openSharedBgmDir', async (ev): Promise<{ dir: string; error: string }> => {
+    if (!isTrustedIpcSender(ev)) return { dir: '', error: 'Unauthorized IPC sender' };
     const rawEnv = (process.env.VSTUDIO_BGM_DIR || '').trim();
     const targetDir = rawEnv
       ? rawEnv.startsWith('~/')
@@ -312,47 +416,51 @@ function registerIpcHandlers(): void {
       : path.join(os.homedir(), 'Movies', 'videoStudio', '_shared_audio', 'bgm');
     try {
       fs.mkdirSync(targetDir, { recursive: true });
-      const err = await shell.openPath(targetDir);
+      const realDir = fs.realpathSync(targetDir);
+      if (isMacBundleDirectory(realDir)) {
+        return { dir: targetDir, error: 'Blocked bundle directory' };
+      }
+      const err = await shell.openPath(realDir);
       return { dir: targetDir, error: err || '' };
     } catch (e) {
       return { dir: targetDir, error: e instanceof Error ? e.message : String(e) };
     }
   });
 
-  ipcMain.handle('shell:openPath', async (_ev, targetPath: string): Promise<string> => {
+  ipcMain.handle('shell:openPath', async (ev, targetPath: string): Promise<string> => {
+    if (!isTrustedIpcSender(ev)) return 'Unauthorized IPC sender';
     if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) return 'Invalid path';
     if (!fs.existsSync(targetPath)) return 'Path does not exist';
+    let realTarget = '';
     let isDir = false;
     try {
-      isDir = fs.statSync(targetPath).isDirectory();
+      realTarget = fs.realpathSync(targetPath);
+      isDir = fs.statSync(realTarget).isDirectory();
     } catch {
       return 'Unable to inspect path';
     }
     if (isDir) {
-      const isMacAppBundle =
-        process.platform === 'darwin' &&
-        targetPath.toLowerCase().endsWith('.app') &&
-        fs.existsSync(path.join(targetPath, 'Contents', 'Info.plist'));
-      if (isMacAppBundle) return 'Blocked application bundle';
-      if (process.platform === 'darwin' && targetPath.toLowerCase().endsWith('.app')) {
-        shell.showItemInFolder(targetPath);
+      if (isMacBundleDirectory(realTarget)) {
+        shell.showItemInFolder(realTarget);
         return '';
       }
-      return await shell.openPath(targetPath);
+      return await shell.openPath(realTarget);
     }
-    const ext = path.extname(targetPath).toLowerCase();
-    const blockedExts = new Set(['.app', '.command', '.sh', '.scpt', '.pkg', '.dmg', '.exe', '.bat', '.cmd']);
-    if (blockedExts.has(ext)) return 'Blocked file type';
-    return await shell.openPath(targetPath);
+    const ext = path.extname(realTarget).toLowerCase();
+    if (!SAFE_OPEN_FILE_EXTS.has(ext)) {
+      return `Blocked file type (${ext || 'executable'})`;
+    }
+    return await shell.openPath(realTarget);
   });
 
-  ipcMain.handle('notify:show', async (_ev, payload: { title: string; body: string; revealPath?: string }) => {
+  ipcMain.handle('notify:show', async (ev, payload: { title: string; body: string; revealPath?: string }) => {
+    if (!isTrustedIpcSender(ev)) return;
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: String(payload?.title || 'Video Studio'),
       body: String(payload?.body || ''),
     });
-    if (payload?.revealPath) {
+    if (typeof payload?.revealPath === 'string' && path.isAbsolute(payload.revealPath)) {
       const rp = payload.revealPath;
       n.on('click', () => {
         if (fs.existsSync(rp)) shell.showItemInFolder(rp);
@@ -431,6 +539,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    savedEngineRoot = engineRoot;
 
     try {
       daemonUrl = await startWorkspaceDaemon(engineRoot);
@@ -446,8 +555,17 @@ if (!gotLock) {
     await createMainWindow();
 
     app.on('activate', async () => {
-      if (BrowserWindow.getAllWindows().length === 0 && !isQuitting && daemonUrl) {
-        await createMainWindow();
+      if (BrowserWindow.getAllWindows().length === 0 && !isQuitting) {
+        if (!daemonUrl && savedEngineRoot) {
+          try {
+            daemonUrl = await startWorkspaceDaemon(savedEngineRoot);
+          } catch {
+            return;
+          }
+        }
+        if (daemonUrl) {
+          await createMainWindow();
+        }
       }
     });
   });

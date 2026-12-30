@@ -437,11 +437,7 @@ def _pid_alive(pid: int) -> bool:
     try:
         os.kill(int(pid), 0)
         return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
+    except (ProcessLookupError, PermissionError, OSError):
         return False
 
 
@@ -495,18 +491,45 @@ def stop_hyperframes_previews(
 
     root_pids = [int(t["pid"]) for t in targets]
     all_descendants = {int(dp) for t in targets for dp in (t.get("descendantPids") or [])}
+    watched = set(root_pids) | all_descendants
+
+    def _active_watched_pids(candidates: set[int]) -> set[int]:
+        alive_cand = {p for p in candidates if _pid_alive(p)}
+        if not alive_cand:
+            return set()
+        ptab = _read_process_table()
+        if not ptab:
+            return alive_cand
+        verified: set[int] = set()
+        for p in alive_cand:
+            row = ptab.get(p)
+            if not row:
+                continue
+            state_str = str(row.get("state") or "")
+            if state_str.startswith("Z"):
+                continue
+            if p in root_pids:
+                if is_hyperframes_preview_server_command(str(row.get("command") or "")):
+                    verified.add(p)
+            else:
+                # Descendant must still have an ancestor in `watched` or be an owned chromium/node child
+                ppid = int(row.get("ppid") or 0)
+                cmd_low = str(row.get("command") or "").lower()
+                if ppid in watched or "hyperframes" in cmd_low or "chrome" in cmd_low or "chromium" in cmd_low:
+                    verified.add(p)
+        return verified
+
     for rpid in root_pids:
         try:
             os.kill(rpid, signal.SIGTERM)
         except OSError:
             pass
 
-    watched = set(root_pids) | all_descendants
     deadline = time.monotonic() + max(0.2, float(grace_timeout_sec))
-    while time.monotonic() < deadline and any(_pid_alive(p) for p in watched):
+    while time.monotonic() < deadline and _active_watched_pids(watched):
         time.sleep(0.08)
 
-    survivors = {p for p in watched if _pid_alive(p)}
+    survivors = _active_watched_pids(watched)
     if survivors:
         for sp in survivors:
             try:
@@ -515,7 +538,7 @@ def stop_hyperframes_previews(
                 pass
         end_term = time.monotonic() + 0.6
         while time.monotonic() < end_term:
-            survivors = {p for p in survivors if _pid_alive(p)}
+            survivors = _active_watched_pids(survivors)
             if not survivors:
                 break
             time.sleep(0.08)
@@ -527,12 +550,13 @@ def stop_hyperframes_previews(
                 pass
         time.sleep(0.1)
 
+    remaining_roots = _active_watched_pids(set(root_pids))
     stopped_records: list[dict[str, Any]] = []
     stopped_pids: set[int] = set()
     stopped_dirs: set[str] = set()
     for t in targets:
         rpid = int(t["pid"])
-        if not _pid_alive(rpid):
+        if rpid not in remaining_roots:
             stopped_pids.add(rpid)
             if t["projectDir"]:
                 stopped_dirs.add(str(t["projectDir"]))
@@ -574,12 +598,15 @@ def _build_hyperframes_spawn_cmd_and_env(cli_path: str, args: list[str]) -> tupl
 
 
 def open_url_in_system_browser(url: str) -> bool:
-    if not url or not (url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")):
+    if not url:
         return False
     try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.username or parsed.password or not parsed.port:
+            return False
         if sys.platform == "darwin":
-            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
+            res = subprocess.run(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0, check=False)
+            return res.returncode == 0
         return bool(webbrowser.open(url))
     except Exception:
         return False
@@ -654,15 +681,27 @@ def open_running_hyperframes_preview(*, port: int | None = None, project_dir: st
     return {"ok": open_url_in_system_browser(str(matched["studioUrl"])), "url": str(matched["studioUrl"]), "port": int(matched["port"])}
 
 
+def _parse_opt_int(val: Any, name: str) -> int | None:
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid integer '{name}': {val!r}") from exc
+
+
 def handle_hyperframes_post(req_path: str, payload: dict[str, Any], state: Any) -> tuple[int, dict[str, Any]]:
     """Dispatch `/api/workspace/hyperframes/{stop,start,open}` POST requests for `workspace_server.py`."""
     if req_path == "/api/workspace/hyperframes/stop":
-        stop_res = stop_hyperframes_previews(
-            stop_all=bool(payload.get("all", False)),
-            pid=int(payload["pid"]) if payload.get("pid") is not None else None,
-            port=int(payload["port"]) if payload.get("port") is not None else None,
-            project_dir=str(payload.get("projectDir") or "").strip() or None,
-        )
+        try:
+            stop_res = stop_hyperframes_previews(
+                stop_all=bool(payload.get("all", False)),
+                pid=_parse_opt_int(payload.get("pid"), "pid"),
+                port=_parse_opt_int(payload.get("port"), "port"),
+                project_dir=str(payload.get("projectDir") or "").strip() or None,
+            )
+        except ValueError as exc:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
         state.record_hyperframes_dirs(stop_res.get("stoppedDirs") or [])
         status = build_hyperframes_status(recent_project_dirs=state.list_recent_project_dirs(), history_dirs=state.list_hyperframes_history())
         return int(HTTPStatus.OK), {**stop_res, "status": status}
@@ -684,10 +723,12 @@ def handle_hyperframes_post(req_path: str, payload: dict[str, Any], state: Any) 
     if req_path == "/api/workspace/hyperframes/open":
         try:
             res = open_running_hyperframes_preview(
-                port=int(payload["port"]) if payload.get("port") is not None else None,
+                port=_parse_opt_int(payload.get("port"), "port"),
                 project_dir=str(payload.get("projectDir") or "").strip() or None,
             )
             return int(HTTPStatus.OK), res
+        except ValueError as exc:
+            return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
         except FileNotFoundError as exc:
             return int(HTTPStatus.NOT_FOUND), {"ok": False, "error": str(exc)}
 

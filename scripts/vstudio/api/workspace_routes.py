@@ -134,14 +134,21 @@ def handle_workspace_post(handler: Any, req_path: str, payload: dict[str, Any]) 
 
     if req_path == "/api/workspace/live-studios/stop":
         stop_all = bool(payload.get("all", False))
-        target_port = payload.get("port")
+        raw_port = payload.get("port")
+        target_port: int | None = None
+        if raw_port is not None:
+            try:
+                target_port = int(raw_port)
+            except (TypeError, ValueError):
+                handler._send_json({"ok": False, "error": "Invalid 'port' integer"}, status=HTTPStatus.BAD_REQUEST)
+                return True
         active = list_active_studios()
         stopped_ports: list[int] = []
         for st in active:
             p = int(st.get("port") or 0)
             if not p:
                 continue
-            if stop_all or (target_port is not None and int(target_port) == p):
+            if stop_all or (target_port is not None and target_port == p):
                 if _kill_port_listeners(p):
                     stopped_ports.append(p)
         try:
@@ -173,12 +180,16 @@ def handle_workspace_post(handler: Any, req_path: str, payload: dict[str, Any]) 
                 status=HTTPStatus.FORBIDDEN,
             )
             return True
+        running_job = state.jobs.find_running_job_for(str(cand), edition_id=None)
+        if running_job is not None:
+            handler._send_json(
+                {"ok": False, "error": f"该工程正在执行后台任务「{running_job.label}」，请等待完成或先停止后再清理缓存。"},
+                status=HTTPStatus.CONFLICT,
+            )
+            return True
         clean_mode = str(payload.get("mode") or "all").strip().lower()
         res = clean_project_cache(cand, mode=clean_mode)
-        closed_active = False
-        if res.get("mode") == "all" and state.active_project_dir and state.active_project_dir.resolve() == cand:
-            state.close_project()
-            closed_active = True
+        closed_active = state.close_if_active(cand) if res.get("mode") == "all" else False
         res["closedActiveProject"] = closed_active
         handler._send_json(res)
         return True

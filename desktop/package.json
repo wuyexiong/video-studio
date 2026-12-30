@@ -13,7 +13,7 @@
     "build:runtime": "node ../runtime/scripts/build-review-app.mjs",
     "dev": "npm run build:runtime && npm run build:ts && electron .",
     "build:app": "npm run build:runtime && npm run icon && npm run build:ts && node scripts/write-engine-hint.mjs && electron-builder --mac dir -c.electronDist=node_modules/electron/dist && node scripts/sign-adhoc-mac.mjs",
-    "build:dmg": "npm run build:runtime && npm run icon && npm run build:ts && node scripts/write-engine-hint.mjs && electron-builder --mac dmg -c.electronDist=node_modules/electron/dist"
+    "build:dmg": "npm run build:runtime && npm run icon && npm run build:ts && node scripts/write-engine-hint.mjs --portable && electron-builder --mac dmg -c.electronDist=node_modules/electron/dist"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

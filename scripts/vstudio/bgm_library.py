@@ -66,12 +66,14 @@ def _set_remix_progress(
 
 
 def get_bgm_remix_progress(proj_dir: Path | None = None) -> dict[str, Any]:
+    default_idle = {
+        "ok": True, "active": False, "phase": "idle", "percent": 0,
+        "stepLabel": "", "chapterCurrent": 0, "chapterTotal": 0, "startedAt": 0.0, "elapsedMs": 0,
+    }
     key = str(proj_dir.resolve()) if proj_dir is not None else "_latest"
     with _REMIX_LOCK:
-        snap = dict(_REMIX_PROGRESS.get(key) or _REMIX_PROGRESS.get("_latest") or {
-            "ok": True, "active": False, "phase": "idle", "percent": 0,
-            "stepLabel": "", "chapterCurrent": 0, "chapterTotal": 0, "startedAt": 0.0, "elapsedMs": 0,
-        })
+        entry = _REMIX_PROGRESS.get(key) if proj_dir is not None else _REMIX_PROGRESS.get("_latest")
+        snap = dict(entry or default_idle)
     if snap.get("active") and snap.get("startedAt"):
         snap["elapsedMs"] = max(0, int(round((time.time() - float(snap["startedAt"])) * 1000)))
     return snap
@@ -527,7 +529,9 @@ def import_bgm_track(
     if src is not None and src == dst_path:
         pass
     else:
-        tmp_dst = dst_dir / f".{safe_name}.{os.getpid()}.tmp"
+        from .fs_sync import make_unique_tmp_path
+
+        tmp_dst = make_unique_tmp_path(dst_path, ".tmp")
         try:
             if src is not None:
                 shutil.copy2(src, tmp_dst)
@@ -550,86 +554,99 @@ def import_bgm_track(
     }
 
 
-def remix_project_bgm_preview(proj: dict[str, Any], proj_dir: Path, out_dir: Path, t0_override: float | None = None) -> dict[str, Any]:
+def remix_project_bgm_preview(
+    proj: dict[str, Any], proj_dir: Path, out_dir: Path, t0_override: float | None = None, proj_file: Path | None = None,
+) -> dict[str, Any]:
     """Fast audio-only preview remix: reuses 100% of cached TTS WAVs, skips captures/storyboards, and updates preview_bundle.json."""
-    from .project_discovery import read_json_dict, resolve_preview_paths
+    from .fs_sync import bgm_remix_lock, project_edit_lock
+    from .project_discovery import read_json_dict, resolve_preview_paths, safe_slug_name
     from .project_editor import fast_patch_preview_bundle, rebuild_dry_preview_bundle
 
-    t0 = t0_override if t0_override is not None else time.time()
-    proj_copy = copy.deepcopy(proj)
-    slug = str(proj_copy.get("slug") or "project")
-    fps = int(proj_copy.get("fps") or 30)
-    speed_default = float(proj_copy.get("speed_factor") or 1.06)
-    total_ch = max(1, sum(1 for c in (proj_copy.get("chapters") or []) if any(not bool(s.get("disabled")) for s in (c.get("scenes") or []))))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir = out_dir / ".vstudio_cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    with bgm_remix_lock(out_dir):
+        t0 = t0_override if t0_override is not None else time.time()
+        proj_copy = copy.deepcopy(proj)
+        slug = safe_slug_name(str(proj_copy.get("slug") or "project"))
+        fps = int(proj_copy.get("fps") or 30)
+        speed_default = float(proj_copy.get("speed_factor") or 1.06)
+        total_ch = max(1, sum(1 for c in (proj_copy.get("chapters") or []) if any(not bool(s.get("disabled")) for s in (c.get("scenes") or []))))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = out_dir / ".vstudio_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
 
-    paths = resolve_preview_paths(proj_dir, out_dir, slug)
-    existing_identity = read_json_dict(paths["studioPropsPath"])
-    existing_bundle = read_json_dict(paths["bundlePath"])
-    existing_mode = str(existing_identity.get("mode") or existing_bundle.get("mode") or "")
+        paths = resolve_preview_paths(proj_dir, out_dir, slug)
+        existing_identity = read_json_dict(paths["studioPropsPath"])
+        existing_bundle = read_json_dict(paths["bundlePath"])
+        existing_mode = str(existing_identity.get("mode") or existing_bundle.get("mode") or "")
 
-    has_any_voice_cache = (
-        any(cache_dir.glob("clause_*.wav")) or any(cache_dir.glob("group_*.json")) or any(cache_dir.glob("human_clean_*.wav"))
-    )
-    if existing_mode == "dry-preview" and not has_any_voice_cache:
-        meta = fast_patch_preview_bundle(proj_copy, proj_dir, out_dir, slug) or rebuild_dry_preview_bundle(proj_copy, proj_dir, out_dir)
-        _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="已更新无声排版预览配置", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
-        return {
-            "remixed": False, "mode": "dry-preview", "bundleVersion": str((meta or {}).get("bundleVersion") or ""),
-            "elapsedMs": int(round((time.time() - t0) * 1000)),
-            "message": "当前为无声排版预览 (--dry-preview)，BGM 配置已保存；生成真声预览或导出时自动混入",
-        }
+        has_any_voice_cache = (
+            any(cache_dir.glob("clause_*.wav")) or any(cache_dir.glob("group_*.json")) or any(cache_dir.glob("human_clean_*.wav"))
+        )
+        if existing_mode == "dry-preview" and not has_any_voice_cache:
+            with project_edit_lock(proj_dir):
+                latest_proj = read_json_dict(proj_file) if proj_file and proj_file.is_file() else proj_copy
+                meta = fast_patch_preview_bundle(latest_proj or proj_copy, proj_dir, out_dir, slug) or rebuild_dry_preview_bundle(latest_proj or proj_copy, proj_dir, out_dir)
+            _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="已更新无声排版预览配置", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
+            return {
+                "remixed": False, "mode": "dry-preview", "bundleVersion": str((meta or {}).get("bundleVersion") or ""),
+                "elapsedMs": int(round((time.time() - t0) * 1000)),
+                "message": "当前为无声排版预览 (--dry-preview)，BGM 配置已保存；生成真声预览或导出时自动混入",
+            }
 
-    _set_remix_progress(proj_dir, active=True, phase="loading_engine", percent=18, step_label=f"正在加载混音引擎与配音干声缓存 (共 {total_ch} 章)…", chapter_current=0, chapter_total=total_ch, started_at=t0)
-    from .chapter_builders import TTSCacheMissError, build_chapters_clone_mode, build_chapters_passthrough_mode
-    from .studio_daemon import stage_preview_bundle
+        _set_remix_progress(proj_dir, active=True, phase="loading_engine", percent=18, step_label=f"正在加载混音引擎与配音干声缓存 (共 {total_ch} 章)…", chapter_current=0, chapter_total=total_ch, started_at=t0)
+        from .chapter_builders import TTSCacheMissError, build_chapters_clone_mode, build_chapters_passthrough_mode
+        from .studio_daemon import stage_preview_bundle
 
-    def _on_ch_done(ch_obj: dict[str, Any]) -> None:
-        idx = int(ch_obj.get("chapterIndex") or 1)
-        pct = 22 + int(round(56.0 * min(1.0, idx / float(total_ch))))
-        label = f"已完成第 {idx} / {total_ch} 章闪避混音 (Ch{idx:02d})" if idx >= total_ch else f"正在重混第 {idx + 1} / {total_ch} 章闪避音轨 (Ch{idx + 1:02d})…"
-        _set_remix_progress(proj_dir, active=True, phase="mixing_chapter", percent=pct, step_label=label, chapter_current=idx, chapter_total=total_ch, started_at=t0)
+        def _on_ch_done(ch_obj: dict[str, Any]) -> None:
+            idx = int(ch_obj.get("chapterIndex") or 1)
+            pct = 22 + int(round(56.0 * min(1.0, idx / float(total_ch))))
+            label = f"已完成第 {idx} / {total_ch} 章闪避混音 (Ch{idx:02d})" if idx >= total_ch else f"正在重混第 {idx + 1} / {total_ch} 章闪避音轨 (Ch{idx + 1:02d})…"
+            _set_remix_progress(proj_dir, active=True, phase="mixing_chapter", percent=pct, step_label=label, chapter_current=idx, chapter_total=total_ch, started_at=t0)
 
-    _set_remix_progress(proj_dir, active=True, phase="mixing_chapter", percent=22, step_label=f"正在重混第 1 / {total_ch} 章闪避音轨 (Ch01)…", chapter_current=0, chapter_total=total_ch, started_at=t0)
-    try:
-        raw_voice = proj_copy.get("raw_voice_path")
-        if raw_voice or proj_copy.get("voice_mode") == "passthrough":
-            if not raw_voice or not (proj_dir / str(raw_voice)).resolve().is_file():
-                raise TTSCacheMissError("Passthrough raw_voice_path not available for cached audio remix")
-            chapters = build_chapters_passthrough_mode(
-                proj_copy, (proj_dir / str(raw_voice)).resolve(), cache_dir, fps=fps, proj_dir=proj_dir, on_chapter_done=_on_ch_done
+        _set_remix_progress(proj_dir, active=True, phase="mixing_chapter", percent=22, step_label=f"正在重混第 1 / {total_ch} 章闪避音轨 (Ch01)…", chapter_current=0, chapter_total=total_ch, started_at=t0)
+        try:
+            raw_voice = proj_copy.get("raw_voice_path")
+            if raw_voice or proj_copy.get("voice_mode") == "passthrough":
+                if not raw_voice or not (proj_dir / str(raw_voice)).resolve().is_file():
+                    raise TTSCacheMissError("Passthrough raw_voice_path not available for cached audio remix")
+                chapters = build_chapters_passthrough_mode(
+                    proj_copy, (proj_dir / str(raw_voice)).resolve(), cache_dir, fps=fps, proj_dir=proj_dir, on_chapter_done=_on_ch_done
+                )
+            else:
+                chapters = build_chapters_clone_mode(
+                    proj_copy, cache_dir, speed_default=speed_default, fps=fps, proj_dir=proj_dir, forbid_tts_synth=True, on_chapter_done=_on_ch_done
+                )
+        except TTSCacheMissError:
+            with project_edit_lock(proj_dir):
+                latest_proj = read_json_dict(proj_file) if proj_file and proj_file.is_file() else proj_copy
+                meta = fast_patch_preview_bundle(latest_proj or proj_copy, proj_dir, out_dir, slug) or existing_identity
+            _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="BGM 配置已保存（待首次真声合成）", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
+            return {
+                "remixed": False, "needsTtsRebuild": True, "mode": existing_mode or "dry-preview",
+                "bundleVersion": str((meta or {}).get("bundleVersion") or ""),
+                "elapsedMs": int(round((time.time() - t0) * 1000)),
+                "message": "BGM 配置已保存；检测到尚未合成配音的台词，请先运行真声预览 (--preview)",
+            }
+
+        _set_remix_progress(proj_dir, active=True, phase="mastering_bundle", percent=86, step_label="正在封装连续预览主音轨 (M4A) 与时间轴…", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
+        pub_hint_str = str(existing_identity.get("publicRoot") or "").strip()
+        pub_override = Path(pub_hint_str) if pub_hint_str and Path(pub_hint_str).is_dir() else None
+        with project_edit_lock(proj_dir):
+            latest_disk = read_json_dict(proj_file) if proj_file and proj_file.is_file() else {}
+            stage_proj = latest_disk if latest_disk.get("chapters") else proj_copy
+            _, studio_props_path, _, _ = stage_preview_bundle(
+                proj=stage_proj, proj_dir=proj_dir, out_dir=out_dir, chapters=chapters, slug=slug, fps=fps, mode_name="preview", public_root_override=pub_override
             )
-        else:
-            chapters = build_chapters_clone_mode(
-                proj_copy, cache_dir, speed_default=speed_default, fps=fps, proj_dir=proj_dir, forbid_tts_synth=True, on_chapter_done=_on_ch_done
-            )
-    except TTSCacheMissError:
-        meta = fast_patch_preview_bundle(proj_copy, proj_dir, out_dir, slug) or existing_identity
-        _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="BGM 配置已保存（待首次真声合成）", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
+            if latest_disk.get("chapters") and latest_disk != proj_copy:
+                fast_patch_preview_bundle(latest_disk, proj_dir, out_dir, slug)
+            new_identity = read_json_dict(studio_props_path)
+            new_bundle = read_json_dict(paths["bundlePath"])
+        _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="预览音轨重混完成", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
         return {
-            "remixed": False, "needsTtsRebuild": True, "mode": existing_mode or "dry-preview",
-            "bundleVersion": str((meta or {}).get("bundleVersion") or ""),
-            "elapsedMs": int(round((time.time() - t0) * 1000)),
-            "message": "BGM 配置已保存；检测到尚未合成配音的台词，请先运行真声预览 (--preview)",
+            "remixed": True, "mode": "preview", "bundleVersion": str(new_identity.get("bundleVersion") or ""),
+            "masterAudioFile": str(new_bundle.get("masterAudioFile") or ""),
+            "chapterAudioFiles": [str(c.get("audioFile") or "") for c in (new_bundle.get("chapters") or [])],
+            "elapsedMs": int(round((time.time() - t0) * 1000)), "message": "已完成预览音频重混并热更新播放器",
         }
-
-    _set_remix_progress(proj_dir, active=True, phase="mastering_bundle", percent=86, step_label="正在封装连续预览主音轨 (M4A) 与时间轴…", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
-    pub_hint_str = str(existing_identity.get("publicRoot") or "").strip()
-    pub_override = Path(pub_hint_str) if pub_hint_str and Path(pub_hint_str).is_dir() else None
-    _, studio_props_path, _, _ = stage_preview_bundle(
-        proj=proj_copy, proj_dir=proj_dir, out_dir=out_dir, chapters=chapters, slug=slug, fps=fps, mode_name="preview", public_root_override=pub_override
-    )
-    new_identity = read_json_dict(studio_props_path)
-    new_bundle = read_json_dict(paths["bundlePath"])
-    _set_remix_progress(proj_dir, active=False, phase="done", percent=100, step_label="预览音轨重混完成", chapter_current=total_ch, chapter_total=total_ch, started_at=t0)
-    return {
-        "remixed": True, "mode": "preview", "bundleVersion": str(new_identity.get("bundleVersion") or ""),
-        "masterAudioFile": str(new_bundle.get("masterAudioFile") or ""),
-        "chapterAudioFiles": [str(c.get("audioFile") or "") for c in (new_bundle.get("chapters") or [])],
-        "elapsedMs": int(round((time.time() - t0) * 1000)), "message": "已完成预览音频重混并热更新播放器",
-    }
 
 
 def save_project_bgm_config(
@@ -638,50 +655,52 @@ def save_project_bgm_config(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Atomically write `bgm` config back to `video_project*.json`, record undo history, and optionally fast-remix preview."""
+    from .fs_sync import atomic_write_text, project_edit_lock
     from .linter import lint_project
+    from .project_discovery import safe_slug_name
     from .project_editor import EditHistoryStore, fast_patch_preview_bundle
 
     proj_file = proj_file.resolve()
     proj_dir = proj_file.parent
     out_dir = out_dir.resolve()
-    orig_raw_text = proj_file.read_text(encoding="utf-8")
-    proj = json.loads(orig_raw_text)
-    slug = str(proj.get("slug") or proj_file.stem)
+    with project_edit_lock(proj_dir):
+        orig_raw_text = proj_file.read_text(encoding="utf-8")
+        proj = json.loads(orig_raw_text)
+        slug = safe_slug_name(str(proj.get("slug") or proj_file.stem))
 
-    total_ch = max(1, len(extract_project_chapters_for_bgm(proj)))
-    mutated = copy.deepcopy(proj)
-    new_bgm, label_track = build_saved_bgm_entry(
-        mutated.get("bgm"), payload, total_chapters=total_ch,
-        default_gain_db=DEFAULT_BGM_GAIN_DB, default_duck_db=DEFAULT_BGM_DUCK_DB,
-        find_banned_fn=find_banned_bgm_reason, clamp_gain_fn=clamp_bgm_gain_db, clamp_duck_fn=clamp_bgm_duck_db,
-    )
-    mutated["bgm"] = new_bgm
-    if mutated.get("ambient_bed") is True:
-        mutated["ambient_bed"] = False
+        total_ch = max(1, len(extract_project_chapters_for_bgm(proj)))
+        mutated = copy.deepcopy(proj)
+        new_bgm, label_track = build_saved_bgm_entry(
+            mutated.get("bgm"), payload, total_chapters=total_ch,
+            default_gain_db=DEFAULT_BGM_GAIN_DB, default_duck_db=DEFAULT_BGM_DUCK_DB,
+            find_banned_fn=find_banned_bgm_reason, clamp_gain_fn=clamp_bgm_gain_db, clamp_duck_fn=clamp_bgm_duck_db,
+        )
+        mutated["bgm"] = new_bgm
+        if mutated.get("ambient_bed") is True:
+            mutated["ambient_bed"] = False
 
-    lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
+        lint_warnings = lint_project(copy.deepcopy(mutated), strict_sync=False, proj_dir=proj_dir)
 
-    new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
-    new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
-    tmp_p = proj_file.with_suffix(f".{os.getpid()}.tmp.json")
-    tmp_p.write_text(new_raw_text, encoding="utf-8")
-    tmp_p.replace(proj_file)
+        new_raw_text = json.dumps(mutated, ensure_ascii=False, indent=2) + "\n"
+        new_hash = hashlib.sha256(new_raw_text.encode("utf-8")).hexdigest()
+        atomic_write_text(proj_file, new_raw_text)
 
-    hist_status = EditHistoryStore(out_dir, slug).record_before_write(
-        orig_raw_text, new_hash, f"更新 BGM ({label_track})"
-    )
+        hist_status = EditHistoryStore(out_dir, slug).record_before_write(
+            orig_raw_text, new_hash, f"更新 BGM ({label_track})"
+        )
 
     remix_res: dict[str, Any] = {"remixed": False, "bundleVersion": ""}
     if bool(payload.get("remixPreview", False)):
         t_start = time.time()
         _set_remix_progress(proj_dir, active=True, phase="saving", percent=10, step_label="正在写入工程 BGM 配置并准备重混…", started_at=t_start)
         try:
-            remix_res = remix_project_bgm_preview(mutated, proj_dir, out_dir, t0_override=t_start)
+            remix_res = remix_project_bgm_preview(mutated, proj_dir, out_dir, t0_override=t_start, proj_file=proj_file)
         except Exception as exc:
             _set_remix_progress(proj_dir, active=False, phase="error", percent=0, step_label=f"重混失败：{exc}", started_at=t_start)
             raise
     else:
-        patched_meta = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
+        with project_edit_lock(proj_dir):
+            patched_meta = fast_patch_preview_bundle(mutated, proj_dir, out_dir, slug)
         if patched_meta:
             remix_res["bundleVersion"] = str(patched_meta.get("bundleVersion") or "")
             remix_res["mode"] = str(patched_meta.get("mode") or "")

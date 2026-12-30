@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,8 +101,16 @@ export function resolvePythonBin(engineRoot: string): string {
     return venvPy;
   }
 
-  for (const fallback of ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']) {
+  for (const fallback of ['/opt/homebrew/bin/python3', '/usr/local/bin/python3']) {
     if (fs.existsSync(fallback)) return fallback;
+  }
+  if (fs.existsSync('/usr/bin/python3')) {
+    // Avoid triggering macOS system CLT install modal when `/usr/bin/python3` is only an unconfigured Apple stub
+    const hasCltOrXcode =
+      process.platform !== 'darwin' ||
+      fs.existsSync('/Library/Developer/CommandLineTools/usr/bin/python3') ||
+      fs.existsSync('/Applications/Xcode.app/Contents/Developer/usr/bin/python3');
+    if (hasCltOrXcode) return '/usr/bin/python3';
   }
   return 'python3';
 }
@@ -139,7 +147,7 @@ const _LOGIN_PATH_END = '__VSTUDIO_PATH_END__';
 
 function normalizePathDir(dir: string): string {
   const trimmed = dir.trim();
-  if (!trimmed) return '';
+  if (!trimmed || !path.isAbsolute(trimmed)) return '';
   // fnm creates ephemeral per-shell symlinks under `fnm_multishells/<pid>_<ts>/bin`
   // pointing to a permanent alias/version directory; resolve to the stable target.
   if (trimmed.includes('fnm_multishells')) {
@@ -149,19 +157,85 @@ function normalizePathDir(dir: string): string {
         const target = fs.readlinkSync(parent);
         const resolvedParent = path.resolve(path.dirname(parent), target);
         const stableBin = path.join(resolvedParent, 'bin');
-        if (fs.existsSync(stableBin)) return stableBin;
+        if (path.isAbsolute(stableBin) && fs.existsSync(stableBin)) return stableBin;
       }
-      return fs.realpathSync(trimmed);
+      const real = fs.realpathSync(trimmed);
+      return path.isAbsolute(real) ? real : '';
     } catch {
       return '';
     }
   }
-  return trimmed;
+  return path.normalize(trimmed);
+}
+
+function parseMarkedLoginPath(out: string): string[] {
+  const startIdx = out.indexOf(_LOGIN_PATH_START);
+  const endIdx = startIdx >= 0 ? out.indexOf(_LOGIN_PATH_END, startIdx + _LOGIN_PATH_START.length) : -1;
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const rawPath = out.slice(startIdx + _LOGIN_PATH_START.length, endIdx);
+    return rawPath
+      .split(path.delimiter)
+      .map(normalizePathDir)
+      .filter((d) => Boolean(d) && fs.existsSync(d));
+  }
+  return [];
+}
+
+/**
+ * Non-blocking async login-shell PATH query for Electron startup:
+ * tries non-interactive `-lc` first (avoids slow interactive `.zshrc` plugins),
+ * destroys pipes on timeout so inherited background children never hang startup.
+ */
+export async function resolveLoginShellPathAsync(timeoutMs = 1500): Promise<string[]> {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
+  const shellCandidates = [process.env.SHELL || '', '/bin/zsh', '/bin/bash'].filter(
+    (sh, idx, arr) => Boolean(sh) && arr.indexOf(sh) === idx && fs.existsSync(sh)
+  );
+  const shell = shellCandidates[0];
+  if (!shell) return [];
+
+  const cmd = `printf "${_LOGIN_PATH_START}%s${_LOGIN_PATH_END}" "$PATH"`;
+  const env = {
+    ...process.env,
+    DISABLE_AUTO_UPDATE: 'true',
+    ZSH_TMUX_AUTOSTART: 'false',
+  };
+
+  for (const [flags, limit] of [
+    [['-lc', cmd], Math.min(timeoutMs, 1000)],
+    [['-ilc', cmd], timeoutMs],
+  ] as const) {
+    const dirs = await new Promise<string[]>((resolve) => {
+      let done = false;
+      const finish = (res: string[]) => {
+        if (!done) {
+          done = true;
+          resolve(res);
+        }
+      };
+      const child = execFile(shell, [...flags], { encoding: 'utf-8', env }, (_err, stdout) => {
+        clearTimeout(timer);
+        finish(typeof stdout === 'string' ? parseMarkedLoginPath(stdout) : []);
+      });
+      const timer = setTimeout(() => {
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish([]);
+      }, limit);
+    });
+    if (dirs.length > 0) return dirs;
+  }
+  return [];
 }
 
 /**
  * Query the user's real login shell PATH (matching VS Code / Raycast behavior on macOS)
- * with strict non-blocking timeouts so any version manager (fnm/nvm/volta/mise/nix/custom) works.
+ * with strict timeouts so any version manager (fnm/nvm/volta/mise/nix/custom) works.
  */
 export function resolveLoginShellPath(timeoutMs = 1800): string[] {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
@@ -179,8 +253,8 @@ export function resolveLoginShellPath(timeoutMs = 1800): string[] {
   };
 
   for (const [flags, limit] of [
-    [['-ilc', cmd], timeoutMs],
     [['-lc', cmd], Math.min(timeoutMs, 1000)],
+    [['-ilc', cmd], timeoutMs],
   ] as const) {
     try {
       const out = execFileSync(shell, [...flags], {
@@ -189,16 +263,8 @@ export function resolveLoginShellPath(timeoutMs = 1800): string[] {
         stdio: ['ignore', 'pipe', 'ignore'],
         env,
       });
-      const startIdx = out.indexOf(_LOGIN_PATH_START);
-      const endIdx = startIdx >= 0 ? out.indexOf(_LOGIN_PATH_END, startIdx + _LOGIN_PATH_START.length) : -1;
-      if (startIdx >= 0 && endIdx > startIdx) {
-        const rawPath = out.slice(startIdx + _LOGIN_PATH_START.length, endIdx);
-        const dirs = rawPath
-          .split(path.delimiter)
-          .map(normalizePathDir)
-          .filter((d) => Boolean(d) && fs.existsSync(d));
-        if (dirs.length > 0) return dirs;
-      }
+      const dirs = parseMarkedLoginPath(out);
+      if (dirs.length > 0) return dirs;
     } catch {
       // Timeout or non-zero exit: fall through to next mode / deterministic directory scan
     }
@@ -213,7 +279,7 @@ export function resolveLoginShellPath(timeoutMs = 1800): string[] {
 export function resolveAugmentedPath(
   engineRoot: string,
   pythonBin: string,
-  opts?: { skipLoginShell?: boolean }
+  opts?: { skipLoginShell?: boolean; precomputedLoginDirs?: string[] }
 ): string {
   const home = os.homedir();
   const explicitDirs: string[] = [];
@@ -223,11 +289,16 @@ export function resolveAugmentedPath(
   const globalCfg = readJsonFileSafe(path.join(home, '.config', 'video-studio', 'config.json'));
   for (const rawNode of [process.env.VSTUDIO_NODE, localCfg.node_bin, globalCfg.node_bin]) {
     if (typeof rawNode === 'string' && rawNode.trim() && fs.existsSync(rawNode.trim())) {
-      explicitDirs.push(path.dirname(rawNode.trim()));
+      const nd = normalizePathDir(path.dirname(rawNode.trim()));
+      if (nd) explicitDirs.push(nd);
     }
   }
 
-  const loginShellDirs = opts?.skipLoginShell ? [] : resolveLoginShellPath();
+  const loginShellDirs = opts?.skipLoginShell
+    ? []
+    : opts?.precomputedLoginDirs !== undefined
+    ? opts.precomputedLoginDirs
+    : resolveLoginShellPath();
 
   // fnm (default alias, macOS Application Support, or newest installed version)
   const fnmBases = [
@@ -269,10 +340,16 @@ export function resolveAugmentedPath(
     .filter(Boolean);
   const seen = new Set<string>();
   const merged: string[] = [];
-  for (const dir of [...explicitDirs, ...loginShellDirs, ...fallbackDirs, ...existing]) {
+  for (const rawDir of [...explicitDirs, ...loginShellDirs, ...fallbackDirs, ...existing]) {
+    const dir = normalizePathDir(rawDir);
     if (!dir || seen.has(dir)) continue;
     seen.add(dir);
     merged.push(dir);
   }
   return merged.join(path.delimiter);
+}
+
+export async function resolveAugmentedPathAsync(engineRoot: string, pythonBin: string): Promise<string> {
+  const loginDirs = await resolveLoginShellPathAsync();
+  return resolveAugmentedPath(engineRoot, pythonBin, { precomputedLoginDirs: loginDirs });
 }

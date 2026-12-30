@@ -1,5 +1,7 @@
 """Clone/passthrough/dry-preview chapter builders, SRT export, 2x3 QA contact sheet, and 16-band vocal waveform."""
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess
@@ -97,15 +99,24 @@ def _compute_clause_gap_ms(
 
 def _pad_audio_to_video_frames(arr: np.ndarray, sr: int, fps: int, min_frames: int = 30) -> np.ndarray:
     """Pad mono PCM float32 array to exact video-frame sample boundaries (and >= min_frames floor)."""
-    samples_per_frame = max(1, sr // max(1, fps))
-    min_total = max(samples_per_frame, int(min_frames) * samples_per_frame)
-    out = arr
-    if len(out) < min_total:
-        out = np.concatenate([out, np.zeros(min_total - len(out), dtype=np.float32)])
-    rem = len(out) % samples_per_frame
-    if rem != 0:
-        out = np.concatenate([out, np.zeros(samples_per_frame - rem, dtype=np.float32)])
-    return out
+    safe_fps = max(1, int(fps))
+    if sr % safe_fps == 0:
+        samples_per_frame = max(1, sr // safe_fps)
+        min_total = max(samples_per_frame, int(min_frames) * samples_per_frame)
+        out = arr
+        if len(out) < min_total:
+            out = np.concatenate([out, np.zeros(min_total - len(out), dtype=np.float32)])
+        rem = len(out) % samples_per_frame
+        if rem != 0:
+            out = np.concatenate([out, np.zeros(samples_per_frame - rem, dtype=np.float32)])
+        return out
+    import math
+
+    cur_frames = max(int(min_frames), int(math.ceil(len(arr) * float(safe_fps) / float(sr))))
+    target_samples = max(1, int(round(cur_frames * float(sr) / float(safe_fps))))
+    if len(arr) < target_samples:
+        return np.concatenate([arr, np.zeros(target_samples - len(arr), dtype=np.float32)])
+    return arr
 
 
 class TTSCacheMissError(RuntimeError):
@@ -399,183 +410,20 @@ def build_chapters_passthrough_mode(
     proj_dir: Path | None = None,
     on_chapter_done=None,
 ) -> list[dict]:
-    """
-    Mode 2: Human Raw Recording Passthrough (.wav/.m4a/.mp3).
-    Auto-trims stutters/dead-air (>550ms -> 280ms breath), masters to -16.5 LUFS (LRA 3.5 LU),
-    force-aligns full script with Qwen3-ForcedAligner (via warm MLX daemon when enabled), and slices into chapter chunks.
-    """
-    sr = 48000
-    clean_full = cache_dir / f"human_clean_v2_{sha256_str(str(raw_voice_path) + str(raw_voice_path.stat().st_mtime))}.wav"
-    if not clean_full.exists():
-        subprocess.run([
-            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(raw_voice_path),
-            "-af", (
-                "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB:start_silence=0.08:"
-                "stop_periods=-1:stop_duration=0.55:stop_threshold=-40dB:stop_silence=0.28,"
-                + PODCAST_MASTER_AF
-            ),
-            "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(clean_full)
-        ], check=True)
+    """Delegate human passthrough build while forwarding `_LazyTTSRuntime` so unit-test mocks patch cleanly."""
+    from .passthrough_builder import build_chapters_passthrough_impl
 
-    full_audio, _ = sf.read(str(clean_full), dtype="float32")
-    total_audio_sec = len(full_audio) / float(sr)
-
-    normalize_project_clauses(proj)
-    # Flatten all enabled clauses to align against the full recording
-    active_chapters = []
-    for ch in proj["chapters"]:
-        enabled_sc = [sc for sc in ch.get("scenes", []) if not bool(sc.get("disabled"))]
-        if enabled_sc:
-            active_chapters.append({**ch, "scenes": enabled_sc})
-    if not active_chapters:
-        raise ValueError("Project has no enabled scenes to align.")
-
-    flat_clauses = []
-    for ch_i, ch in enumerate(active_chapters):
-        for sc_i, sc in enumerate(ch.get("scenes", [])):
-            for cl_i, cl in enumerate(sc.get("clauses", [])):
-                txt = cl.get("tts_text") or cl["display_text"]
-                flat_clauses.append((ch_i, sc_i, cl_i, txt, cl["display_text"], sc))
-
-    proj_lang = "en" if proj.get("default_preset") == "en" else "zh"
-    full_script = " ".join(normalize_tts_text(item[3], lang="en") if proj_lang == "en" else item[3] for item in flat_clauses)
-    align_lang = "English" if proj_lang == "en" else "Chinese"
-    aligner = _LazyTTSRuntime(enable_asr_guard=False).get_aligner()
-    aligned = aligner.align(clean_full, full_script, language=align_lang)
-    items = aligned.segments or []
-
-    # Map aligned tokens back onto clauses by proportional cumulative character weight
-    buckets = _partition_aligned_segments(items, [item[3] for item in flat_clauses], lang=proj_lang)
-    clause_spans = {}
-    prev_ed = 0.0
-    for (ch_i, sc_i, cl_i, tts_txt, disp_txt, _), sub in zip(flat_clauses, buckets):
-        if sub:
-            st = float(sub[0]["start"])
-            ed = max(st, float(sub[-1]["end"]))
-            chars = [{"text": x["text"], "start": float(x["start"]), "end": float(x["end"])} for x in sub]
-            prev_ed = ed
-        else:
-            st = ed = prev_ed
-            chars = []
-        clause_spans[(ch_i, sc_i, cl_i)] = (st, ed, tts_txt, disp_txt, chars)
-
-    def _chapter_first_start(ch_idx_lookup: int) -> float | None:
-        ch_obj = chapters_in[ch_idx_lookup]
-        for s_i, sc_obj in enumerate(ch_obj.get("scenes", [])):
-            for c_i in range(len(sc_obj.get("clauses", []))):
-                span = clause_spans.get((ch_idx_lookup, s_i, c_i))
-                if span is not None:
-                    return span[0]
-        return None
-
-    chapters_out = []
-    chapters_in = active_chapters
-    total_samples_acc = 0
-
-    for ch_i, ch in enumerate(chapters_in):
-        sc_list = ch.get("scenes", [])
-        first_st = _chapter_first_start(ch_i)
-        cur_offset_sec = total_samples_acc / float(sr)
-        ch_start_abs = 0.0 if ch_i == 0 else max(0.0, (first_st if first_st is not None else cur_offset_sec) - 0.12)
-        if ch_i < len(chapters_in) - 1:
-            next_st = _chapter_first_start(ch_i + 1)
-            ch_end_abs = max(ch_start_abs + 1.0, (next_st - 0.12) if next_st is not None else (ch_start_abs + 1.0))
-        else:
-            ch_end_abs = max(ch_start_abs + 1.0, total_audio_sec)
-
-        s0 = max(0, min(len(full_audio), int(ch_start_abs * sr)))
-        s1 = max(s0, min(len(full_audio), int(ch_end_abs * sr)))
-        ch_arr = _pad_audio_to_video_frames(full_audio[s0:s1].copy(), sr=sr, fps=fps)
-        ch_dur = round(len(ch_arr) / float(sr), 3)
-
-        scenes_payload = []
-        captions_payload = []
-        for sc_i, sc in enumerate(sc_list):
-            clauses_out = []
-            for cl_i, cl in enumerate(sc.get("clauses", [])):
-                span = clause_spans.get((ch_i, sc_i, cl_i))
-                if span is None:
-                    continue
-                st, ed, tts_t, disp_t, chs = span
-                rel_st = round(max(0.0, st - ch_start_abs), 3)
-                rel_ed = round(min(ch_dur, max(rel_st, ed - ch_start_abs)), 3)
-                rel_chs = [
-                    {"text": x["text"], "start": round(max(0.0, x["start"] - ch_start_abs), 3), "end": round(min(ch_dur, x["end"] - ch_start_abs), 3)}
-                    for x in chs
-                ]
-                c_obj = {
-                    "sceneId": sc["id"],
-                    "clauseIndex": cl_i,
-                    "displayText": disp_t,
-                    "ttsText": tts_t,
-                    "start": rel_st,
-                    "end": rel_ed,
-                    "chars": rel_chs,
-                }
-                cl_mood = extract_clause_avatar_mood(cl)
-                if cl_mood:
-                    c_obj["avatarMood"] = cl_mood
-                cl_rev = extract_clause_review_text(cl)
-                if cl_rev:
-                    c_obj["reviewText"] = cl_rev
-                clauses_out.append(c_obj)
-                captions_payload.append(c_obj)
-
-            sc_rel_start = 0.0 if sc_i == 0 else (clauses_out[0]["start"] if clauses_out else 0.0)
-            if sc_i < len(sc_list) - 1:
-                next_span = clause_spans.get((ch_i, sc_i + 1, 0))
-                next_cl_st = max(sc_rel_start, next_span[0] - ch_start_abs) if next_span else sc_rel_start
-                sc_rel_end = round(next_cl_st, 3)
-            else:
-                sc_rel_end = ch_dur
-            scenes_payload.append({
-                "id": sc["id"],
-                "primitive": sc["primitive"],
-                "start": round(sc_rel_start, 3),
-                "end": round(max(sc_rel_start + 0.2, sc_rel_end), 3),
-                "duration": round(max(0.2, sc_rel_end - sc_rel_start), 3),
-                "clauses": clauses_out,
-                "data": sc.get("data", {}),
-                **extract_scene_avatar_fields(sc),
-            })
-
-        if ch_i == 0:
-            pt_seg_elapsed: dict[int, int] = {}
-        eff_bgm, bgm_fp, ch_bgm_start_sec, bgm_seg_idx = prepare_chapter_bgm_runtime(
-            proj.get("bgm"), proj_dir=proj_dir, chapter_number=ch_i + 1, total_chapters=len(chapters_in),
-            total_samples_acc=total_samples_acc, seg_elapsed_samples=pt_seg_elapsed, sr=sr,
-        )
-        bgm_sig = f"|bgm={json.dumps(bgm_fp, sort_keys=True)}|off={ch_bgm_start_sec}" if bgm_fp else ""
-        ch_wav = cache_dir / f"human_chap_{ch_i + 1:02d}_{sha256_str(f'{clean_full.name}|{s0}|{s1}|{fps}{bgm_sig}')}.wav"
-        if not ch_wav.exists():
-            out_arr = (
-                mix_chapter_audio_fx(
-                    norm_v=ch_arr, sfx_list=[], bgm_cfg=eff_bgm, enable_ambient_bed=False,
-                    chapter_start_sec=ch_bgm_start_sec, scenes_payload=scenes_payload,
-                    sr=sr, proj_dir=proj_dir, is_first_chapter=(ch_i == 0), is_last_chapter=(ch_i == len(chapters_in) - 1),
-                )
-                if bgm_fp
-                else ch_arr
-            )
-            sf.write(str(ch_wav), out_arr, sr, subtype="PCM_16")
-        if bgm_seg_idx is not None:
-            pt_seg_elapsed[bgm_seg_idx] = pt_seg_elapsed.get(bgm_seg_idx, 0) + len(ch_arr)
-
-        ch_obj = {
-            "chapterIndex": ch_i + 1, "chapterTitle": ch.get("title", f"Chapter {ch_i + 1}"),
-            "chapterStartOffsetSec": round(total_samples_acc / float(sr), 3), "chapterDurationSec": ch_dur,
-            "audioAbsPath": str(ch_wav), "scenes": scenes_payload, "captions": captions_payload,
-        }
-        chapters_out.append(ch_obj)
-        if on_chapter_done is not None:
-            on_chapter_done(ch_obj)
-        total_samples_acc += len(ch_arr)
-
-    total_global_sec = round(total_samples_acc / float(sr), 3)
-    for ch_o in chapters_out:
-        ch_o["globalTotalDurationSec"] = total_global_sec
-    return chapters_out
+    return build_chapters_passthrough_impl(
+        proj,
+        raw_voice_path,
+        cache_dir,
+        fps=fps,
+        proj_dir=proj_dir,
+        on_chapter_done=on_chapter_done,
+        lazy_rt_cls=_LazyTTSRuntime,
+        partition_fn=_partition_aligned_segments,
+        pad_fn=_pad_audio_to_video_frames,
+    )
 
 
 def _format_srt_timestamp(sec: float) -> str:

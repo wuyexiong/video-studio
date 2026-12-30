@@ -37,7 +37,7 @@ _EN_SPELLED_ACRONYMS = {
     "MCP", "GPT", "BPE", "GPU", "CPU", "TPU", "NPU", "TTS", "ASR", "OCR", "URL", "URI", "SSH",
     "SSL", "TLS", "DNS", "CDN", "TCP", "UDP", "HTTP", "HTTPS", "HTML", "CSS", "ORM", "JWT",
     "SVG", "PNG", "PDF", "CSV", "DLL", "FPS", "AWS", "GCP", "NPM", "PNPM", "MLX", "MPS", "VPN",
-    "VPS", "USB", "SSD", "HDD", "SSO", "MIT", "ADHD", "GGUF", "RTK",
+    "VPS", "USB", "SSD", "HDD", "SSO", "MIT", "ADHD", "GGUF", "RTK", "UTF", "MD", "RTX", "GTX", "RFC",
 }
 
 _EN_INT_RE = r"(?:\d{1,3}(?:,\d{3})+|\d+)"

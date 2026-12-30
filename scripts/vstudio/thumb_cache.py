@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .config import sha256_str
+from .fs_sync import make_unique_tmp_path
 
 
 _SIPS_BIN = "/usr/bin/sips"
@@ -105,7 +106,7 @@ def get_or_build_cached_thumb(
         return cached_jpg
 
     thumb_dir.mkdir(parents=True, exist_ok=True)
-    tmp_jpg = thumb_dir / f".thumb_{key}_{os.getpid()}.tmp.jpg"
+    tmp_jpg = make_unique_tmp_path(cached_jpg, ".jpg")
     try:
         cmd = [_SIPS_BIN]
         if probed_w is None or probed_w > int(max_width):

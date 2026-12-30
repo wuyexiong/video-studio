@@ -385,15 +385,69 @@ export function registerReviewAndOverlayTests(test) {
     assert.equal(persisted[persisted.length - 1].md, 'md_v4');
 
     const beacons = [];
-    ctrl.updateSnapshot({ slug: 'demo_zh', notes: { s1: { note: 'v6' } }, approvedScenes: {}, notesMarkdown: 'md_v6' });
+    ctrl.updateSnapshot({ slug: 'demo_zh', editionId: 'zh', notes: { s1: { note: 'v6' } }, approvedScenes: {}, notesMarkdown: 'md_v6' });
     ctrl.markDirty();
     const sent = ctrl.flushBeacon((url, blob) => {
-      beacons.push({ url, size: blob.size });
+      beacons.push({ url, blob });
       return true;
     });
     assert.equal(sent, true);
     assert.equal(ctrl.isDirty(), false);
     assert.equal(beacons[0].url, '/api/notes');
+    const beaconBody = JSON.parse(await beacons[0].blob.text());
+    assert.equal(beaconBody.slug, 'demo_zh');
+    assert.equal(beaconBody.editionId, 'zh');
+    assert.equal(beaconBody.markdown, 'md_v6');
+
+    assert.equal(
+      await ctrl.commitImmediate({ slug: 'demo_zh', editionId: 'zh', notes: { s1: { note: 'v7' } }, approvedScenes: {}, notesMarkdown: 'md_v7' }),
+      true
+    );
+    assert.equal(persisted[persisted.length - 1].md, 'md_v7');
+  });
+
+  test('Self-header-aware extended modes & empty/oversized primitive safety guards', () => {
+    const focusPayload = makeTestPayload({
+      id: 's_focus',
+      primitive: 'focus_hud_card',
+      data: {
+        mode: 'blur_handoff',
+        topTitle: 'UNIQUE_TOP_HEADER_FOCUS',
+        title: 'Focus Handoff',
+        items: [{ label: 'Step 1', value: 'Active' }],
+      },
+    });
+    const focusHtml = renderPayloadAtFrame(focusPayload, 30);
+    assert.equal(focusHtml.split('UNIQUE_TOP_HEADER_FOCUS').length - 1, 1, 'focus_hud_card blur_handoff must render topTitle exactly once');
+
+    const skillPayload = makeTestPayload({
+      id: 's_skill',
+      primitive: 'skill_editor_card',
+      data: {
+        mode: 'lint_cleanup',
+        topTitle: 'UNIQUE_TOP_HEADER_SKILL',
+        title: 'SKILL.md',
+      },
+    });
+    const skillHtml = renderPayloadAtFrame(skillPayload, 30);
+    assert.equal(skillHtml.split('UNIQUE_TOP_HEADER_SKILL').length - 1, 1, 'skill_editor_card lint_cleanup must render topTitle exactly once');
+
+    const emptyMatrixPayload = makeTestPayload({
+      id: 's_ci_empty',
+      primitive: 'build_ci_matrix',
+      data: { topTitle: 'Empty Matrix', matrix: [] },
+    });
+    const emptyMatrixHtml = renderPayloadAtFrame(emptyMatrixPayload, 30);
+    assert.ok(emptyMatrixHtml.includes('Empty Matrix'));
+
+    const hugeDotsPayload = makeTestPayload({
+      id: 's_dots_clamp',
+      primitive: 'dot_matrix_stat',
+      data: { metricLabel: '99%', totalDots: 50000, highlightDots: 49500, cols: 500 },
+    });
+    const hugeDotsHtml = renderPayloadAtFrame(hugeDotsPayload, 30);
+    assert.ok(hugeDotsHtml.includes('99%'));
+    assert.ok(hugeDotsHtml.length < 400000, 'dot_matrix_stat must clamp oversized dot counts safely');
   });
 
   test('VoiceWaveformHud visibility toggle & applyCanvasOverlayOverrides parity', () => {

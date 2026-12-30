@@ -7,6 +7,7 @@ and `vstudio.bgm_library` to mirror `runtime/src/review/api/*` 1:1.
 from __future__ import annotations
 
 import argparse
+import hmac
 import html as html_lib
 import json
 import os
@@ -25,6 +26,12 @@ from .api.jobs_routes import handle_jobs_delete, handle_jobs_get, handle_jobs_po
 from .api.workspace_routes import handle_workspace_get, handle_workspace_post
 from .bgm_library import handle_bgm_http_get, handle_bgm_http_post
 from .config import RUNTIME_DIR, SKILL_ROOT  # noqa: F401
+from .fs_sync import (
+    check_http_host_and_fetch_site,
+    check_http_mutation_headers,
+    safe_double_encoded_script_json,
+    verify_request_auth_token,
+)
 from .review_server import _RANGE_RE, _guess_mime
 from .studio_daemon import ensure_review_app_built
 from .workspace_jobs import JobManager, JobRecord, WorkspaceState, build_job_command  # noqa: F401
@@ -35,13 +42,14 @@ _PROJECT_STATIC_ALLOWED_EXTS = {
     ".html", ".htm", ".css", ".js", ".png", ".jpg", ".jpeg", ".webp",
     ".svg", ".gif", ".ico", ".woff2", ".woff", ".mp4", ".webm", ".md", ".txt",
 }
+_SANDBOXED_PROJECT_DOC_EXTS = {".html", ".htm", ".svg"}
 
 
 def build_workspace_index_html(app_hash: str = "", active_title: str = "Video Studio") -> str:
     """Build Workspace Workbench host HTML (runs identically inside Electron or local Chrome)."""
     title = html_lib.escape(active_title or "Video Studio")
     ver_q = f"?v={urllib.parse.quote(app_hash)}" if app_hash else ""
-    initial_props = json.dumps(json.dumps({"engine": "workspace-desktop", "workspaceMode": True}, ensure_ascii=False))
+    initial_props = safe_double_encoded_script_json({"engine": "workspace-desktop", "workspaceMode": True})
     return (
         "<!doctype html>\n"
         '<html lang="zh-CN">\n'
@@ -65,8 +73,9 @@ class _WorkspaceHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], state: WorkspaceState) -> None:
+    def __init__(self, server_address: tuple[str, int], state: WorkspaceState, auth_token: str = "") -> None:
         self.ws_state = state
+        self.auth_token = str(auth_token or "")
         super().__init__(server_address, WorkspaceRequestHandler)
 
 
@@ -81,16 +90,37 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
     def state(self) -> WorkspaceState:
         return self.server.ws_state  # type: ignore[attr-defined]
 
-    def _check_localhost_origin(self) -> bool:
-        origin = (self.headers.get("Origin") or "").strip()
-        if not origin:
-            return True
-        return (
-            origin.startswith("http://127.0.0.1:")
-            or origin.startswith("http://localhost:")
-            or origin in {"http://127.0.0.1", "http://localhost"}
-            or origin.startswith("file://")
-        )
+    def _bound_host_port(self) -> tuple[str, int]:
+        addr = self.server.server_address
+        return str(addr[0]), int(addr[1])
+
+    def _cookie_name(self) -> str:
+        _, port = self._bound_host_port()
+        return f"vstudio_sess_{port}"
+
+    def _expected_token(self) -> str:
+        return str(getattr(self.server, "auth_token", "") or "")
+
+    def _check_read_guards(self, head_only: bool = False) -> bool:
+        b_host, b_port = self._bound_host_port()
+        if not check_http_host_and_fetch_site(self.headers, b_host, b_port):
+            self._send_json({"ok": False, "error": "Host or Sec-Fetch-Site not allowed"}, status=HTTPStatus.FORBIDDEN, head_only=head_only)
+            return False
+        if not verify_request_auth_token(self.headers, self._expected_token(), self._cookie_name()):
+            self._send_json({"ok": False, "error": "Unauthorized"}, status=HTTPStatus.UNAUTHORIZED, head_only=head_only)
+            return False
+        return True
+
+    def _check_write_guards(self, *, require_json_ct: bool) -> bool:
+        b_host, b_port = self._bound_host_port()
+        ok, reason = check_http_mutation_headers(self.headers, b_host, b_port, require_json_content_type=require_json_ct)
+        if not ok:
+            self._send_json({"ok": False, "error": reason}, status=HTTPStatus.FORBIDDEN)
+            return False
+        if not verify_request_auth_token(self.headers, self._expected_token(), self._cookie_name()):
+            self._send_json({"ok": False, "error": "Unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+            return False
+        return True
 
     def _send_bytes(
         self,
@@ -99,12 +129,18 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         status: int = HTTPStatus.OK,
         cache_control: str = "no-store",
         head_only: bool = False,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.send_header("Connection", "close")
             self.end_headers()
             if not head_only and body:
@@ -134,7 +170,13 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             return None, f"Invalid JSON: {exc}"
 
-    def _serve_file_with_range(self, file_path: Path, cache_control: str = "no-store", head_only: bool = False) -> None:
+    def _serve_file_with_range(
+        self,
+        file_path: Path,
+        cache_control: str = "no-store",
+        head_only: bool = False,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         if not file_path.is_file():
             self._send_bytes(b"Not Found", "text/plain; charset=utf-8", status=HTTPStatus.NOT_FOUND, head_only=head_only)
             return
@@ -166,6 +208,11 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(content_len))
             self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             if status == HTTPStatus.PARTIAL_CONTENT:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
             self.send_header("Connection", "close")
@@ -217,6 +264,25 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         req_path, qs = parsed.path or "/", urllib.parse.parse_qs(parsed.query)
 
+        if req_path == "/__vstudio_auth":
+            b_host, b_port = self._bound_host_port()
+            if not check_http_host_and_fetch_site(self.headers, b_host, b_port):
+                self._send_json({"ok": False, "error": "Host not allowed"}, status=HTTPStatus.FORBIDDEN, head_only=head_only)
+                return
+            expected = self._expected_token()
+            provided = (qs.get("token") or [""])[0].strip()
+            if not expected or (provided and hmac.compare_digest(provided, expected)):
+                extra = {"Location": "/"}
+                if expected:
+                    extra["Set-Cookie"] = f"{self._cookie_name()}={expected}; HttpOnly; SameSite=Strict; Path=/"
+                self._send_bytes(b"", "text/plain; charset=utf-8", status=HTTPStatus.FOUND, head_only=head_only, extra_headers=extra)
+            else:
+                self._send_json({"ok": False, "error": "Invalid bootstrap token"}, status=HTTPStatus.UNAUTHORIZED, head_only=head_only)
+            return
+
+        if not self._check_read_guards(head_only=head_only):
+            return
+
         if req_path in ("/", "/index.html"):
             ctx = self.state.active_fast_paths()
             title = f"{ctx['edition']['title']} · Video Studio" if ctx else "Video Studio"
@@ -224,6 +290,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 build_workspace_index_html(self.state.app_hash(), title).encode("utf-8"),
                 "text/html; charset=utf-8",
                 head_only=head_only,
+                extra_headers={"Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"},
             )
             return
 
@@ -259,7 +326,12 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
             if target is None:
                 self._send_bytes(b"Not Found", "text/plain", status=HTTPStatus.NOT_FOUND, head_only=head_only)
                 return
-            self._serve_file_with_range(target, cache_control="no-store", head_only=head_only)
+            pf_headers = (
+                {"Content-Security-Policy": "sandbox allow-scripts"}
+                if target.suffix.lower() in _SANDBOXED_PROJECT_DOC_EXTS
+                else None
+            )
+            self._serve_file_with_range(target, cache_control="no-store", head_only=head_only, extra_headers=pf_headers)
             return
 
         if req_path.startswith("/public/") or (ctx and req_path.startswith(f"/{ctx['previewKey']}/")):
@@ -281,8 +353,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         self._handle_read(head_only=True)
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if not self._check_localhost_origin():
-            self._send_json({"ok": False, "error": "Origin not allowed"}, status=HTTPStatus.FORBIDDEN)
+        if not self._check_write_guards(require_json_ct=False):
             return
         req_path = urllib.parse.urlsplit(self.path).path
         if handle_jobs_delete(self, req_path):
@@ -290,8 +361,7 @@ class WorkspaceRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"ok": False, "error": "Not Found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self._check_localhost_origin():
-            self._send_json({"ok": False, "error": "Origin not allowed"}, status=HTTPStatus.FORBIDDEN)
+        if not self._check_write_guards(require_json_ct=True):
             return
         req_path = urllib.parse.urlsplit(self.path).path
         payload, err = self._read_json_body()
@@ -328,9 +398,14 @@ def create_workspace_server(
     port: int = 0,
     dist_dir: Path | None = None,
     state_path: Path | None = None,
+    auth_token: str = "",
 ) -> _WorkspaceHTTPServer:
     resolved_dist = (dist_dir or (RUNTIME_DIR / ".vstudio_review_dist")).resolve()
-    return _WorkspaceHTTPServer((host, int(port)), WorkspaceState(dist_dir=resolved_dist, state_path=state_path))
+    return _WorkspaceHTTPServer(
+        (host, int(port)),
+        WorkspaceState(dist_dir=resolved_dist, state_path=state_path),
+        auth_token=auth_token,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -342,14 +417,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--edition", type=str, default=None)
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--parent-pid", type=int, default=0)
+    parser.add_argument("--auth-token", type=str, default=None)
     args = parser.parse_args(argv)
 
+    auth_token = args.auth_token if args.auth_token is not None else os.environ.get("VSTUDIO_AUTH_TOKEN", "")
     dist_dir = (
         args.dist_dir.resolve()
         if args.dist_dir
         else ((RUNTIME_DIR / ".vstudio_review_dist").resolve() if args.no_build else ensure_review_app_built(RUNTIME_DIR))
     )
-    server = create_workspace_server(host=args.host, port=args.port, dist_dir=dist_dir)
+    server = create_workspace_server(host=args.host, port=args.port, dist_dir=dist_dir, auth_token=auth_token)
     actual_port = int(server.server_address[1])
 
     if args.open:

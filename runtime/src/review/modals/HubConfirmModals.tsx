@@ -318,3 +318,68 @@ export const StopAllHyperframesModal: React.FC<StopAllHyperframesModalProps> = (
     </div>
   );
 };
+
+export interface StopAllStudiosModalProps {
+  count: number;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}
+
+export const StopAllStudiosModal: React.FC<StopAllStudiosModalProps> = ({ count, onClose, onConfirm }) => {
+  const [stopping, setStopping] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !stopping) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [stopping, onClose]);
+
+  const handleConfirm = async () => {
+    setStopping(true);
+    try {
+      await onConfirm();
+      onClose();
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  return (
+    <div className="vs-modal-backdrop" onClick={() => !stopping && onClose()}>
+      <div className="vs-modal" style={{ width: 'min(480px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="vs-modal-hdr">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <IconStop size={12} />
+            停止全部旧网页预览端口 ({count})
+          </span>
+          <button className="rv-mini" onClick={onClose} disabled={stopping}>
+            <IconX size={12} />
+          </button>
+        </div>
+
+        <div className="vs-modal-body">
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#FFFFFF', lineHeight: 1.45 }}>
+            确定要关闭后台全部 {count} 个 `localhost:3310+` 网页预览服务进程吗？
+          </div>
+          <div style={{ fontSize: 11.5, color: '#888888', lineHeight: 1.5 }}>
+            仅释放占用的后台预览端口与进程，不删除本地磁盘上的任何工程 JSON、配音缓存或导出视频；需要时可直接在桌面工作台零端口打开任意工程。
+          </div>
+        </div>
+
+        <div
+          className="vs-modal-footer"
+          style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8 }}
+        >
+          <button className="rv-btn" onClick={onClose} disabled={stopping}>
+            取消
+          </button>
+          <button className="rv-btn coral" style={{ padding: '6px 14px' }} onClick={handleConfirm} disabled={stopping}>
+            {stopping ? '正在关闭…' : `确认停止全部 (${count})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

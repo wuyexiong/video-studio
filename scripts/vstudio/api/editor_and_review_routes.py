@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 import copy
 import json
-import uuid
+import tempfile
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from ..fs_sync import project_edit_lock
 from ..linter import lint_project
 from ..project_editor import (
     EditHistoryStore,
@@ -28,8 +29,9 @@ from ..review_server import _MAX_NOTES_BODY_BYTES, _atomic_write_text, _read_jso
 
 
 def notes_paths(ctx: dict[str, Any]) -> tuple[Path, Path]:
-    slug, out_dir = str(ctx["slug"]), ctx["outDir"]
-    return out_dir / ".vstudio_cache" / f"review_notes_{safe_slug_name(slug)}.json", out_dir / f"{slug}_review_notes.md"
+    safe_slug = safe_slug_name(str(ctx["slug"]))
+    out_dir = ctx["outDir"]
+    return out_dir / ".vstudio_cache" / f"review_notes_{safe_slug}.json", out_dir / f"{safe_slug}_review_notes.md"
 
 
 def handle_editor_and_review_get(
@@ -199,11 +201,19 @@ def _handle_import_asset(handler: Any, ctx: dict[str, Any], payload: dict[str, A
         if src_path_str:
             imp = import_project_asset(ctx["projDir"], ctx["edition"]["lang"], Path(src_path_str), out_dir=ctx["outDir"], slug=ctx["slug"])
         elif b64_data and file_name:
-            tmp_asset = ctx["outDir"] / ".vstudio_cache" / f"drop_{uuid.uuid4().hex[:8]}{Path(file_name).suffix.lower()}"
-            tmp_asset.parent.mkdir(parents=True, exist_ok=True)
-            tmp_asset.write_bytes(base64.b64decode(b64_data))
+            ext = Path(file_name).suffix.lower()
+            with tempfile.NamedTemporaryFile(prefix="vstudio_drop_", suffix=ext, delete=False) as tf:
+                tmp_asset = Path(tf.name)
+                tf.write(base64.b64decode(b64_data))
             try:
-                imp = import_project_asset(ctx["projDir"], ctx["edition"]["lang"], tmp_asset, out_dir=ctx["outDir"], slug=ctx["slug"])
+                imp = import_project_asset(
+                    ctx["projDir"],
+                    ctx["edition"]["lang"],
+                    tmp_asset,
+                    out_dir=ctx["outDir"],
+                    slug=ctx["slug"],
+                    preferred_name=file_name,
+                )
             finally:
                 tmp_asset.unlink(missing_ok=True)
         else:
@@ -258,15 +268,26 @@ def handle_editor_and_review_post(
         if int(handler.headers.get("Content-Length") or "0") > _MAX_NOTES_BODY_BYTES:
             handler._send_json({"ok": False, "error": "Payload too large"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return True
+        req_slug = str(payload.get("slug") or "").strip()
+        req_ed = str(payload.get("editionId") or "").strip()
+        if (req_slug and safe_slug_name(req_slug) != safe_slug_name(str(ctx["slug"]))) or (
+            req_ed and req_ed != str(ctx["edition"].get("editionId") or "")
+        ):
+            handler._send_json(
+                {"ok": False, "conflict": True, "error": "Active project/edition changed before notes save arrived"},
+                status=HTTPStatus.CONFLICT,
+            )
+            return True
         notes = payload.get("notes") if isinstance(payload.get("notes"), dict) else {}
         approved = payload.get("approved") if isinstance(payload.get("approved"), dict) else {}
         markdown = str(payload.get("markdown") or "").strip()
         cache_json, out_md = notes_paths(ctx)
-        _atomic_write_text(cache_json, json.dumps({"notes": notes, "approved": approved, "markdown": markdown}, ensure_ascii=False, indent=2))
-        if markdown:
-            _atomic_write_text(out_md, f"# 审片修改意见单 · {ctx['edition'].get('title') or ctx['slug']}\n\n{markdown}\n")
-        else:
-            out_md.unlink(missing_ok=True)
+        with project_edit_lock(ctx["projDir"]):
+            _atomic_write_text(cache_json, json.dumps({"notes": notes, "approved": approved, "markdown": markdown}, ensure_ascii=False, indent=2))
+            if markdown:
+                _atomic_write_text(out_md, f"# 审片修改意见单 · {ctx['edition'].get('title') or ctx['slug']}\n\n{markdown}\n")
+            else:
+                out_md.unlink(missing_ok=True)
         handler._send_json(
             {
                 "ok": True,
@@ -306,18 +327,19 @@ def handle_editor_and_review_post(
         return True
 
     if req_path == "/api/editor/reload-external":
-        cur_hash = compute_file_sha256(ctx["projFile"])
-        EditHistoryStore(ctx["outDir"], ctx["slug"]).set_known_hash(cur_hash)
-        if str(_read_json_safe(ctx["studioPropsPath"]).get("mode") or "") == "dry-preview":
-            try:
-                rebuild_dry_preview_bundle(
-                    json.loads(ctx["projFile"].read_text(encoding="utf-8")),
-                    ctx["projDir"],
-                    ctx["outDir"],
-                )
-            except Exception:
-                pass
-        handler._send_json({"ok": True, "sourceHash": cur_hash})
+        try:
+            with project_edit_lock(ctx["projDir"]):
+                raw_text = ctx["projFile"].read_text(encoding="utf-8")
+                parsed_proj = json.loads(raw_text)
+                if not isinstance(parsed_proj, dict) or not isinstance(parsed_proj.get("chapters"), list):
+                    raise ValueError("外部修改后的 JSON 缺少有效的 chapters 数组")
+                cur_hash = compute_file_sha256(ctx["projFile"])
+                if str(_read_json_safe(ctx["studioPropsPath"]).get("mode") or "") == "dry-preview":
+                    rebuild_dry_preview_bundle(parsed_proj, ctx["projDir"], ctx["outDir"])
+                EditHistoryStore(ctx["outDir"], ctx["slug"]).set_known_hash(cur_hash)
+            handler._send_json({"ok": True, "sourceHash": cur_hash})
+        except Exception as exc:
+            handler._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         return True
 
     if req_path == "/api/editor/import-asset":

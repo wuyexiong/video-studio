@@ -22,11 +22,13 @@ export const FocusHudBlurHandoffMode: React.FC<{ scene: StudioScene }> = ({ scen
   const rawLines: Array<string | { text: string; isError?: boolean }> = Array.isArray(d.rawLines)
     ? d.rawLines
     : ['Process exited with error code 1', 'at module.load (index.ts:42:15)'];
+  const hasTopHeader = Boolean(d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0));
+  const stageY = hasTopHeader ? 26 : -10;
 
   if (isStrikethrough) {
     return (
       <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
-        <div style={{ position: 'relative', width: 920, opacity: p1, transform: 'translateY(-12px)' }}>
+        <div style={{ position: 'relative', width: 920, opacity: p1, transform: `translateY(${stageY}px)` }}>
           <div
             style={{
               background: TOKENS.cardCode,
@@ -90,7 +92,7 @@ export const FocusHudBlurHandoffMode: React.FC<{ scene: StudioScene }> = ({ scen
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 34, width: 1460, justifyContent: 'center', opacity: p1, transform: 'translateY(-10px)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 34, width: 1460, justifyContent: 'center', opacity: p1, transform: `translateY(${stageY}px)` }}>
         {/* Left Raw Error / Config Card that Blurs & Recedes */}
         <div
           style={{
@@ -219,10 +221,11 @@ export const SkillEditorLintCleanupMode: React.FC<{ scene: StudioScene }> = ({ s
     highlightClause?: number;
   }> = Array.isArray(d.codeLines) ? d.codeLines : [];
   const rules: string[] = Array.isArray(d.rules) ? d.rules : [];
+  const hasTopHeader = Boolean(d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0));
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 38, width: 1480, justifyContent: 'center', opacity: p1, transform: 'translateY(-10px)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 38, width: 1480, justifyContent: 'center', opacity: p1, transform: `translateY(${hasTopHeader ? 26 : -10}px)` }}>
         {/* Optional Left Rule Card */}
         {rules.length > 0 && (
           <div
@@ -421,8 +424,14 @@ export const SynergyPuzzleExtendedModes: React.FC<{ scene: StudioScene }> = ({ s
   const p2 = settle(spring({ frame: frame - beat2, fps, config: SPRING_SNAPPY }));
 
   if (d.mode === 'bundler_funnel') {
-    const exts: string[] = Array.isArray(d.fragmentExts) ? d.fragmentExts : ['.tsx', '.ts', '.css', '.json'];
-    const outputs: string[] = Array.isArray(d.outputArtifacts) ? d.outputArtifacts : ['.html', '.css', '.js'];
+    const exts: string[] =
+      Array.isArray(d.fragmentExts) && d.fragmentExts.length > 0
+        ? d.fragmentExts
+        : ['.tsx', '.ts', '.css', '.json'];
+    const outputs: string[] =
+      Array.isArray(d.outputArtifacts) && d.outputArtifacts.length > 0
+        ? d.outputArtifacts
+        : ['.html', '.css', '.js'];
     return (
       <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 42, opacity: p1, transform: 'translateY(-10px)' }}>

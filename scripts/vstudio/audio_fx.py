@@ -10,37 +10,40 @@ import numpy as np
 from scipy import signal
 
 from .bgm_library import (
-    BGM_AUDIO_EXTS,
-    DEFAULT_BGM_DUCK_DB,
-    DEFAULT_BGM_GAIN_DB,
-    clamp_bgm_duck_db,
-    clamp_bgm_gain_db,
-    list_shared_bgm_dirs,
-    resolve_bgm_file_light,
+    BGM_AUDIO_EXTS, DEFAULT_BGM_DUCK_DB, DEFAULT_BGM_GAIN_DB,
+    clamp_bgm_duck_db, clamp_bgm_gain_db, list_shared_bgm_dirs, resolve_bgm_file_light,
 )
-from .bgm_segments import (
-    clamp_bgm_crossfade_sec,
-    has_raw_bgm_segments,
-    resolve_chapter_bgm_plan,
-)
+from .bgm_segments import clamp_bgm_crossfade_sec, has_raw_bgm_segments, resolve_chapter_bgm_plan
 from .config import (
-    BANNED_SFX_EXACT,
-    BANNED_SFX_RE,
-    FFMPEG,
-    SAFE_SFX_WHITELIST,
-    find_banned_bgm_reason,
-    find_banned_sfx_reason,
-    sha256_str,
+    BANNED_SFX_EXACT, BANNED_SFX_RE, FFMPEG, SAFE_SFX_WHITELIST,
+    find_banned_bgm_reason, find_banned_sfx_reason, sha256_str,
 )
+from .fs_sync import make_unique_tmp_path
 
 
-_SFX_PCM_CACHE: dict[tuple[str, int], np.ndarray] = {}
+_SFX_PCM_CACHE: dict[tuple[str, int, int, int], np.ndarray] = {}
 _BGM_PCM_CACHE: dict[tuple[str, int, int, int], np.ndarray] = {}
+_BGM_TRACK_RMS_CACHE: dict[tuple[str, int, int, int], float] = {}
 _MAX_CACHED_BGM_SAMPLES = 20 * 60 * 48000
 
 
-def _load_or_slice_bgm_mono(bgm_file: Path, sr: int, start_sec: float, n_len: int) -> np.ndarray:
-    """Decode BGM once into a bounded 2-track RAM cache and slice chapter windows with seamless loop wrap."""
+def _compute_active_rms(arr: np.ndarray) -> float:
+    """Compute track-global active RMS across non-silent (> -50 dBFS) 50ms frames with a safe floor."""
+    if len(arr) == 0:
+        return 0.05
+    win = 2400
+    if len(arr) >= win:
+        n_frames = len(arr) // win
+        framed = arr[: n_frames * win].reshape(n_frames, win)
+        frame_rms = np.sqrt(np.mean(framed * framed, axis=1))
+        active = frame_rms[frame_rms > 0.00316]  # > -50 dBFS
+        if len(active) > 0:
+            return max(1e-3, float(np.sqrt(np.mean(active * active))))
+    return max(1e-3, float(np.sqrt(np.mean(arr * arr))))
+
+
+def _load_or_slice_bgm_mono(bgm_file: Path, sr: int, start_sec: float, n_len: int) -> tuple[np.ndarray, float]:
+    """Decode BGM once into a bounded 2-track RAM cache and return `(slice_pcm, track_global_active_rms)`."""
     st = bgm_file.stat()
     cache_key = (str(bgm_file), int(st.st_size), int(st.st_mtime_ns), int(sr))
     full_pcm = _BGM_PCM_CACHE.get(cache_key)
@@ -50,12 +53,17 @@ def _load_or_slice_bgm_mono(bgm_file: Path, sr: int, start_sec: float, n_len: in
             if len(_BGM_PCM_CACHE) >= 2:
                 _BGM_PCM_CACHE.pop(next(iter(_BGM_PCM_CACHE)), None)
             _BGM_PCM_CACHE[cache_key] = decoded
+            _BGM_TRACK_RMS_CACHE[cache_key] = _compute_active_rms(decoded)
             full_pcm = decoded
+    track_rms = _BGM_TRACK_RMS_CACHE.get(cache_key)
     if full_pcm is not None and len(full_pcm) > 0:
+        if track_rms is None:
+            track_rms = _compute_active_rms(full_pcm)
+            _BGM_TRACK_RMS_CACHE[cache_key] = track_rms
         total_n = len(full_pcm)
         start_idx = int(round(max(0.0, float(start_sec)) * sr)) % total_n
         if start_idx + n_len <= total_n:
-            return full_pcm[start_idx : start_idx + n_len].astype(np.float32, copy=True)
+            return full_pcm[start_idx : start_idx + n_len].astype(np.float32, copy=True), track_rms
         head = full_pcm[start_idx:]
         rem = n_len - len(head)
         q, r = divmod(rem, total_n)
@@ -64,14 +72,17 @@ def _load_or_slice_bgm_mono(bgm_file: Path, sr: int, start_sec: float, n_len: in
             parts.extend([full_pcm] * q)
         if r > 0:
             parts.append(full_pcm[:r])
-        return np.concatenate(parts).astype(np.float32, copy=True)
+        return np.concatenate(parts).astype(np.float32, copy=True), track_rms
     dur_sec = (n_len / float(sr)) + 0.15
     bgm = _decode_audio_mono_f32(bgm_file, sr=sr, start_sec=max(0.0, float(start_sec)), duration_sec=dur_sec, loop=True)
     if len(bgm) == 0:
-        return bgm
+        return bgm, 0.05
+    if track_rms is None:
+        track_rms = _compute_active_rms(bgm)
+        _BGM_TRACK_RMS_CACHE[cache_key] = track_rms
     if len(bgm) < n_len:
         bgm = np.tile(bgm, int(np.ceil(n_len / float(len(bgm)))))
-    return bgm[:n_len].astype(np.float32, copy=True)
+    return bgm[:n_len].astype(np.float32, copy=True), track_rms
 
 
 def resolve_pause_scale(proj: dict, ch: dict | None = None, sc: dict | None = None) -> float:
@@ -303,7 +314,11 @@ def make_warm_sfx(
         raise ValueError(f"[Banned SFX] {banned_reason}")
     sfx_path = resolve_sfx_file(kind, proj_dir=proj_dir)
     if sfx_path is not None:
-        cache_key = (str(sfx_path), sr)
+        try:
+            sfx_st = sfx_path.stat()
+            cache_key = (str(sfx_path), int(sfx_st.st_size), int(sfx_st.st_mtime_ns), int(sr))
+        except OSError:
+            cache_key = (str(sfx_path), 0, 0, int(sr))
         base = _SFX_PCM_CACHE.get(cache_key)
         if base is None:
             try:
@@ -352,15 +367,15 @@ def _render_normalized_bgm_slice(
         print(f"[BGM Warn] BGM file not found ({raw_file!r}); continuing without music bed.")
         return None
     try:
-        bgm = _load_or_slice_bgm_mono(bgm_file, sr=sr, start_sec=float(start_sec), n_len=n_len)
+        bgm, track_rms = _load_or_slice_bgm_mono(bgm_file, sr=sr, start_sec=float(start_sec), n_len=n_len)
     except Exception as exc:
         print(f"[BGM Warn] Failed decoding BGM {bgm_file.name} ({exc}); continuing without music bed.")
         return None
     if len(bgm) == 0:
         return None
-    rms = float(np.sqrt(np.mean(bgm * bgm))) + 1e-8
     target_rms = float(10.0 ** (max(-48.0, min(-12.0, float(gain_db))) / 20.0))
-    return np.clip(bgm * (target_rms / rms), -0.35, 0.35).astype(np.float32)
+    gain_scale = min(12.0, target_rms / max(1e-3, float(track_rms)))
+    return np.clip(bgm * gain_scale, -0.35, 0.35).astype(np.float32)
 
 
 def _cosine_ramp(n: int, fade_in: bool) -> np.ndarray:
@@ -411,6 +426,8 @@ def render_ducked_bgm_track(
     if cfg.get("_mode") == "intra_chapter_split" and isinstance(cfg.get("segments"), list):
         segs = cfg["segments"]
         k = len(segs)
+        if k <= 0:
+            return None
         bgm = np.zeros(n_len, dtype=np.float32)
         cf_sec = clamp_bgm_crossfade_sec(cfg.get("crossfade_sec"))
         part_len = max(1, n_len // k)
@@ -616,10 +633,17 @@ def build_chapter_fx_hash_payload(
         if not isinstance(raw_sfx, (str, dict)):
             return None
         name = raw_sfx.get("name", "") if isinstance(raw_sfx, dict) else raw_sfx
-        return str(resolve_sfx_file(str(name or ""), proj_dir))
+        p = resolve_sfx_file(str(name or ""), proj_dir)
+        if p is None:
+            return str(name or "")
+        try:
+            st = p.stat()
+            return f"{p}|{st.st_size}|{st.st_mtime_ns}"
+        except OSError:
+            return str(p)
 
     return {
-        "v": "v11_pause_scale_bgm_sfx",
+        "v": "v12_pause_mood_bgm_sfx",
         "fps": fps,
         "speed_default": speed_default,
         "pause_scale": resolve_pause_scale(proj, ch),
@@ -633,6 +657,7 @@ def build_chapter_fx_hash_payload(
             {
                 "id": s_out["id"],
                 "primitive": s_in.get("primitive"),
+                "avatar_mood": s_in.get("avatarMood"),
                 "sfx": s_in.get("sfx"),
                 "sfx_resolved": _sfx_ref(s_in.get("sfx")),
                 "preset": s_in.get("preset") or proj.get("default_preset") or "chat",
@@ -650,7 +675,9 @@ def build_chapter_fx_hash_payload(
                         c["start"],
                         c["end"],
                         resolve_clause_pause_fn(cl_raw),
+                        c.get("avatarMood"),
                         cl_raw.get("sfx") if isinstance(cl_raw, dict) else None,
+                        _sfx_ref(cl_raw.get("sfx")) if isinstance(cl_raw, dict) else None,
                     )
                     for c, cl_raw in zip(s_out["clauses"], s_in.get("clauses", []))
                 ],
@@ -676,7 +703,10 @@ def master_or_load_voice_stem(
     import soundfile as sf
 
     voice_only_scenes = [
-        {k: v for k, v in sc.items() if k not in ("sfx", "sfx_resolved")}
+        {
+            **{k: v for k, v in sc.items() if k not in ("sfx", "sfx_resolved", "clauses")},
+            "clauses": [cl[:10] for cl in (sc.get("clauses") or [])],
+        }
         for sc in (ch_hash_payload.get("scenes") or [])
     ]
     voice_only_payload = {
@@ -694,16 +724,12 @@ def master_or_load_voice_stem(
         except Exception:
             voice_master_p.unlink(missing_ok=True)
 
-    tmp_dry = cache_dir / f"tmp_dry_{ch_idx}_{os.getpid()}.wav"
-    tmp_norm = cache_dir / f"tmp_norm_{ch_idx}_{os.getpid()}.wav"
+    tmp_dry = make_unique_tmp_path(voice_master_p, ".dry.wav")
+    tmp_norm = make_unique_tmp_path(voice_master_p, ".norm.wav")
     try:
         sf.write(str(tmp_dry), dry_arr, sr, subtype="PCM_16")
         subprocess.run(
-            [
-                FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(tmp_dry), "-af", podcast_master_af,
-                "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm),
-            ],
+            [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(tmp_dry), "-af", podcast_master_af, "-ar", str(sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_norm)],
             check=True,
         )
         norm_v, _ = sf.read(str(tmp_norm), dtype="float32")
@@ -712,11 +738,13 @@ def master_or_load_voice_stem(
         tmp_norm.unlink(missing_ok=True)
 
     norm_v = pad_fn(norm_v, sr=sr, fps=fps)
-    tmp_vm = cache_dir / f".voice_master_{ch_idx + 1:02d}_{voice_hash}.{os.getpid()}.tmp.wav"
+    tmp_vm = make_unique_tmp_path(voice_master_p, ".wav")
     try:
         sf.write(str(tmp_vm), norm_v, sr, subtype="PCM_16")
         tmp_vm.replace(voice_master_p)
     except OSError:
+        pass
+    finally:
         tmp_vm.unlink(missing_ok=True)
     return norm_v
 
@@ -759,9 +787,13 @@ def build_preview_master_audio(
         if arr.ndim > 1:
             arr = arr.mean(axis=1)
         sr_target = int(sr) if sr else sr_target
-        samples_per_frame = max(1, sr_target // max(1, int(fps)))
-        expected_frames = max(30, int(round((ch_dur or 5.0) * fps)))
-        expected_samples = expected_frames * samples_per_frame
+        safe_fps = max(1, int(fps))
+        expected_frames = max(30, int(round((ch_dur or 5.0) * safe_fps)))
+        expected_samples = (
+            expected_frames * max(1, sr_target // safe_fps)
+            if sr_target % safe_fps == 0
+            else max(1, int(round(expected_frames * float(sr_target) / float(safe_fps))))
+        )
         if len(arr) < expected_samples:
             arr = np.concatenate([arr, np.zeros(expected_samples - len(arr), dtype=np.float32)])
         elif len(arr) > expected_samples:
@@ -769,8 +801,10 @@ def build_preview_master_audio(
         chunks.append(arr)
     master_pcm = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
-    tmp_wav = preview_pub_dir / f".{wav_name}.{os.getpid()}.tmp.wav"
-    tmp_m4a = preview_pub_dir / f".{m4a_name}.{os.getpid()}.tmp.m4a"
+    from .fs_sync import make_unique_tmp_path
+
+    tmp_wav = make_unique_tmp_path(preview_pub_dir / wav_name, ".wav")
+    tmp_m4a = make_unique_tmp_path(preview_pub_dir / m4a_name, ".m4a")
     try:
         sf.write(str(tmp_wav), master_pcm, sr_target, subtype="PCM_16")
         if prefer_m4a and ffmpeg_bin:

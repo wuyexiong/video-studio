@@ -237,7 +237,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border-bottom: 1px solid var(--border);
 }
 .rv-player-frame {
-  width: min(100%, calc(56vh * 16 / 9));
+  width: min(100%, calc(min(54vh, 100vh - 405px) * 16 / 9));
   aspect-ratio: 16 / 9;
   border-radius: 6px;
   overflow: hidden;
@@ -896,6 +896,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .rv-mode-btn { padding: 3px 6px; font-size: 11px; }
   .rv-sub-pill { padding: 3px 5px; font-size: 10.5px; }
   .rv-hide-compact { display: none; }
+}
+
+@media (max-width: 1140px) {
+  .rv-hide-tight { display: none; }
+  .rv-title-compact { max-width: 132px; }
+  .rv-topbar-center > .rv-topbar-sep { display: none; }
+  .rv-topbar .rv-btn { padding: 4px 5px; font-size: 10.5px; gap: 3px; }
+  .rv-sub-pill { padding: 3px 4.5px; font-size: 10px; }
 }
 
 @media (max-width: 920px) {

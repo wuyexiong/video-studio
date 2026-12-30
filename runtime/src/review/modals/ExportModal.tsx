@@ -199,13 +199,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
   ];
 
   return (
-    <div className="vs-modal-backdrop" onClick={onClose}>
+    <div className="vs-modal-backdrop" onClick={() => !submitting && onClose()}>
       <div className="vs-modal" onClick={(e) => e.stopPropagation()}>
         <div className="vs-modal-hdr">
           <span>
             导出与构建 · {edition.title} ({edition.editionId.toUpperCase()})
           </span>
-          <button className="rv-mini" onClick={onClose}>
+          <button className="rv-mini" onClick={onClose} disabled={submitting}>
             <IconX size={12} />
           </button>
         </div>
@@ -233,7 +233,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
             <div className="vs-me-card" style={{ gap: 10 }}>
               <div className="vs-me-card-hdr" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span>导出参数覆盖</span>
-                <span style={{ fontSize: 11, fontWeight: 500, color: '#FE8A00' }}>{defaultRuleSummary}</span>
+                <span style={{ fontSize: 11, fontWeight: 500, color: '#A0A0A0' }}>{defaultRuleSummary}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
                 <span style={{ color: '#CCCCCC' }}>小熊 IP 形象 (PNGTuber)</span>
@@ -439,7 +439,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ edition, waveformEnabl
             输出目录：{edition.outDir}
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button className="rv-btn" onClick={onClose}>
+            <button className="rv-btn" onClick={onClose} disabled={submitting}>
               取消
             </button>
             <button className="rv-btn amber" style={{ padding: '6px 14px' }} onClick={handleRun} disabled={submitting}>

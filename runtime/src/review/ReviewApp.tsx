@@ -87,6 +87,8 @@ export const ReviewApp: React.FC = () => {
   } = useToastAndSplit();
 
   const bundleVersionRef = useRef<string>('');
+  const bundleFetchSeqRef = useRef<number>(0);
+  const modalOrBusyRef = useRef<boolean>(false);
   const menuNavRef = useRef<(action: string) => void>(() => {});
   const timelineBridgeRef = useRef<TimelineStudioBridge | null>(null);
   const flushNotesRef = useRef<() => Promise<void>>(async () => {});
@@ -100,10 +102,13 @@ export const ReviewApp: React.FC = () => {
 
   const fetchBundle = useCallback(
     async (isReload = false, silentToast = false) => {
+      const seq = ++bundleFetchSeqRef.current;
       try {
         const res = await fetch('/api/bundle', { cache: 'no-store' });
+        if (seq !== bundleFetchSeqRef.current) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as BundleApiResponse;
+        if (seq !== bundleFetchSeqRef.current) return;
         if (data.noActiveProject) {
           setBundle(null);
           return;
@@ -122,7 +127,9 @@ export const ReviewApp: React.FC = () => {
           setSbCacheBust(Date.now());
         }
       } catch (err) {
-        setLoadErr(String(err));
+        if (seq === bundleFetchSeqRef.current) {
+          setLoadErr(String(err));
+        }
       }
     },
     [showToast]
@@ -132,6 +139,7 @@ export const ReviewApp: React.FC = () => {
     resetNotesUiRef.current();
     resetPlaybackUiRef.current();
     setBgmEnabledHint(null);
+    setShowBgmPanel(false);
     resetOverlayOverridesRef.current();
   }, []);
 
@@ -169,6 +177,7 @@ export const ReviewApp: React.FC = () => {
     handleJobStarted,
   } = useDesktopWorkspace({
     bundleVersionRef,
+    modalOrBusyRef,
     onFetchBundle: fetchBundle,
     onBeforeContextSwitch: () => flushNotesRef.current(),
     onResetEditionUi: resetEditionUi,
@@ -216,6 +225,9 @@ export const ReviewApp: React.FC = () => {
   );
   const diffIndex = useMemo(() => buildDiffTimelineIndex(fullIndex, diffWindows), [fullIndex, diffWindows]);
 
+  const isWorkbenchMounted = !(wsMode && (!wsReady || showHub || !activeProject || !activeEdition)) && !loadErr && Boolean(bundle);
+  const playerInstanceKey = `${bundle?.slug || ''}_${bundle?.mode || 'none'}_${bundle?.editionId || ''}_${bundle?.bundleVersion || ''}`;
+
   const {
     viewMode,
     loopMode,
@@ -247,6 +259,8 @@ export const ReviewApp: React.FC = () => {
     fullIndex,
     diffIndex,
     bundleVersion: bundle?.bundleVersion,
+    playerMounted: isWorkbenchMounted && !showTimelineStudio,
+    playerInstanceKey,
     showTimelineStudio,
     setShowTimelineStudio,
     timelineBridgeRef,
@@ -277,7 +291,8 @@ export const ReviewApp: React.FC = () => {
   } = useReviewNotesController({
     slug: bundle?.slug,
     projectTitle: bundle?.projectTitle,
-    editionId: bundle?.editionId,
+    projectDir: activeProject?.projectDir,
+    editionId: bundle?.editionId || activeEdition?.editionId,
     bundleVersion: bundle?.bundleVersion,
     reviewNotesPath: bundle?.reviewNotesPath,
     activeEdition,
@@ -362,6 +377,7 @@ export const ReviewApp: React.FC = () => {
   }, [hasReviewText, reviewSubMode, selectReviewSubMode]);
 
   const anyModalOpen = showExportModal || showBgmPanel || showClearNotesModal || showShortcutsModal || showJobsDrawer;
+  modalOrBusyRef.current = anyModalOpen || bgmRemixing;
 
   useReviewKeyboardAndMenu({
     wsMode,
@@ -476,8 +492,23 @@ export const ReviewApp: React.FC = () => {
 
   const handleOpenHub = useCallback(() => {
     setShowTimelineStudio(false);
+    setShowBgmPanel(false);
+    setShowExportModal(false);
     setShowHub(true);
-  }, [setShowHub]);
+  }, [setShowExportModal, setShowHub]);
+  const handleToggleBgmPanel = useCallback(() => setShowBgmPanel((v) => !v), []);
+  const handleActiveProjectCacheCleaned = useCallback(
+    async (projectDir: string, closedActive: boolean) => {
+      if (!activeProject || activeProject.projectDir !== projectDir) return;
+      if (closedActive) {
+        setBundle(null);
+        bundleVersionRef.current = '';
+      } else {
+        await Promise.all([fetchBundle(true, true), fetchEditorSource()]);
+      }
+    },
+    [activeProject, fetchBundle, fetchEditorSource]
+  );
   const handleOpenTimelineStudio = useCallback(() => {
     playerRef.current?.pause();
     setIsPlaying(false);
@@ -507,6 +538,7 @@ export const ReviewApp: React.FC = () => {
             onOpenProject={handleOpenProject}
             onReturnToActive={() => setShowHub(false)}
             onRefreshStatus={refreshHubOnly}
+            onActiveProjectCacheCleaned={handleActiveProjectCacheCleaned}
             onToast={showToast}
           />
         )}
@@ -605,7 +637,7 @@ export const ReviewApp: React.FC = () => {
             onOpenTimelineStudio={handleOpenTimelineStudio} onSwitchEdition={handleSwitchEdition}
             onSelectViewMode={handleSelectViewMode} onToggleHud={handleToggleHud} onToggleAvatar={handleToggleAvatar}
             onToggleWaveform={handleToggleWaveform}
-            onToggleBgmPanel={() => setShowBgmPanel((v) => !v)} onSelectSubMode={handleSelectSubMode}
+            onToggleBgmPanel={handleToggleBgmPanel} onSelectSubMode={handleSelectSubMode}
             onOpenProjectDir={handleOpenProjectDir} onOpenPublishGuide={handleOpenPublishGuide}
             onToggleJobs={handleToggleJobs} onOpenShortcuts={handleOpenShortcuts} onOpenExport={handleOpenExport}
           />
@@ -650,7 +682,7 @@ export const ReviewApp: React.FC = () => {
                         initiallyMuted={isMuted}
                         controls={false}
                         clickToPlay
-                        spaceKeyToPlayOrPause
+                        spaceKeyToPlayOrPause={false}
                         acknowledgeRemotionLicense
                         style={{ width: '100%', height: '100%' }}
                       />
@@ -762,7 +794,9 @@ export const ReviewApp: React.FC = () => {
       )}
 
       <BgmStudioPanel
-        isOpen={showBgmPanel} isDryPreview={bundle.mode === 'dry-preview'} mainPlayerIsPlaying={isPlaying}
+        isOpen={showBgmPanel}
+        projectContextKey={`${activeProject?.projectDir || ''}::${activeEdition?.editionId || ''}::${bundle.slug || ''}`}
+        isDryPreview={bundle.mode === 'dry-preview'} mainPlayerIsPlaying={isPlaying}
         onClose={() => setShowBgmPanel(false)} onPauseMainPlayer={() => playerRef.current?.pause()}
         onBgmSaved={handleBgmSaved} onBgmStatusChange={setBgmEnabledHint}
         onRemixingChange={setBgmRemixing} onToast={showToast}

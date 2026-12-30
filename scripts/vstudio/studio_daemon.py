@@ -48,11 +48,9 @@ def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def atomic_write_json(target_path: Path, data: dict, compact: bool = False) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_p = target_path.with_suffix(f".{os.getpid()}.tmp.json")
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")) if compact else json.dumps(data, ensure_ascii=False, indent=2)
-    tmp_p.write_text(raw, encoding="utf-8")
-    tmp_p.replace(target_path)
+    from .fs_sync import atomic_write_json as _fs_atomic_write_json
+
+    _fs_atomic_write_json(target_path, data, compact=compact)
 
 
 def parse_remotion_studio_html(html_text: str, port: int = 0) -> dict:
@@ -262,7 +260,11 @@ def resolve_project_public_root(proj_dir: Path, out_dir: Path, slug: str) -> Pat
         info = inspect_studio_port(p)
         if _port_matches_project(info, proj_dir, slug, info.get("previewKey") or f"preview_{slug}"):
             pub_r = info.get("publicRoot") or ""
-            return Path(pub_r).resolve() if pub_r else (RUNTIME_DIR / "public").resolve()
+            if pub_r:
+                cand_pub = Path(pub_r).resolve()
+                if cand_pub.is_relative_to(proj_dir.resolve()) or cand_pub.is_relative_to(out_dir.resolve()) or cand_pub.is_relative_to((RUNTIME_DIR / "public").resolve()):
+                    return cand_pub
+            return (RUNTIME_DIR / "public").resolve()
     return default_isolated
 
 
@@ -286,7 +288,10 @@ def stage_preview_bundle(
       3. `<out_dir>/preview_<slug>_props.json` (full chapter+waveform bundle for tooling & inspection)
     """
     from .chapter_builders import compute_synthetic_waveform_frames, compute_voice_waveform_frames
+    from .project_discovery import ALLOWED_ASSET_EXTS, safe_slug_name
 
+    slug = safe_slug_name(slug)
+    proj_dir_res = proj_dir.resolve()
     public_root = public_root_override.resolve() if public_root_override else resolve_project_public_root(proj_dir, out_dir, slug)
     preview_rel = resolve_preview_key(slug, proj_dir, public_root=public_root)
     preview_pub_dir = public_root / preview_rel
@@ -330,10 +335,10 @@ def stage_preview_bundle(
             d = sc.get("data", {})
             for field in ("videoFile", "avatarFile", "imageFile", "secondaryImageFile"):
                 raw_ref = d.get(field)
-                if not raw_ref:
+                if not raw_ref or "\x00" in str(raw_ref):
                     continue
-                src_f = (proj_dir / raw_ref).resolve()
-                if src_f.is_file():
+                src_f = None if Path(str(raw_ref)).is_absolute() else (proj_dir_res / str(raw_ref)).resolve()
+                if src_f is not None and src_f.is_relative_to(proj_dir_res) and src_f.is_file() and src_f.suffix.lower() in ALLOWED_ASSET_EXTS:
                     f_st = src_f.stat()
                     f_sig = sha256_str(f"{src_f}|{f_st.st_size}|{f_st.st_mtime_ns}")[:8]
                     dst_name = f"{src_f.stem}_{f_sig}{src_f.suffix}"
@@ -513,7 +518,7 @@ def _is_remotion_pid(pid: int) -> bool:
     try:
         res = subprocess.run(["/bin/ps", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, check=False)
         cmd_str = (res.stdout or "").lower()
-        return "remotion" in cmd_str or "node" in cmd_str or "review_server" in cmd_str
+        return "review_server" in cmd_str or ("remotion" in cmd_str and ("studio" in cmd_str or "preview" in cmd_str))
     except Exception:
         return False
 
@@ -797,6 +802,13 @@ def launch_or_refresh_studio(
             time.sleep(0.15)
 
         if not ready:
+            try:
+                os.killpg(os.getpgid(proc.pid), py_signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
             raise RuntimeError(f"Timed out waiting for Preview Studio ({desired_engine}) to listen on {url}. Check {log_path}")
 
         if desired_engine == "review-player" and not no_open:

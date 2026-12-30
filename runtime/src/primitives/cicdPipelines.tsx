@@ -519,9 +519,8 @@ export const PrimitivePrChecksGateCard: React.FC<{ scene: StudioScene }> = ({ sc
   const d = scene.data || {};
   const hasTopHeader = Boolean(d.topTitle || d.topPill || (Array.isArray(d.stepper) && d.stepper.length > 0));
 
-  const rawChecks: Array<string | { label: string; status?: 'pass' | 'fail' }> = Array.isArray(d.checks)
-    ? d.checks
-    : ['lint', 'test', 'build'];
+  const rawChecks: Array<string | { label: string; status?: 'pass' | 'fail' }> =
+    Array.isArray(d.checks) && d.checks.length > 0 ? d.checks : ['lint', 'test', 'build'];
 
   const passStartF = getBeatFrame(scene, d.passClause ?? 1, fps, 0.42);
   const clickF = getBeatFrame(scene, d.clickClause ?? Math.min(2, Math.max(1, scene.clauses.length - 1)), fps, 0.76);

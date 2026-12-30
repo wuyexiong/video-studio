@@ -48,6 +48,23 @@ def tts_server_lock():
             fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
+@contextmanager
+def _try_tts_server_lock(blocking: bool):
+    """Acquire `tts_server_lock` blocking or non-blocking (yielding `True`/`False`)."""
+    TTS_SERVER_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(TTS_SERVER_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
+        flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock_f.fileno(), flags)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
 def _read_persisted_server_weights() -> tuple[str, str] | None:
     if TTS_SERVER_STATE_PATH.is_file():
         try:
@@ -61,12 +78,9 @@ def _read_persisted_server_weights() -> tuple[str, str] | None:
 
 def _write_persisted_server_weights(pair: tuple[str, str]) -> None:
     try:
-        tmp_p = TTS_SERVER_STATE_PATH.with_suffix(f".{os.getpid()}.tmp.json")
-        tmp_p.write_text(
-            json.dumps({"gpt_weights": pair[0], "sovits_weights": pair[1]}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        tmp_p.replace(TTS_SERVER_STATE_PATH)
+        from .fs_sync import atomic_write_json
+
+        atomic_write_json(TTS_SERVER_STATE_PATH, {"gpt_weights": pair[0], "sovits_weights": pair[1]}, compact=True)
     except Exception:
         pass
 
@@ -242,6 +256,9 @@ def ensure_tts_server() -> None:
                 f"TTS server at {TTS_API_URL} is offline and {start_sh} was not found. "
                 f"Start your GPT-SoVITS API server or set VSTUDIO_VOICE_ROOT / VSTUDIO_TTS_URL."
             )
+        global _ACTIVE_SERVER_WEIGHTS
+        _ACTIVE_SERVER_WEIGHTS = None
+        TTS_SERVER_STATE_PATH.unlink(missing_ok=True)
         print(f"[VoiceClone] Starting background GPT-SoVITS service on {TTS_API_URL}...")
         with open("/tmp/gsv_api.log", "ab") as log_f:
             subprocess.Popen(
@@ -381,21 +398,25 @@ def unload_tts_server_models(
 
     was_loaded = bool(st_before.get("modelLoaded"))
     rss_before = int(st_before.get("rssBytes") or 0)
-    try:
-        req = urllib.request.Request(f"{base}/unload", data=b"{}", method="POST")
-        req.add_header("Content-Type", "application/json")
-        with NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
-            _ = resp.read()
-        _ACTIVE_SERVER_WEIGHTS = None
-        return {"ok": True, "action": "unloaded", "wasLoaded": was_loaded, "rssBefore": rss_before}
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (404, 405) or not stop_if_no_unload:
-            return {"ok": False, "action": "unsupported", "wasLoaded": was_loaded, "rssBefore": rss_before}
-    except Exception:
-        if not stop_if_no_unload:
-            return {"ok": False, "action": "error", "wasLoaded": was_loaded, "rssBefore": rss_before}
+    with _try_tts_server_lock(blocking=bool(stop_if_no_unload)) as acquired:
+        if not acquired:
+            return {"ok": True, "action": "busy_skipped", "wasLoaded": was_loaded, "rssBefore": rss_before}
+        try:
+            req = urllib.request.Request(f"{base}/unload", data=b"{}", method="POST")
+            req.add_header("Content-Type", "application/json")
+            with NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+                _ = resp.read()
+            _ACTIVE_SERVER_WEIGHTS = None
+            TTS_SERVER_STATE_PATH.unlink(missing_ok=True)
+            return {"ok": True, "action": "unloaded", "wasLoaded": was_loaded, "rssBefore": rss_before}
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 405) or not stop_if_no_unload:
+                return {"ok": False, "action": "unsupported", "wasLoaded": was_loaded, "rssBefore": rss_before}
+        except Exception:
+            if not stop_if_no_unload:
+                return {"ok": False, "action": "error", "wasLoaded": was_loaded, "rssBefore": rss_before}
 
-    stopped = stop_tts_server(api_url=base)
+        stopped = stop_tts_server(api_url=base)
     return {
         "ok": stopped,
         "action": "stopped" if stopped else "failed",

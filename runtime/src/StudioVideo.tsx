@@ -34,6 +34,7 @@ import {
 } from './core/types';
 import {
   PRIMITIVE_REGISTRY,
+  SELF_HEADER_AWARE_COMPONENTS,
   SELF_HEADER_AWARE_PRIMITIVES,
   resolvePrimitiveComponent,
 } from './primitives/registry';
@@ -282,7 +283,7 @@ export const StudioVideo: React.FC<{
         const isFullBleedScene = isSceneFullBleed(sc.primitive, sc.data);
         const headerSafeTop = computeSceneHeaderSafeTop(sc.data, headerMinTop);
         const needsAutoSafeShift =
-          !isFullBleedScene && headerSafeTop > 0 && !SELF_HEADER_AWARE_PRIMITIVES.has(sc.primitive);
+          !isFullBleedScene && headerSafeTop > 0 && !SELF_HEADER_AWARE_COMPONENTS.has(PrimComp);
         const extraY = needsAutoSafeShift ? Math.min(54, Math.round(headerSafeTop * 0.22)) : 0;
         const safeScale = headerSafeTop >= 250 ? 0.94 : 1;
 

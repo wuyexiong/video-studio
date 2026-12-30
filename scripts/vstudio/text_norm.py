@@ -1,5 +1,7 @@
 """Compact clause shorthand expansion and bilingual CJK + tech English G2P text normalization."""
 
+from __future__ import annotations
+
 import re
 
 from .en_num_norm import (
@@ -124,6 +126,7 @@ _LETTER_ACRONYMS = {
     "CRM", "ERP", "CMS", "SKU", "SOP", "OKR", "FAQ", "ROI", "ARR", "MRR", "NRR", "GRR", "LTV", "CAC",
     "CPC", "CPM", "CTR", "KPI", "NPS", "GEO", "MVP", "GTM", "AFF", "CJ", "WP", "YC", "CEO", "CTO", "CFO",
     "COO", "IPO", "SSO", "ADHD", "MIT", "VPN", "VPS", "NAS", "USB", "SSD", "HDD", "OS", "IO", "IP", "ID",
+    "UTF", "RTX", "GTX", "RFC",
 }
 
 
@@ -584,8 +587,24 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
     t = re.sub(r"(?<![A-Za-z])Mr(?=\s+(?:[A-Z][A-Za-z0-9]*|[\u4e00-\u9fff]))", "Mister", t)
     t = re.sub(r"(?<![A-Za-z])Dr(?=\s+(?:[A-Z][A-Za-z0-9]*|[\u4e00-\u9fff]))", "Doctor", t)
 
+    # 5. Hyphenated / underscored / slashed ASCII tech identifiers -> space
+    if lang == "en":
+        t = _split_en_hyphens_preserving_numbers(t)
+    else:
+        t = re.sub(r"([A-Za-z0-9])[-_/]([A-Za-z0-9])", r"\1 \2", t)
+
+    # Separate letter-digit & digit-letter boundaries BEFORE `_norm_ascii_token` so alphanumeric initialisms
+    # (e.g. GPT4 -> GPT 4, HTML5 -> HTML 5, HTTP3 -> HTTP 3, UTF8 -> UTF 8, FP16 -> FP 16, Qwen3 -> qwen 3)
+    # preserve uppercase acronyms in `_LETTER_ACRONYMS` / `_EN_SPELLED_ACRONYMS`, while keeping ordinals (1st..21st)!
+    t = re.sub(r"([A-Za-z]+)(\d)", lambda m: f"{m.group(1).upper() if len(m.group(1)) == 1 else m.group(1)} {m.group(2)}", t)
+    t = re.sub(
+        r"(\d)([A-Za-z]+)",
+        lambda m: m.group(0) if m.group(2).lower() in {"st", "nd", "rd", "th"} else f"{m.group(1)} {m.group(2)}",
+        t,
+    )
+
     # Convert remaining ALL-CAPS pronounceable words / hot-dict brands (e.g. JSON, SAAS, PLAUD, README) to lowercase
-    # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, KV, MB, GB)
+    # while preserving true initialisms (_LETTER_ACRONYMS like IDE, API, CLI, MCP, GPT, HTML, HTTP, UTF, KV, MB, GB)
     def _norm_ascii_token(m: re.Match) -> str:
         w = m.group(0)
         if w in _PRESERVE_EXACT_CASE or len(w) <= 1:
@@ -597,24 +616,6 @@ def normalize_tts_text(raw: str, lang: str = "zh") -> str:
         return w
 
     t = re.sub(r"(?<![A-Za-z])[A-Za-z][A-Za-z0-9]*(?![A-Za-z])", _norm_ascii_token, t)
-
-    # 5. Hyphenated / underscored / slashed ASCII tech identifiers -> space
-    if lang == "en":
-        t = _split_en_hyphens_preserving_numbers(t)
-    else:
-        t = re.sub(r"([A-Za-z0-9])[-_/]([A-Za-z0-9])", r"\1 \2", t)
-
-    # Separate letter-digit & digit-letter boundaries (e.g. L1 -> L 1, Q8 -> Q 8, 20MB -> 20 MB, Qwen3 -> qwen 3)
-    # while keeping English ordinals (1st, 2nd, 3rd, 21st) intact!
-    t = re.sub(r"([A-Za-z]+)(\d)", lambda m: f"{m.group(1).upper() if len(m.group(1)) == 1 else m.group(1)} {m.group(2)}", t)
-    t = re.sub(
-        r"(\d)([A-Za-z]+)",
-        lambda m: m.group(0) if m.group(2).lower() in {"st", "nd", "rd", "th"} else f"{m.group(1)} {m.group(2)}",
-        t,
-    )
-
-    # Re-normalize any newly separated stem tokens (e.g. 'Qwen 3' -> 'qwen 3')
-    t = re.sub(r"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])", _norm_ascii_token, t)
 
     if lang == "en":
         # Verbalize any residual digits exposed by letter-digit splitting (e.g. 'qwen 3' -> 'qwen three', '20 MB' -> 'twenty MB')

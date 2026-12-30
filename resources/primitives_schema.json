@@ -21,6 +21,141 @@
     "topPillTag",
     "topTitle"
   ],
+  "universalFieldSpecs": {
+    "activeStepIndex": {
+      "kind": "number"
+    },
+    "activeSubStepIndex": {
+      "kind": "number"
+    },
+    "clauseFocus": {
+      "kind": "array",
+      "items": {
+        "kind": "union",
+        "options": [
+          {
+            "kind": "number"
+          },
+          {
+            "kind": "literal",
+            "value": "all"
+          },
+          {
+            "kind": "literal",
+            "value": "overview"
+          }
+        ]
+      }
+    },
+    "stepper": {
+      "kind": "array",
+      "items": {
+        "kind": "union",
+        "options": [
+          {
+            "kind": "string"
+          },
+          {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "kind": "string"
+              },
+              "status": {
+                "kind": "enum",
+                "values": [
+                  "done",
+                  "active",
+                  "pending"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "stepperBracket": {
+      "kind": "object",
+      "strict": true,
+      "required": [
+        "endIndex",
+        "label",
+        "startIndex"
+      ],
+      "properties": {
+        "endIndex": {
+          "kind": "number"
+        },
+        "label": {
+          "kind": "string"
+        },
+        "startIndex": {
+          "kind": "number"
+        }
+      }
+    },
+    "stepperBrackets": {
+      "kind": "array",
+      "items": {
+        "kind": "object",
+        "strict": true,
+        "required": [
+          "endIndex",
+          "label",
+          "startIndex"
+        ],
+        "properties": {
+          "endIndex": {
+            "kind": "number"
+          },
+          "label": {
+            "kind": "string"
+          },
+          "startIndex": {
+            "kind": "number"
+          }
+        }
+      }
+    },
+    "stepperStyle": {
+      "kind": "enum",
+      "values": [
+        "pills",
+        "circles"
+      ]
+    },
+    "subStepper": {
+      "kind": "array",
+      "items": {
+        "kind": "string"
+      }
+    },
+    "topAccentTone": {
+      "kind": "enum",
+      "values": [
+        "neutral",
+        "amber",
+        "emerald",
+        "coral"
+      ]
+    },
+    "topAccentWord": {
+      "kind": "string"
+    },
+    "topPill": {
+      "kind": "string"
+    },
+    "topPillTag": {
+      "kind": "string"
+    },
+    "topTitle": {
+      "kind": "string"
+    }
+  },
   "numericKeys": [
     "activeStepIndex",
     "activeSubStepIndex",
@@ -110,14 +245,129 @@
       "modes": [
         "acronym_cards",
         "token_slot"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "candidates": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "pct",
+              "word"
+            ],
+            "properties": {
+              "pct": {
+                "kind": "number"
+              },
+              "word": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "letters": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "char",
+              "full",
+              "zh"
+            ],
+            "properties": {
+              "char": {
+                "kind": "string"
+              },
+              "full": {
+                "kind": "string"
+              },
+              "highlight": {
+                "kind": "boolean"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "zh": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "token_slot",
+            "acronym_cards"
+          ]
+        },
+        "paramTitle": {
+          "kind": "string"
+        },
+        "tokens": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        }
+      }
     },
     "annotated_ui_tour": {
       "specificKeys": [
         "countdownSec",
         "zones"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "countdownSec": {
+          "kind": "number"
+        },
+        "zones": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "badge": {
+                "kind": "string"
+              },
+              "heroLabel": {
+                "kind": "string"
+              },
+              "heroValue": {
+                "kind": "union",
+                "options": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              },
+              "items": {
+                "kind": "array",
+                "items": {
+                  "kind": "string"
+                }
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "subtitle": {
+                "kind": "string"
+              },
+              "title": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "arc_gauge_audit": {
       "specificKeys": [
@@ -155,7 +405,135 @@
         "dual_compare",
         "speed_scan",
         "threshold_tripwire"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "criteria": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "criteriaIcon": {
+          "kind": "string"
+        },
+        "criteriaTitle": {
+          "kind": "string"
+        },
+        "failBadge": {
+          "kind": "string"
+        },
+        "finalPct": {
+          "kind": "number"
+        },
+        "gaugeIcon": {
+          "kind": "string"
+        },
+        "gaugeLabel": {
+          "kind": "string"
+        },
+        "gaugePct": {
+          "kind": "number"
+        },
+        "gaugeValue": {
+          "kind": "union",
+          "options": [
+            {
+              "kind": "string"
+            },
+            {
+              "kind": "number"
+            }
+          ]
+        },
+        "initialPct": {
+          "kind": "number"
+        },
+        "leftIcon": {
+          "kind": "string"
+        },
+        "leftPct": {
+          "kind": "number"
+        },
+        "leftTag": {
+          "kind": "string"
+        },
+        "leftTitle": {
+          "kind": "string"
+        },
+        "leftValueText": {
+          "kind": "string"
+        },
+        "metricLabel": {
+          "kind": "string"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "dual_compare",
+            "speed_scan",
+            "threshold_tripwire"
+          ]
+        },
+        "passBadge": {
+          "kind": "string"
+        },
+        "rightIcon": {
+          "kind": "string"
+        },
+        "rightPct": {
+          "kind": "number"
+        },
+        "rightTag": {
+          "kind": "string"
+        },
+        "rightTitle": {
+          "kind": "string"
+        },
+        "rightValueText": {
+          "kind": "string"
+        },
+        "scanItems": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "kind": "string"
+                  },
+                  "meta": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "scanTitle": {
+          "kind": "string"
+        },
+        "scorePct": {
+          "kind": "number"
+        },
+        "thresholdLabel": {
+          "kind": "string"
+        },
+        "thresholdPct": {
+          "kind": "number"
+        },
+        "tripClause": {
+          "kind": "number"
+        }
+      }
     },
     "autonomous_bot_ui_tester": {
       "specificKeys": [
@@ -171,7 +549,96 @@
         "summaryRow",
         "verificationPills"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "appRows": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "kind": "string"
+              },
+              "value": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "appTitle": {
+          "kind": "string"
+        },
+        "approvalStamp": {
+          "kind": "string"
+        },
+        "cursorIcon": {
+          "kind": "string"
+        },
+        "cursorLabel": {
+          "kind": "string"
+        },
+        "primaryButtonLabel": {
+          "kind": "string"
+        },
+        "showRecIndicator": {
+          "kind": "boolean"
+        },
+        "specItems": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "specTitle": {
+          "kind": "string"
+        },
+        "summaryRow": {
+          "kind": "object",
+          "strict": true,
+          "required": [
+            "label",
+            "value"
+          ],
+          "properties": {
+            "label": {
+              "kind": "string"
+            },
+            "value": {
+              "kind": "string"
+            }
+          }
+        },
+        "verificationPills": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "kind": "string"
+              },
+              "status": {
+                "kind": "enum",
+                "values": [
+                  "pass",
+                  "fail"
+                ]
+              },
+              "tag": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "before_after_transformer": {
       "specificKeys": [
@@ -194,7 +661,76 @@
       "modes": [
         "default",
         "regression_loop"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "afterItems": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "badge": {
+                "kind": "string"
+              },
+              "text": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "afterLabel": {
+          "kind": "string"
+        },
+        "afterMetric": {
+          "kind": "string"
+        },
+        "afterText": {
+          "kind": "string"
+        },
+        "beforeItems": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "beforeLabel": {
+          "kind": "string"
+        },
+        "beforeMetric": {
+          "kind": "string"
+        },
+        "beforeText": {
+          "kind": "string"
+        },
+        "compressClause": {
+          "kind": "number"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "regression_loop"
+          ]
+        },
+        "negativeLabel": {
+          "kind": "string"
+        },
+        "outcomeTitle": {
+          "kind": "string"
+        },
+        "positiveLabel": {
+          "kind": "string"
+        },
+        "subjectBadge": {
+          "kind": "string"
+        },
+        "transformClause": {
+          "kind": "number"
+        }
+      }
     },
     "binary_decision_tree": {
       "specificKeys": [
@@ -208,7 +744,36 @@
         "rightDetail",
         "rightTitle"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "footerWarning": {
+          "kind": "string"
+        },
+        "leftBranchLabel": {
+          "kind": "string"
+        },
+        "leftDetail": {
+          "kind": "string"
+        },
+        "leftTitle": {
+          "kind": "string"
+        },
+        "question": {
+          "kind": "string"
+        },
+        "rightBranchLabel": {
+          "kind": "string"
+        },
+        "rightClause": {
+          "kind": "number"
+        },
+        "rightDetail": {
+          "kind": "string"
+        },
+        "rightTitle": {
+          "kind": "string"
+        }
+      }
     },
     "chapter_card": {
       "specificKeys": [
@@ -224,7 +789,46 @@
       "modes": [
         "default",
         "flash_stamp"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "eyebrow": {
+          "kind": "string"
+        },
+        "headline": {
+          "kind": "string"
+        },
+        "heroUnderlineMode": {
+          "kind": "boolean"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "flash_stamp"
+          ]
+        },
+        "pills": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "subheadline": {
+          "kind": "string"
+        },
+        "tone": {
+          "kind": "enum",
+          "values": [
+            "neutral",
+            "amber",
+            "emerald",
+            "coral"
+          ]
+        },
+        "underlineWidthPct": {
+          "kind": "number"
+        }
+      }
     },
     "convergent_hub_bus": {
       "specificKeys": [
@@ -234,7 +838,45 @@
         "syncPills",
         "topNodes"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "baseSub": {
+          "kind": "string"
+        },
+        "baseTitle": {
+          "kind": "string"
+        },
+        "convergeClause": {
+          "kind": "number"
+        },
+        "syncPills": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "topNodes": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "color": {
+                "kind": "string"
+              },
+              "sub": {
+                "kind": "string"
+              },
+              "title": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "deep_module_box": {
       "specificKeys": [
@@ -245,7 +887,51 @@
         "innerClause",
         "rooms"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "bottomCaption": {
+          "kind": "string"
+        },
+        "callerLabel": {
+          "kind": "string"
+        },
+        "doorFunction": {
+          "kind": "string"
+        },
+        "gateClause": {
+          "kind": "number"
+        },
+        "innerClause": {
+          "kind": "number"
+        },
+        "rooms": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [],
+                "properties": {
+                  "label": {
+                    "kind": "string"
+                  },
+                  "sub": {
+                    "kind": "string"
+                  },
+                  "title": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
     },
     "defense_boundary_flow": {
       "specificKeys": [
@@ -272,7 +958,116 @@
       "modes": [
         "trust_boundary",
         "two_arches"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "arch1Desc": {
+          "kind": "string"
+        },
+        "arch1En": {
+          "kind": "string"
+        },
+        "arch1Footer": {
+          "kind": "string"
+        },
+        "arch1Title": {
+          "kind": "string"
+        },
+        "arch2Desc": {
+          "kind": "string"
+        },
+        "arch2En": {
+          "kind": "string"
+        },
+        "arch2Footer": {
+          "kind": "string"
+        },
+        "arch2Title": {
+          "kind": "string"
+        },
+        "boundaryLabel": {
+          "kind": "string"
+        },
+        "leftCardDetail": {
+          "kind": "string"
+        },
+        "leftCardTitle": {
+          "kind": "string"
+        },
+        "leftFooter": {
+          "kind": "string"
+        },
+        "leftItems": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "detail": {
+                    "kind": "string"
+                  },
+                  "title": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "leftZoneTitle": {
+          "kind": "string"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "two_arches",
+            "trust_boundary"
+          ]
+        },
+        "rightClause": {
+          "kind": "number"
+        },
+        "rightFooter": {
+          "kind": "string"
+        },
+        "rightItems": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "detail": {
+                    "kind": "string"
+                  },
+                  "title": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "rightZoneTitle": {
+          "kind": "string"
+        }
+      }
     },
     "dot_matrix_stat": {
       "specificKeys": [
@@ -286,7 +1081,64 @@
         "tone",
         "totalDots"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "badges": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "cols": {
+          "kind": "number",
+          "int": true,
+          "min": 1,
+          "max": 40
+        },
+        "gridCaption": {
+          "kind": "string"
+        },
+        "highlightDots": {
+          "kind": "number",
+          "min": 0,
+          "max": 600
+        },
+        "metricLabel": {
+          "kind": "string"
+        },
+        "metricValue": {
+          "kind": "union",
+          "options": [
+            {
+              "kind": "string"
+            },
+            {
+              "kind": "number"
+            }
+          ]
+        },
+        "rows": {
+          "kind": "number",
+          "int": true,
+          "min": 1,
+          "max": 25
+        },
+        "tone": {
+          "kind": "enum",
+          "values": [
+            "neutral",
+            "amber",
+            "emerald",
+            "coral"
+          ]
+        },
+        "totalDots": {
+          "kind": "number",
+          "int": true,
+          "min": 1,
+          "max": 600
+        }
+      }
     },
     "dual_track_pipeline_race": {
       "specificKeys": [
@@ -294,7 +1146,59 @@
         "bottomTrack",
         "topTrack"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "autoClause": {
+          "kind": "number"
+        },
+        "bottomTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "autoBadge": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "engineLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            },
+            "unlockedFeatureLabel": {
+              "kind": "string"
+            }
+          }
+        },
+        "topTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "endStatus": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "gateLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            }
+          }
+        }
+      }
     },
     "env_isolation_compare": {
       "specificKeys": [
@@ -312,7 +1216,51 @@
         "prodTitle",
         "requirementLabel"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "cleanAccuracyBadge": {
+          "kind": "string"
+        },
+        "cleanClause": {
+          "kind": "number"
+        },
+        "cleanVmTitle": {
+          "kind": "string"
+        },
+        "crashClause": {
+          "kind": "number"
+        },
+        "listedItems": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "localCacheHint": {
+          "kind": "string"
+        },
+        "localHostLabel": {
+          "kind": "string"
+        },
+        "manifestTitle": {
+          "kind": "string"
+        },
+        "missingItem": {
+          "kind": "string"
+        },
+        "missingManifestNote": {
+          "kind": "string"
+        },
+        "prodCrashLabel": {
+          "kind": "string"
+        },
+        "prodTitle": {
+          "kind": "string"
+        },
+        "requirementLabel": {
+          "kind": "string"
+        }
+      }
     },
     "evidence_clip": {
       "specificKeys": [
@@ -321,13 +1269,88 @@
         "docType",
         "excerpts"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "docMeta": {
+          "kind": "string"
+        },
+        "docTitle": {
+          "kind": "string"
+        },
+        "docType": {
+          "kind": "string"
+        },
+        "excerpts": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "highlight": {
+                "kind": "boolean"
+              },
+              "text": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "flow_3node": {
       "specificKeys": [
         "nodes"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "nodes": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "badge": {
+                "kind": "string"
+              },
+              "bigValue": {
+                "kind": "union",
+                "options": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              },
+              "subtitle": {
+                "kind": "string"
+              },
+              "tag": {
+                "kind": "string"
+              },
+              "title": {
+                "kind": "string"
+              },
+              "tone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              }
+            }
+          }
+        }
+      }
     },
     "focus_hud_demo": {
       "specificKeys": [
@@ -358,7 +1381,136 @@
         "blur_handoff",
         "blur_strikethrough",
         "default"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "agentPrompt": {
+          "kind": "string"
+        },
+        "agentReply": {
+          "kind": "string"
+        },
+        "agentSubTree": {
+          "kind": "string"
+        },
+        "agentWindowTitle": {
+          "kind": "string"
+        },
+        "backdropCards": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "code": {
+                "kind": "string"
+              },
+              "detail": {
+                "kind": "string"
+              },
+              "status": {
+                "kind": "string"
+              },
+              "title": {
+                "kind": "string"
+              },
+              "tone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              }
+            }
+          }
+        },
+        "clickedLabel": {
+          "kind": "string"
+        },
+        "connectorLabel": {
+          "kind": "string"
+        },
+        "handoffClause": {
+          "kind": "number"
+        },
+        "hudBadge": {
+          "kind": "string"
+        },
+        "hudEyebrow": {
+          "kind": "string"
+        },
+        "hudSubtext": {
+          "kind": "string"
+        },
+        "hudTitle": {
+          "kind": "string"
+        },
+        "metaPills": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "blur_handoff",
+            "blur_strikethrough"
+          ]
+        },
+        "monoPrompt": {
+          "kind": "boolean"
+        },
+        "primaryAction": {
+          "kind": "string"
+        },
+        "promptText": {
+          "kind": "string"
+        },
+        "rawLines": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "isError": {
+                    "kind": "boolean"
+                  },
+                  "text": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "rawTitle": {
+          "kind": "string"
+        },
+        "replyClause": {
+          "kind": "number"
+        },
+        "secondaryAction": {
+          "kind": "string"
+        },
+        "skipBadgeLabel": {
+          "kind": "string"
+        }
+      }
     },
     "git_branch_merge_graph": {
       "specificKeys": [
@@ -378,7 +1530,57 @@
         "taskIcon",
         "trunkLabel"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "actorLabel": {
+          "kind": "string"
+        },
+        "branchLabel": {
+          "kind": "string"
+        },
+        "fenceClause": {
+          "kind": "number"
+        },
+        "gateChecks": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "gateLabel": {
+          "kind": "string"
+        },
+        "mergeClause": {
+          "kind": "number"
+        },
+        "mergedStatusLabel": {
+          "kind": "string"
+        },
+        "openStatusLabel": {
+          "kind": "string"
+        },
+        "prClause": {
+          "kind": "number"
+        },
+        "prNumber": {
+          "kind": "string"
+        },
+        "prTitle": {
+          "kind": "string"
+        },
+        "showTrunkLock": {
+          "kind": "boolean"
+        },
+        "taskCardTitle": {
+          "kind": "string"
+        },
+        "taskIcon": {
+          "kind": "string"
+        },
+        "trunkLabel": {
+          "kind": "string"
+        }
+      }
     },
     "idle_waste_vs_event_wake": {
       "specificKeys": [
@@ -396,7 +1598,84 @@
       "modes": [
         "default",
         "dual_track_race"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "autoClause": {
+          "kind": "number"
+        },
+        "bottomTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "autoBadge": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "engineLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            },
+            "unlockedFeatureLabel": {
+              "kind": "string"
+            }
+          }
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "dual_track_race"
+          ]
+        },
+        "sleepLabel": {
+          "kind": "string"
+        },
+        "topTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "endStatus": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "gateLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            }
+          }
+        },
+        "triggerLabel": {
+          "kind": "string"
+        },
+        "wakeClause": {
+          "kind": "number"
+        },
+        "wakeLabel": {
+          "kind": "string"
+        },
+        "wasteInterval": {
+          "kind": "string"
+        },
+        "wasteTitle": {
+          "kind": "string"
+        }
+      }
     },
     "live_web_showcase": {
       "specificKeys": [
@@ -412,14 +1691,157 @@
         "default",
         "framed",
         "full_bleed"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "callout": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "badge": {
+              "kind": "string"
+            },
+            "bigMetric": {
+              "kind": "union",
+              "options": [
+                {
+                  "kind": "string"
+                },
+                {
+                  "kind": "number"
+                }
+              ]
+            },
+            "items": {
+              "kind": "array",
+              "items": {
+                "kind": "string"
+              }
+            },
+            "note": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            },
+            "tone": {
+              "kind": "enum",
+              "values": [
+                "neutral",
+                "amber",
+                "emerald",
+                "coral"
+              ]
+            }
+          }
+        },
+        "footnote": {
+          "kind": "string"
+        },
+        "fullBleed": {
+          "kind": "boolean"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "full_bleed",
+            "framed"
+          ]
+        },
+        "objectFit": {
+          "kind": "enum",
+          "values": [
+            "cover",
+            "contain"
+          ]
+        },
+        "placeholderLabel": {
+          "kind": "string"
+        },
+        "videoFile": {
+          "kind": "string"
+        }
+      }
     },
     "matrix_compare": {
       "specificKeys": [
         "columns",
         "itemFocus"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "columns": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "header"
+            ],
+            "properties": {
+              "header": {
+                "kind": "string"
+              },
+              "items": {
+                "kind": "array",
+                "items": {
+                  "kind": "object",
+                  "strict": true,
+                  "required": [
+                    "title"
+                  ],
+                  "properties": {
+                    "badge": {
+                      "kind": "string"
+                    },
+                    "detail": {
+                      "kind": "string"
+                    },
+                    "title": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              },
+              "tone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              }
+            }
+          }
+        },
+        "itemFocus": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "number"
+              },
+              {
+                "kind": "tuple",
+                "items": [
+                  {
+                    "kind": "number"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              },
+              {
+                "kind": "null"
+              }
+            ]
+          }
+        }
+      }
     },
     "metaphor_canvas": {
       "specificKeys": [
@@ -433,14 +1855,83 @@
       "modes": [
         "default",
         "regression_loop"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "caption": {
+          "kind": "string"
+        },
+        "cols": {
+          "kind": "number"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "regression_loop"
+          ]
+        },
+        "negativeLabel": {
+          "kind": "string"
+        },
+        "positiveLabel": {
+          "kind": "string"
+        },
+        "rows": {
+          "kind": "number"
+        }
+      }
     },
     "multi_perspective_ring": {
       "specificKeys": [
         "messages",
         "nodes"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "messages": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "speaker",
+              "text"
+            ],
+            "properties": {
+              "speaker": {
+                "kind": "string"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "text": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "nodes": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "color": {
+                "kind": "string"
+              },
+              "icon": {
+                "kind": "string"
+              },
+              "label": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "org_tree_radiate": {
       "specificKeys": [
@@ -449,7 +1940,33 @@
         "spokes",
         "tone"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "centerTitle": {
+          "kind": "string"
+        },
+        "leafNodes": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "spokes": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "tone": {
+          "kind": "enum",
+          "values": [
+            "neutral",
+            "amber",
+            "emerald",
+            "coral"
+          ]
+        }
+      }
     },
     "persona_quote": {
       "specificKeys": [
@@ -461,7 +1978,33 @@
         "role",
         "source"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "avatarFile": {
+          "kind": "string"
+        },
+        "avatarMonogram": {
+          "kind": "string"
+        },
+        "badges": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "name": {
+          "kind": "string"
+        },
+        "quote": {
+          "kind": "string"
+        },
+        "role": {
+          "kind": "string"
+        },
+        "source": {
+          "kind": "string"
+        }
+      }
     },
     "pipeline_timeline_flow": {
       "specificKeys": [
@@ -477,7 +2020,81 @@
       "modes": [
         "default",
         "dual_track_race"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "autoClause": {
+          "kind": "number"
+        },
+        "bottomTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "autoBadge": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "engineLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            },
+            "unlockedFeatureLabel": {
+              "kind": "string"
+            }
+          }
+        },
+        "failBanner": {
+          "kind": "string"
+        },
+        "failClause": {
+          "kind": "number"
+        },
+        "failStartIndex": {
+          "kind": "number"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "dual_track_race"
+          ]
+        },
+        "steps": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "topTrack": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "endStatus": {
+              "kind": "string"
+            },
+            "endTitle": {
+              "kind": "string"
+            },
+            "gateLabel": {
+              "kind": "string"
+            },
+            "subtitle": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            }
+          }
+        }
+      }
     },
     "pr_checks_gate_card": {
       "specificKeys": [
@@ -494,7 +2111,72 @@
         "routeLabel",
         "statusBadge"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "actionButtonLabel": {
+          "kind": "string"
+        },
+        "cardIdTag": {
+          "kind": "string"
+        },
+        "cardTitle": {
+          "kind": "string"
+        },
+        "checks": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "kind": "string"
+                  },
+                  "status": {
+                    "kind": "enum",
+                    "values": [
+                      "pass",
+                      "fail"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "clickClause": {
+          "kind": "number"
+        },
+        "clickedButtonLabel": {
+          "kind": "string"
+        },
+        "failedHeading": {
+          "kind": "string"
+        },
+        "passClause": {
+          "kind": "number"
+        },
+        "passedHeading": {
+          "kind": "string"
+        },
+        "pendingHeading": {
+          "kind": "string"
+        },
+        "routeLabel": {
+          "kind": "string"
+        },
+        "statusBadge": {
+          "kind": "string"
+        }
+      }
     },
     "ranked_bars": {
       "specificKeys": [
@@ -502,14 +2184,78 @@
         "heading",
         "heroStat"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "bars": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label",
+              "pct",
+              "valueText"
+            ],
+            "properties": {
+              "label": {
+                "kind": "string"
+              },
+              "pct": {
+                "kind": "number"
+              },
+              "tone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              },
+              "valueText": {
+                "kind": "union",
+                "options": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "heading": {
+          "kind": "string"
+        },
+        "heroStat": {
+          "kind": "union",
+          "options": [
+            {
+              "kind": "string"
+            },
+            {
+              "kind": "number"
+            }
+          ]
+        }
+      }
     },
     "regression_loop_stage": {
       "specificKeys": [
         "negativeLabel",
         "positiveLabel"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "negativeLabel": {
+          "kind": "string"
+        },
+        "positiveLabel": {
+          "kind": "string"
+        }
+      }
     },
     "row_permission_table": {
       "specificKeys": [
@@ -518,7 +2264,54 @@
         "col3Header",
         "rows"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "col1Header": {
+          "kind": "string"
+        },
+        "col2Header": {
+          "kind": "string"
+        },
+        "col3Header": {
+          "kind": "string"
+        },
+        "rows": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "role"
+            ],
+            "properties": {
+              "allowed": {
+                "kind": "array",
+                "items": {
+                  "kind": "string"
+                }
+              },
+              "blocked": {
+                "kind": "array",
+                "items": {
+                  "kind": "string"
+                }
+              },
+              "icon": {
+                "kind": "string"
+              },
+              "role": {
+                "kind": "string"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "sub": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "skill_editor_spotlight": {
       "specificKeys": [
@@ -540,7 +2333,134 @@
       "modes": [
         "default",
         "lint_cleanup"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "cleanClause": {
+          "kind": "number"
+        },
+        "codeLines": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "kind": "string"
+              },
+              "flagIcon": {
+                "kind": "string"
+              },
+              "flagLabel": {
+                "kind": "string"
+              },
+              "flagTone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              },
+              "highlightClause": {
+                "kind": "number"
+              },
+              "removeOnClean": {
+                "kind": "boolean"
+              },
+              "stepNumber": {
+                "kind": "number"
+              }
+            }
+          }
+        },
+        "filePath": {
+          "kind": "string"
+        },
+        "highlightLastRule": {
+          "kind": "boolean"
+        },
+        "items": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "badge": {
+                "kind": "string"
+              },
+              "code": {
+                "kind": "string"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "tone": {
+                "kind": "enum",
+                "values": [
+                  "neutral",
+                  "amber",
+                  "emerald",
+                  "coral"
+                ]
+              },
+              "translation": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "lint_cleanup"
+          ]
+        },
+        "rejectStamp": {
+          "kind": "string"
+        },
+        "rightBadge": {
+          "kind": "string"
+        },
+        "ruleFile": {
+          "kind": "string"
+        },
+        "rules": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "sidePreview": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "caption": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            }
+          }
+        },
+        "stampClause": {
+          "kind": "number"
+        },
+        "statusLeft": {
+          "kind": "string"
+        },
+        "statusRight": {
+          "kind": "string"
+        }
+      }
     },
     "slot_validation_and_stopwatch": {
       "specificKeys": [
@@ -562,7 +2482,116 @@
         "formula_nan",
         "slot_check",
         "static_stopwatch"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "codeLines": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "isError": {
+                "kind": "boolean"
+              },
+              "text": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "commandText": {
+          "kind": "string"
+        },
+        "corruptedOutput": {
+          "kind": "string"
+        },
+        "errorBadge": {
+          "kind": "string"
+        },
+        "errorOutput": {
+          "kind": "string"
+        },
+        "fileName": {
+          "kind": "string"
+        },
+        "formulaTitle": {
+          "kind": "string"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "slot_check",
+            "formula_nan",
+            "static_stopwatch"
+          ]
+        },
+        "operands": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "invalid": {
+                "kind": "boolean"
+              },
+              "value": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "scanDurationSec": {
+          "kind": "number"
+        },
+        "skipRuntimeLabel": {
+          "kind": "string"
+        },
+        "slots": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "inputValue",
+              "isValid",
+              "label",
+              "typeHint"
+            ],
+            "properties": {
+              "errorTag": {
+                "kind": "string"
+              },
+              "inputValue": {
+                "kind": "string"
+              },
+              "isValid": {
+                "kind": "boolean"
+              },
+              "label": {
+                "kind": "string"
+              },
+              "placeholder": {
+                "kind": "string"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "typeHint": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "typeBadge": {
+          "kind": "string"
+        }
+      }
     },
     "split_tree_chat_dispatch": {
       "specificKeys": [
@@ -582,7 +2611,76 @@
         "typeClause",
         "workspaceName"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "chatPrompt": {
+          "kind": "string"
+        },
+        "dispatchBadge": {
+          "kind": "string"
+        },
+        "dispatchText": {
+          "kind": "string"
+        },
+        "folders": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "files",
+              "name"
+            ],
+            "properties": {
+              "files": {
+                "kind": "string"
+              },
+              "highlight": {
+                "kind": "boolean"
+              },
+              "name": {
+                "kind": "string"
+              },
+              "stepClause": {
+                "kind": "number"
+              }
+            }
+          }
+        },
+        "fromBot": {
+          "kind": "string"
+        },
+        "highlightFolderIndex": {
+          "kind": "number"
+        },
+        "rootLabel": {
+          "kind": "string"
+        },
+        "shiftClause": {
+          "kind": "number"
+        },
+        "sourceIcon": {
+          "kind": "string"
+        },
+        "sourceNode": {
+          "kind": "string"
+        },
+        "targetIcon": {
+          "kind": "string"
+        },
+        "targetNode": {
+          "kind": "string"
+        },
+        "toBot": {
+          "kind": "string"
+        },
+        "typeClause": {
+          "kind": "number"
+        },
+        "workspaceName": {
+          "kind": "string"
+        }
+      }
     },
     "spotlight_window_tour": {
       "specificKeys": [
@@ -620,13 +2718,332 @@
         "dual_phone_compare",
         "framed",
         "full_bleed_evidence"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "blurZones": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "hPct",
+              "wPct",
+              "xPct",
+              "yPct"
+            ],
+            "properties": {
+              "hPct": {
+                "kind": "number"
+              },
+              "wPct": {
+                "kind": "number"
+              },
+              "xPct": {
+                "kind": "number"
+              },
+              "yPct": {
+                "kind": "number"
+              }
+            }
+          }
+        },
+        "callout": {
+          "kind": "object",
+          "strict": true,
+          "required": [],
+          "properties": {
+            "badge": {
+              "kind": "string"
+            },
+            "bigMetric": {
+              "kind": "union",
+              "options": [
+                {
+                  "kind": "string"
+                },
+                {
+                  "kind": "number"
+                }
+              ]
+            },
+            "items": {
+              "kind": "array",
+              "items": {
+                "kind": "string"
+              }
+            },
+            "note": {
+              "kind": "string"
+            },
+            "title": {
+              "kind": "string"
+            },
+            "tone": {
+              "kind": "enum",
+              "values": [
+                "neutral",
+                "amber",
+                "emerald",
+                "coral"
+              ]
+            }
+          }
+        },
+        "calloutClause": {
+          "kind": "number"
+        },
+        "focusBox": {
+          "kind": "object",
+          "strict": true,
+          "required": [
+            "hPct",
+            "wPct",
+            "xPct",
+            "yPct"
+          ],
+          "properties": {
+            "hPct": {
+              "kind": "number"
+            },
+            "wPct": {
+              "kind": "number"
+            },
+            "xPct": {
+              "kind": "number"
+            },
+            "yPct": {
+              "kind": "number"
+            }
+          }
+        },
+        "focusClause": {
+          "kind": "number"
+        },
+        "focusSequence": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "hPct",
+              "wPct",
+              "xPct",
+              "yPct"
+            ],
+            "properties": {
+              "hPct": {
+                "kind": "number"
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "tag": {
+                "kind": "string"
+              },
+              "wPct": {
+                "kind": "number"
+              },
+              "xPct": {
+                "kind": "number"
+              },
+              "yPct": {
+                "kind": "number"
+              },
+              "zoomScale": {
+                "kind": "number"
+              }
+            }
+          }
+        },
+        "focusTag": {
+          "kind": "string"
+        },
+        "footnote": {
+          "kind": "string"
+        },
+        "fullBleed": {
+          "kind": "boolean"
+        },
+        "heroText": {
+          "kind": "string"
+        },
+        "imageFile": {
+          "kind": "string"
+        },
+        "leftLabel": {
+          "kind": "string"
+        },
+        "leftTag": {
+          "kind": "string"
+        },
+        "leftTone": {
+          "kind": "enum",
+          "values": [
+            "neutral",
+            "amber",
+            "emerald",
+            "coral"
+          ]
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "full_bleed_evidence",
+            "dual_phone_compare",
+            "framed"
+          ]
+        },
+        "objectFit": {
+          "kind": "enum",
+          "values": [
+            "cover",
+            "contain"
+          ]
+        },
+        "pills": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "rightLabel": {
+          "kind": "string"
+        },
+        "rightTag": {
+          "kind": "string"
+        },
+        "rightTone": {
+          "kind": "enum",
+          "values": [
+            "neutral",
+            "amber",
+            "emerald",
+            "coral"
+          ]
+        },
+        "secondaryImageFile": {
+          "kind": "string"
+        },
+        "showFocusBox": {
+          "kind": "boolean"
+        },
+        "subText": {
+          "kind": "string"
+        },
+        "treeItems": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "depth": {
+                "kind": "number"
+              },
+              "focusStep": {
+                "kind": "number"
+              },
+              "kind": {
+                "kind": "enum",
+                "values": [
+                  "folder",
+                  "file"
+                ]
+              },
+              "name": {
+                "kind": "string"
+              },
+              "sideTag": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "videoFile": {
+          "kind": "string"
+        },
+        "vsLabel": {
+          "kind": "string"
+        },
+        "windowTitle": {
+          "kind": "string"
+        },
+        "zoomScale": {
+          "kind": "number"
+        }
+      }
     },
     "stack_slice_builder": {
       "specificKeys": [
         "columns"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "columns": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "badge": {
+                "kind": "string"
+              },
+              "footerBadge": {
+                "kind": "string"
+              },
+              "footerClause": {
+                "kind": "number"
+              },
+              "layers": {
+                "kind": "array",
+                "items": {
+                  "kind": "object",
+                  "strict": true,
+                  "required": [
+                    "label"
+                  ],
+                  "properties": {
+                    "color": {
+                      "kind": "enum",
+                      "values": [
+                        "blue",
+                        "slate",
+                        "purple",
+                        "violet",
+                        "amber",
+                        "emerald",
+                        "coral",
+                        "neutral"
+                      ]
+                    },
+                    "label": {
+                      "kind": "string"
+                    },
+                    "stepClause": {
+                      "kind": "number"
+                    },
+                    "sub": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "title": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
     },
     "surface_vs_background_iceberg": {
       "specificKeys": [
@@ -641,7 +3058,75 @@
         "surfaceSteps",
         "systemBadge"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "backgroundLabel": {
+          "kind": "string"
+        },
+        "groupClause": {
+          "kind": "number"
+        },
+        "hiddenChecklist": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "hiddenRightFlow": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "icon": {
+                "kind": "string"
+              },
+              "label": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "leftCaption": {
+          "kind": "string"
+        },
+        "revealClause": {
+          "kind": "number"
+        },
+        "rightCaption": {
+          "kind": "string"
+        },
+        "surfaceHeading": {
+          "kind": "string"
+        },
+        "surfaceSteps": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "icon": {
+                "kind": "string"
+              },
+              "subtitle": {
+                "kind": "string"
+              },
+              "title": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "systemBadge": {
+          "kind": "string"
+        }
+      }
     },
     "swiss_cheese_defense_layers": {
       "specificKeys": [
@@ -657,7 +3142,55 @@
       "modes": [
         "script_vs_chaos",
         "swiss_cheese"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "blockedLabel": {
+          "kind": "string"
+        },
+        "contextPill": {
+          "kind": "string"
+        },
+        "imageFile": {
+          "kind": "string"
+        },
+        "layers": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "gapXPct": {
+                "kind": "number"
+              },
+              "label": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "leakedLabel": {
+          "kind": "string"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "swiss_cheese",
+            "script_vs_chaos"
+          ]
+        },
+        "scriptLabel": {
+          "kind": "string"
+        },
+        "scriptSteps": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        }
+      }
     },
     "synergy_puzzle_pair": {
       "specificKeys": [
@@ -682,7 +3215,74 @@
         "bundler_funnel",
         "default",
         "n_piece_mismatch"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "bundlerLabel": {
+          "kind": "string"
+        },
+        "finalPackageLabel": {
+          "kind": "string"
+        },
+        "fragmentExts": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "leftPill": {
+          "kind": "string"
+        },
+        "leftSub": {
+          "kind": "string"
+        },
+        "leftTag": {
+          "kind": "string"
+        },
+        "leftTitle": {
+          "kind": "string"
+        },
+        "mismatchJoints": {
+          "kind": "array",
+          "items": {
+            "kind": "number"
+          }
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "n_piece_mismatch",
+            "bundler_funnel"
+          ]
+        },
+        "outputArtifacts": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "pieces": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "rightPill": {
+          "kind": "string"
+        },
+        "rightSub": {
+          "kind": "string"
+        },
+        "rightTag": {
+          "kind": "string"
+        },
+        "rightTitle": {
+          "kind": "string"
+        },
+        "snapClause": {
+          "kind": "number"
+        }
+      }
     },
     "terminal_code_live": {
       "specificKeys": [
@@ -690,7 +3290,50 @@
         "lines",
         "windowTitle"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "badge": {
+          "kind": "string"
+        },
+        "lines": {
+          "kind": "array",
+          "items": {
+            "kind": "object",
+            "strict": true,
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "circleWord": {
+                "kind": "string"
+              },
+              "highlight": {
+                "kind": "boolean"
+              },
+              "kind": {
+                "kind": "enum",
+                "values": [
+                  "cmd",
+                  "out",
+                  "comment",
+                  "bullet",
+                  "tree",
+                  "input"
+                ]
+              },
+              "stepClause": {
+                "kind": "number"
+              },
+              "text": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "windowTitle": {
+          "kind": "string"
+        }
+      }
     },
     "traffic_gate_box": {
       "specificKeys": [
@@ -729,7 +3372,153 @@
         "deep_module",
         "default",
         "github_pr_checks"
-      ]
+      ],
+      "specificFieldSpecs": {
+        "actionButtonLabel": {
+          "kind": "string"
+        },
+        "bottomCaption": {
+          "kind": "string"
+        },
+        "callerLabel": {
+          "kind": "string"
+        },
+        "cardIdTag": {
+          "kind": "string"
+        },
+        "cardTitle": {
+          "kind": "string"
+        },
+        "checks": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "kind": "string"
+                  },
+                  "status": {
+                    "kind": "enum",
+                    "values": [
+                      "pass",
+                      "fail"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "clickClause": {
+          "kind": "number"
+        },
+        "clickedButtonLabel": {
+          "kind": "string"
+        },
+        "doorFunction": {
+          "kind": "string"
+        },
+        "failedHeading": {
+          "kind": "string"
+        },
+        "gateClause": {
+          "kind": "number"
+        },
+        "greenClause": {
+          "kind": "number"
+        },
+        "greenSub": {
+          "kind": "string"
+        },
+        "greenTitle": {
+          "kind": "string"
+        },
+        "innerClause": {
+          "kind": "number"
+        },
+        "lockNote": {
+          "kind": "string"
+        },
+        "lockTitle": {
+          "kind": "string"
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "default",
+            "github_pr_checks",
+            "checks_gate",
+            "deep_module"
+          ]
+        },
+        "passClause": {
+          "kind": "number"
+        },
+        "passedHeading": {
+          "kind": "string"
+        },
+        "pendingHeading": {
+          "kind": "string"
+        },
+        "redClause": {
+          "kind": "number"
+        },
+        "redSub": {
+          "kind": "string"
+        },
+        "redTitle": {
+          "kind": "string"
+        },
+        "rooms": {
+          "kind": "array",
+          "items": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "string"
+              },
+              {
+                "kind": "object",
+                "strict": true,
+                "required": [],
+                "properties": {
+                  "label": {
+                    "kind": "string"
+                  },
+                  "sub": {
+                    "kind": "string"
+                  },
+                  "title": {
+                    "kind": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "routeLabel": {
+          "kind": "string"
+        },
+        "ruleLeft": {
+          "kind": "string"
+        },
+        "ruleRight": {
+          "kind": "string"
+        },
+        "statusBadge": {
+          "kind": "string"
+        }
+      }
     },
     "vignette_metaphor_stage": {
       "specificKeys": [
@@ -741,7 +3530,33 @@
         "rightCallout",
         "rightLabel"
       ],
-      "modes": []
+      "modes": [],
+      "specificFieldSpecs": {
+        "checklist": {
+          "kind": "array",
+          "items": {
+            "kind": "string"
+          }
+        },
+        "imageFile": {
+          "kind": "string"
+        },
+        "leftCallout": {
+          "kind": "string"
+        },
+        "leftLabel": {
+          "kind": "string"
+        },
+        "leftSub": {
+          "kind": "string"
+        },
+        "rightCallout": {
+          "kind": "string"
+        },
+        "rightLabel": {
+          "kind": "string"
+        }
+      }
     }
   }
 }

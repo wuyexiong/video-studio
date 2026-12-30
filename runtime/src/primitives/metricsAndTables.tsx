@@ -12,20 +12,32 @@ export const PrimitiveDotMatrixStat: React.FC<{ scene: StudioScene }> = ({ scene
   const { fps } = useVideoConfig();
   const d = scene.data || {};
   const rawTotal = Number(d.totalDots);
-  const hasExplicitTotal = Number.isFinite(rawTotal) && rawTotal > 0;
-  const cols = Number(
-    d.cols ||
-      (hasExplicitTotal
-        ? rawTotal <= 100
-          ? Math.max(5, Math.round(Math.sqrt(rawTotal)))
-          : 20
-        : 20)
+  const clampedRawTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.min(600, Math.max(1, Math.round(rawTotal))) : 0;
+  const hasExplicitTotal = clampedRawTotal > 0;
+  const cols = Math.max(
+    1,
+    Math.min(
+      40,
+      Math.round(
+        Number(
+          d.cols ||
+            (hasExplicitTotal
+              ? clampedRawTotal <= 100
+                ? Math.max(5, Math.round(Math.sqrt(clampedRawTotal)))
+                : 20
+              : 20)
+        ) || 20
+      )
+    )
   );
-  const rows = Number(
-    d.rows ||
-      (hasExplicitTotal ? Math.max(1, Math.ceil(rawTotal / cols)) : 10)
+  const rows = Math.max(
+    1,
+    Math.min(
+      25,
+      Math.round(Number(d.rows || (hasExplicitTotal ? Math.max(1, Math.ceil(clampedRawTotal / cols)) : 10)) || 10)
+    )
   );
-  const totalDots = hasExplicitTotal && !d.cols && !d.rows ? Math.round(rawTotal) : cols * rows;
+  const totalDots = Math.max(1, Math.min(600, hasExplicitTotal && !d.cols && !d.rows ? clampedRawTotal : cols * rows));
   const cellSize = cols <= 12 ? 36 : 26;
   const cellGap = cols <= 12 ? 14 : 12;
   const labelText = String(d.metricLabel ?? d.statLabel ?? '');

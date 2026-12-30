@@ -10,10 +10,11 @@ fs.mkdirSync(distDir, { recursive: true });
 
 // If building inside `.worktrees/<name>`, point packaged app at the worktree root while developing,
 // or let user override via VSTUDIO_ENGINE_ROOT / menu.
-const targetRoot = process.env.VSTUDIO_BUILD_ENGINE_ROOT || repoRoot;
+const portable = process.argv.includes('--portable');
+const targetRoot = process.env.VSTUDIO_BUILD_ENGINE_ROOT || (portable ? null : repoRoot);
 fs.writeFileSync(
   path.join(distDir, 'engine_default.json'),
   JSON.stringify({ engineRoot: targetRoot }, null, 2) + '\n',
   'utf-8'
 );
-console.log(`[engine-hint] Embedded default engine root: ${targetRoot}`);
+console.log(`[engine-hint] Embedded default engine root: ${targetRoot || '(portable)'}`);

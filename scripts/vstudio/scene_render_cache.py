@@ -205,6 +205,24 @@ def partition_chapter_into_scene_segments(
     return segments
 
 
+def _is_scene_full_bleed(sc: dict[str, Any]) -> bool:
+    """Mirror `isSceneFullBleed` in `runtime/src/core/types.ts` for 0.02s Chapter-HUD lookahead invalidation."""
+    prim = str(sc.get("primitive") or "")
+    raw_d = sc.get("data")
+    d = raw_d if isinstance(raw_d, dict) else {}
+    wants_framed = d.get("mode") in ("framed", "window") or d.get("fullBleed") is False
+    if prim == "live_web_showcase":
+        return not wants_framed
+    if prim == "spotlight_window_tour":
+        if d.get("mode") == "dual_phone_compare":
+            return False
+        has_real_media = bool(d.get("videoFile") or d.get("imageFile"))
+        tree_items = d.get("treeItems")
+        has_tree = isinstance(tree_items, list) and len(tree_items) > 0
+        return bool(d.get("mode") == "full_bleed_evidence" or d.get("fullBleed") is True or (has_real_media and not has_tree and not wants_framed))
+    return False
+
+
 def build_scene_render_cache_key(
     payload: dict[str, Any],
     segment: dict[str, Any],
@@ -255,6 +273,7 @@ def build_scene_render_cache_key(
     last_sc = overlapping_scenes[-1] if overlapping_scenes else None
     prev_avatar_visible: bool | None = None
     next_scene_avatar_meta: dict[str, Any] | None = None
+    next_scene_full_bleed = False
     if avatar_cfg and isinstance(first_sc, dict):
         first_start = float(first_sc.get("start") or 0.0)
         for cand in all_scenes:
@@ -263,19 +282,21 @@ def build_scene_render_cache_key(
             if abs(float(cand.get("end") or 0.0) - first_start) < 0.08:
                 prev_avatar_visible = _is_avatar_visible_on_scene(avatar_cfg, cand)
                 break
-    if avatar_cfg and isinstance(last_sc, dict):
+    if isinstance(last_sc, dict):
         for cand in all_scenes:
             if cand is last_sc or not isinstance(cand, dict):
                 continue
             cand_start = float(cand.get("start") or 0.0)
             if cand_start >= t_start and (cand_start - t_end) <= 0.05 and cand not in overlapping_scenes:
-                next_scene_avatar_meta = {
-                    "start": cand.get("start"),
-                    "primitive": cand.get("primitive"),
-                    "avatar": cand.get("avatar"),
-                    "avatarMood": cand.get("avatarMood"),
-                    "avatarMoodDurationSec": cand.get("avatarMoodDurationSec"),
-                }
+                next_scene_full_bleed = _is_scene_full_bleed(cand)
+                if avatar_cfg:
+                    next_scene_avatar_meta = {
+                        "start": cand.get("start"),
+                        "primitive": cand.get("primitive"),
+                        "avatar": cand.get("avatar"),
+                        "avatarMood": cand.get("avatarMood"),
+                        "avatarMoodDurationSec": cand.get("avatarMoodDurationSec"),
+                    }
                 break
 
     # Captions overlapping [t_start - 0.50, t_end + 0.50] plus following caption start (0.38s bridge)
@@ -327,6 +348,8 @@ def build_scene_render_cache_key(
         "nextCapStart": next_cap_start,
         "waveform": wf_slice,
     }
+    if next_scene_full_bleed:
+        canonical_scene_doc["nextSceneFullBleed"] = True
     raw_json = json.dumps(canonical_scene_doc, ensure_ascii=False, sort_keys=True)
     stable_json = raw_json.replace(f"{job_rel}/", f"{stable_job_rel}/")
 
@@ -376,7 +399,19 @@ def prepare_chapter_scene_plan(
     c_num = int(job["c_num"])
     spec_tag = str(job["spec_tag"])
     entries: list[dict[str, Any]] = []
+    all_scenes = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
     for seg in segments:
+        f_s, f_e = int(seg["start_frame"]), int(seg["end_frame"])
+        overlap_ids = list(seg["scene_ids"])
+        for sc in all_scenes:
+            if not isinstance(sc, dict) or sc.get("id") is None:
+                continue
+            sc_sf = _js_round(float(sc.get("start") or 0.0) * fps)
+            sc_ef = max(sc_sf + 1, _js_round(float(sc.get("end") or 0.0) * fps))
+            if sc_ef > f_s and sc_sf <= f_e:
+                sid = str(sc["id"])
+                if sid not in overlap_ids:
+                    overlap_ids.append(sid)
         scene_key = build_scene_render_cache_key(
             payload=payload,
             segment=seg,
@@ -396,7 +431,7 @@ def prepare_chapter_scene_plan(
         seg_tag = _safe_scene_tag(seg["scene_ids"], seg["seg_idx"])
         scene_mp4 = cache_dir / f"scene_{slug}_{spec_tag}_ch{c_num:02d}_{seg_tag}_{scene_key}.mp4"
         seg_asset_mtime = max(
-            [float(avatar_mtime)] + [float(per_scene_mtimes.get(sid, 0.0)) for sid in seg["scene_ids"]]
+            [float(avatar_mtime)] + [float(per_scene_mtimes.get(sid, 0.0)) for sid in overlap_ids]
         )
         asset_updated = scene_mp4.exists() and (seg_asset_mtime > scene_mp4.stat().st_mtime)
         needs_render = bool(force_render or not scene_mp4.exists() or asset_updated)

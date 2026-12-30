@@ -669,6 +669,8 @@ def is_healthy_clause_audio(
     """
     if len(wav_arr) == 0:
         return False, "empty_waveform"
+    if not np.all(np.isfinite(wav_arr)):
+        return False, "non_finite_waveform"
     dur = len(wav_arr) / float(sr)
     rms = float(np.sqrt(np.mean(wav_arr ** 2)))
     peak = float(np.max(np.abs(wav_arr)))

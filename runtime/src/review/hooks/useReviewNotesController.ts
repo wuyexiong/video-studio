@@ -12,6 +12,7 @@ import { useNotesAutosave } from '../useNotesAutosave';
 export function useReviewNotesController(params: {
   slug?: string;
   projectTitle?: string;
+  projectDir?: string;
   editionId?: string;
   bundleVersion?: string;
   reviewNotesPath?: string;
@@ -31,6 +32,7 @@ export function useReviewNotesController(params: {
   const {
     slug,
     projectTitle,
+    projectDir,
     editionId,
     bundleVersion,
     reviewNotesPath,
@@ -55,18 +57,20 @@ export function useReviewNotesController(params: {
     [slug, projectTitle, notes]
   );
 
-  const { persistToServer, markNotesDirty, flushDirtyNotes, cancelAutosave, resetPersistence } = useNotesAutosave({
-    slug,
-    editionId,
-    bundleVersion,
-    notes,
-    approvedScenes,
-    notesMarkdown,
-    setNotes,
-    setApprovedScenes,
-    setSaveState,
-    onToast: showToast,
-  });
+  const { persistToServer, commitNotesImmediate, markNotesDirty, flushDirtyNotes, cancelAutosave, resetPersistence } =
+    useNotesAutosave({
+      slug,
+      editionId,
+      projectDir,
+      bundleVersion,
+      notes,
+      approvedScenes,
+      notesMarkdown,
+      setNotes,
+      setApprovedScenes,
+      setSaveState,
+      onToast: showToast,
+    });
 
   const resetNotesUi = useCallback(() => {
     resetPersistence();
@@ -104,22 +108,20 @@ export function useReviewNotesController(params: {
 
   const toggleSceneApproval = useCallback(
     (sceneId: string) => {
-      setApprovedScenes((prev) => {
-        const nextVal = !prev[sceneId];
-        const nextMap = { ...prev };
-        if (nextVal) nextMap[sceneId] = true;
-        else delete nextMap[sceneId];
-        const approvedCnt = Object.values(nextMap).filter(Boolean).length;
-        showToast(
-          nextVal
-            ? `${sceneId} 验收通过 (${approvedCnt}/${fullIndex.scenes.length})`
-            : `已取消 ${sceneId} 通过标记`
-        );
-        persistToServer(notes, nextMap, notesMarkdown, true);
-        return nextMap;
-      });
+      const nextVal = !approvedScenes[sceneId];
+      const nextMap = { ...approvedScenes };
+      if (nextVal) nextMap[sceneId] = true;
+      else delete nextMap[sceneId];
+      setApprovedScenes(nextMap);
+      const approvedCnt = Object.values(nextMap).filter(Boolean).length;
+      showToast(
+        nextVal
+          ? `${sceneId} 验收通过 (${approvedCnt}/${fullIndex.scenes.length})`
+          : `已取消 ${sceneId} 通过标记`
+      );
+      void commitNotesImmediate(notes, nextMap, notesMarkdown);
     },
-    [fullIndex.scenes.length, notes, notesMarkdown, persistToServer, showToast]
+    [approvedScenes, commitNotesImmediate, fullIndex.scenes.length, notes, notesMarkdown, showToast]
   );
 
   const toggleTagOnItem = useCallback(
@@ -145,26 +147,21 @@ export function useReviewNotesController(params: {
 
   const deleteSingleNote = useCallback(
     (key: string) => {
-      cancelAutosave();
-      setNotes((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        const nextMd = formatReviewNotesMarkdown(slug || 'project', projectTitle || '', next);
-        void persistToServer(next, approvedScenes, nextMd, true).then((ok) => {
-          if (ok) setSaveState('saved');
-        });
-        return next;
-      });
+      if (!notes[key]) return;
+      const next = { ...notes };
+      delete next[key];
+      const nextMd = formatReviewNotesMarkdown(slug || 'project', projectTitle || '', next);
+      setNotes(next);
       setOpenBoxes((prev) => {
         if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
       });
+      void commitNotesImmediate(next, approvedScenes, nextMd);
       showToast('已移除该条批注');
     },
-    [approvedScenes, cancelAutosave, persistToServer, projectTitle, showToast, slug]
+    [approvedScenes, commitNotesImmediate, notes, projectTitle, showToast, slug]
   );
 
   const markCurrentPlayheadClause = useCallback(() => {
@@ -188,13 +185,11 @@ export function useReviewNotesController(params: {
   }, [cancelAutosave, persistToServer, notes, approvedScenes, notesMarkdown]);
 
   const clearNotes = useCallback(async () => {
-    cancelAutosave();
     setNotes({});
     setOpenBoxes({});
-    await persistToServer({}, approvedScenes, '', true);
-    setSaveState('saved');
+    await commitNotesImmediate({}, approvedScenes, '');
     showToast('已清空修改清单（验收打勾保留）');
-  }, [approvedScenes, cancelAutosave, persistToServer, showToast]);
+  }, [approvedScenes, commitNotesImmediate, showToast]);
 
   const handleJumpToNote = useCallback(
     (entry: ReviewNoteEntry) => {
@@ -221,13 +216,11 @@ export function useReviewNotesController(params: {
       showToast('还没有标记修改项，可先点任意一句或按 Shift+M');
       return;
     }
-    cancelAutosave();
-    await persistToServer(notes, approvedScenes, notesMarkdown, true);
-    setSaveState('saved');
+    await commitNotesImmediate(notes, approvedScenes, notesMarkdown);
     const notesPath = reviewNotesPath || `${activeEdition.outDir}/${activeEdition.slug}_review_notes.md`;
     const agentPrompt = `请读取审片修改意见单 ${notesPath} ，按其中标注逐条修改工程 ${activeEdition.projectFile} 并重新运行 --preview 刷新预览。`;
     copyToClipboard(agentPrompt, '已落盘并复制 Agent 修改指令，直接粘贴即可');
-  }, [activeEdition, approvedScenes, cancelAutosave, copyToClipboard, notes, notesMarkdown, persistToServer, reviewNotesPath, showToast]);
+  }, [activeEdition, approvedScenes, commitNotesImmediate, copyToClipboard, notes, notesMarkdown, reviewNotesPath, showToast]);
 
   const handleCopyMarkdown = useCallback(() => {
     if (!notesMarkdown) {

@@ -4,12 +4,27 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+
+if __name__ == "__main__" and sys.version_info < (3, 10):
+    _root = Path(__file__).resolve().parent.parent
+    _cand_py = os.environ.get("VSTUDIO_PYTHON")
+    if not _cand_py and (_root / ".vstudio.local.json").is_file():
+        try:
+            _cand_py = json.loads((_root / ".vstudio.local.json").read_text(encoding="utf-8")).get("python_bin")
+        except Exception:
+            _cand_py = None
+    if not _cand_py and (_root / ".venv" / "bin" / "python").is_file():
+        _cand_py = str(_root / ".venv" / "bin" / "python")
+    if _cand_py and Path(_cand_py).is_file() and Path(_cand_py).resolve() != Path(sys.executable).resolve():
+        os.execv(_cand_py, [_cand_py, *sys.argv])
 
 from vstudio.handoff import write_stage2_handoff  # noqa: E402
 

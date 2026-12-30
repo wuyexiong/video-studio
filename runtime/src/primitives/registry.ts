@@ -139,6 +139,12 @@ export const SELF_HEADER_AWARE_PRIMITIVES = new Set<PrimitiveType>(
     .map(([k]) => k)
 );
 
+export const SELF_HEADER_AWARE_COMPONENTS = new Set<PrimitiveComponent>(
+  (Object.values(PRIMITIVE_SPECS) as PrimitiveRegistration[])
+    .filter((spec) => Boolean(spec.selfHeaderAware))
+    .map((spec) => spec.component)
+);
+
 export function resolvePrimitiveComponent(scene: StudioScene): PrimitiveComponent {
   const spec = PRIMITIVE_SPECS[scene.primitive];
   if (!spec) return PrimitiveChapterCard;

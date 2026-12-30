@@ -1,5 +1,7 @@
 """3-tier semantic pauses, smart hybrid clause grouping, cut0 coherent AR synthesis, and forced alignment."""
 
+from __future__ import annotations
+
 import io
 import json
 import os
@@ -34,11 +36,7 @@ def decode_and_resample_tts_wav(
     align_sr: int = 16000,
     cache_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Decode TTS WAV bytes in-memory and resample via polyphase filtering to (target_sr, align_sr).
-    Avoids spawning an FFmpeg subprocess + 2 temp disk writes on every TTS clause, falling back to
-    FFmpeg only if a custom TTS backend returns a non-soundfile format.
-    """
+    """Decode TTS WAV bytes in-memory and resample via polyphase filtering to (target_sr, align_sr)."""
     wav_src: np.ndarray | None = None
     src_sr = target_sr
     try:
@@ -123,13 +121,7 @@ def compute_semantic_pause_ms(
     speed_factor: float = 1.0,
     pause_scale: float = 1.0,
 ) -> int:
-    """
-    Speed- & Pause-Scale-Aware 3-Tier Semantic Breath & Suspense Pause Engine:
-    - Accounts for ~55ms trailing safety margin inside each sliced clause WAV.
-    - `pause_scale` (0.25..2.0, default 1.0) compresses or expands inter-clause dead air
-      independently of `speed_factor` (e.g., keep English narration at 1.0x for clarity/study
-      while setting pause_scale=0.55 for snappy YouTube pacing).
-    """
+    """Speed- & pause_scale-aware 3-tier semantic breath/suspense pause engine (accounts for ~55ms WAV tail margin)."""
     s = tts_txt.strip()
     jitter = (int(sha256_str(s)[:4], 16) % 31) - 15  # deterministic +-15ms human micro-variance
     spd = max(0.85, float(speed_factor or 1.0))
@@ -145,18 +137,12 @@ def compute_semantic_pause_ms(
             return max(180, int(round(int(chapter_tail_override) * scale)))
         return _s(540 if multi_chapter else 360, 320, hard_min_ms=160)
 
-    is_question = bool(
-        re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s)
-    )
-    next_is_contrast = bool(
-        next_tts_txt
-        and re.match(
-            r"^\s*(?:但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來]"
-            r"|(?:But|Yet|However|Except|Still|Instead|Even\s+wilder|The\s+catch|Here'?s\s+the\s+(?:catch|twist))\b)",
-            next_tts_txt,
-            flags=re.IGNORECASE,
-        )
-    )
+    is_question = bool(re.search(r"[？?]|[吗嗎][。！]?$|呢[。！]?$|[为為][什甚][么麼]|怎[么麼]|到底|什[么麼]", s))
+    next_is_contrast = bool(next_tts_txt and re.match(
+        r"^\s*(?:但|不[过過]|然而|[结結]果|偏偏|[关關][键鍵]是|最[关關][键鍵]|[问問][题題]是|反[过過][来來]"
+        r"|(?:But|Yet|However|Except|Still|Instead|Even\s+wilder|The\s+catch|Here'?s\s+the\s+(?:catch|twist))\b)",
+        next_tts_txt, flags=re.IGNORECASE,
+    ))
     ends_full_stop = s.endswith(("。", "！", "；", ".", "!", ";"))
 
     if is_scene_end:
@@ -358,8 +344,9 @@ def synth_and_align_clause(
         try:
             meta = json.loads(json_cache.read_text(encoding="utf-8"))
             cached_wav, cached_sr = sf.read(str(wav_cache), dtype="float32")
-            if is_cache_only and len(cached_wav) > 0:
-                return wav_cache, float(meta["duration"]), meta.get("chars", []), vid, eff_preset
+            if len(cached_wav) > 0 and np.all(np.isfinite(cached_wav)):
+                if is_cache_only or bool(meta.get("accepted_best_of_n")):
+                    return wav_cache, float(meta["duration"]), meta.get("chars", []), vid, eff_preset
             ok, reason = is_healthy_clause_audio(cached_wav, cached_sr, meta.get("chars", []), n_units, expected_text=clean_tts)
             if ok:
                 return wav_cache, float(meta["duration"]), meta["chars"], vid, eff_preset
@@ -528,10 +515,10 @@ def synth_and_align_clause(
     clipped = normalize_clause_rms(clipped, target_rms=0.085)
     sf.write(str(wav_cache), clipped, sr, subtype="PCM_16")
     dur = round(len(clipped) / float(sr), 3)
-    json_cache.write_text(
-        json.dumps({"duration": dur, "chars": chars, "voice": vid, "preset": eff_preset}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    cache_meta = {"duration": dur, "chars": chars, "voice": vid, "preset": eff_preset}
+    if not succeeded:
+        cache_meta["accepted_best_of_n"] = True
+    json_cache.write_text(json.dumps(cache_meta, ensure_ascii=False), encoding="utf-8")
     return wav_cache, dur, chars, vid, eff_preset
 
 
@@ -545,12 +532,7 @@ def synth_and_align_group(
     reg: dict | None = None,
     asr_engine=None,
 ) -> list[tuple[Path, float, list, str, str]] | None:
-    """
-    Scene-Level Coherent Prosody Synthesis ('cut0' Single-Pass AR Trajectory):
-    Synthesizes 2-5 contiguous scene clauses (preserving '，', '？', '。' contours) in ONE seeded GPT-SoVITS
-    pass so RoBERTa + AR GPT keep a continuous, natural vocal trajectory across sentences without abrupt pitch
-    steps, then slices clean per-clause WAVs via Qwen3-ForcedAligner + 5ms minimum-RMS valley detection.
-    """
+    """Synthesize 2-5 contiguous scene clauses in one seeded 'cut0' AR pass and slice at 5ms RMS valleys."""
     if len(raw_texts) < 2:
         return None
     _, vcfg_pre = resolve_voice_entry(voice, reg)
@@ -583,11 +565,22 @@ def synth_and_align_group(
                     out_cached = []
                     break
                 cw, csr = sf.read(str(wp), dtype="float32")
+                if len(cw) == 0 or not np.all(np.isfinite(cw)):
+                    out_cached = []
+                    break
                 if not is_cache_only:
-                    ok_g, _ = is_healthy_clause_audio(cw, csr, item["chars"], max(1, count_units(norm_list[idx])), expected_text=norm_list[idx])
-                    if not ok_g:
-                        out_cached = []
-                        break
+                    cl_json = wp.with_suffix(".json")
+                    is_best_of_n = False
+                    if cl_json.is_file():
+                        try:
+                            is_best_of_n = bool(json.loads(cl_json.read_text(encoding="utf-8")).get("accepted_best_of_n"))
+                        except Exception:
+                            is_best_of_n = False
+                    if not is_best_of_n:
+                        ok_g, _ = is_healthy_clause_audio(cw, csr, item["chars"], max(1, count_units(norm_list[idx])), expected_text=norm_list[idx])
+                        if not ok_g:
+                            out_cached = []
+                            break
                 elif len(cw) == 0:
                     out_cached = []
                     break
